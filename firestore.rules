@@ -1,0 +1,330 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions (Eight Pillars Security Architecture)
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && request.auth.token.email == "sahni.harmesh@gmail.com";
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function validStr(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function validOptionalStr(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function validMemberUidsList(uids) {
+      return uids is list && uids.size() >= 1 && uids.size() <= 20 && uids[0] is string;
+    }
+
+    function isWorkspaceMember(workspaceId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)/members/$(request.auth.uid));
+    }
+
+    function isWorkspaceOwner(workspaceId) {
+      return isSignedIn() &&
+        exists(/databases/$(database)/documents/workspaces/$(workspaceId)) &&
+        get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid;
+    }
+
+    // =========================================================================
+    // 1. Private Operator Profiles (/users/{userId}) — PII Strictly Isolated
+    // =========================================================================
+    function isValidUserCreate(userId) {
+      let data = incoming();
+      return data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'activeWorkspaceId', 'role', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == userId &&
+        validStr(data.displayName, 1, 120) &&
+        validStr(data.email, 3, 160) &&
+        validOptionalStr(data.activeWorkspaceId, 80) &&
+        (data.role == 'operator' || (data.role == 'admin' && isAdmin())) &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidUserUpdate(userId) {
+      let data = incoming();
+      let prev = existing();
+      return data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'activeWorkspaceId', 'role', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid == prev.uid &&
+        data.uid == userId &&
+        validStr(data.displayName, 1, 120) &&
+        validStr(data.email, 3, 160) &&
+        validOptionalStr(data.activeWorkspaceId, 80) &&
+        (data.role == prev.role || isAdmin()) &&
+        data.createdAt == prev.createdAt &&
+        data.updatedAt == request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerifiedOwner(userId) && isValidUserCreate(userId);
+      allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidUserUpdate(userId);
+      allow delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // 2. Dispatch Workspaces (/workspaces/{workspaceId})
+    // =========================================================================
+    function isValidWorkspaceCreate() {
+      let data = incoming();
+      return data.keys().hasOnly([
+          'ownerId', 'name', 'joinCode', 'colorCounter', 'defaultBagWeightKg',
+          'pendingShardCount', 'archiveShardCount', 'memberUids', 'lastSyncedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId == request.auth.uid &&
+        validStr(data.name, 1, 120) &&
+        validStr(data.joinCode, 4, 24) &&
+        data.colorCounter is int && data.colorCounter >= 0 && data.colorCounter <= 10000000 &&
+        data.defaultBagWeightKg is number && data.defaultBagWeightKg >= 0.1 && data.defaultBagWeightKg <= 5000 &&
+        data.pendingShardCount is int && data.pendingShardCount >= 0 && data.pendingShardCount <= 20 &&
+        data.archiveShardCount is int && data.archiveShardCount >= 0 && data.archiveShardCount <= 20 &&
+        validMemberUidsList(data.memberUids) &&
+        data.memberUids.size() == 1 &&
+        data.memberUids[0] == request.auth.uid &&
+        validStr(data.lastSyncedBy, 1, 120) &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    function isValidWorkspaceMemberUpdate() {
+      let data = incoming();
+      let prev = existing();
+      let ownerChangedMembers = data.memberUids == prev.memberUids ||
+        prev.ownerId == request.auth.uid ||
+        isAdmin();
+      let ownerChangedName = data.name == prev.name ||
+        prev.ownerId == request.auth.uid ||
+        isAdmin();
+      return data.keys().hasOnly([
+          'ownerId', 'name', 'joinCode', 'colorCounter', 'defaultBagWeightKg',
+          'pendingShardCount', 'archiveShardCount', 'memberUids', 'lastSyncedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.ownerId == prev.ownerId &&
+        data.joinCode == prev.joinCode &&
+        data.createdAt == prev.createdAt &&
+        data.updatedAt == request.time &&
+        validStr(data.name, 1, 120) &&
+        ownerChangedName &&
+        data.colorCounter is int && data.colorCounter >= 0 && data.colorCounter <= 10000000 &&
+        data.defaultBagWeightKg is number && data.defaultBagWeightKg >= 0.1 && data.defaultBagWeightKg <= 5000 &&
+        data.pendingShardCount is int && data.pendingShardCount >= 0 && data.pendingShardCount <= 20 &&
+        data.archiveShardCount is int && data.archiveShardCount >= 0 && data.archiveShardCount <= 20 &&
+        validMemberUidsList(data.memberUids) &&
+        ownerChangedMembers &&
+        validStr(data.lastSyncedBy, 1, 120);
+    }
+
+    // Hardened Red-Team fix: only allows a verified member who is NOT yet in memberUids to append strictly themselves
+    function isValidSelfJoinMemberUidsAppend(workspaceId) {
+      let data = incoming();
+      let prev = existing();
+      return isWorkspaceMember(workspaceId) &&
+        !(request.auth.uid in prev.memberUids) &&
+        data.diff(prev).affectedKeys().hasOnly(['memberUids', 'updatedAt']) &&
+        validMemberUidsList(data.memberUids) &&
+        data.memberUids.hasAll(prev.memberUids) &&
+        request.auth.uid in data.memberUids &&
+        data.memberUids.size() == prev.memberUids.size() + 1 &&
+        data.updatedAt == request.time;
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get: if isSignedIn() && (
+        existing().ownerId == request.auth.uid ||
+        request.auth.uid in existing().memberUids ||
+        isWorkspaceMember(workspaceId) ||
+        isAdmin()
+      );
+      // Pillar 8: Zero get()/exists() in allow list
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        resource.data.ownerId == request.auth.uid ||
+        request.auth.uid in resource.data.memberUids
+      );
+      allow create: if isVerifiedUser() && isValidWorkspaceCreate();
+      allow update: if isVerifiedUser() && (
+        ((isWorkspaceMember(workspaceId) || existing().ownerId == request.auth.uid || isAdmin()) && isValidWorkspaceMemberUpdate()) ||
+        isValidSelfJoinMemberUidsAppend(workspaceId)
+      );
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+
+      // =======================================================================
+      // 2a. Workspace Members (/workspaces/{workspaceId}/members/{memberUid})
+      // =======================================================================
+      function isValidMemberCreate(memberUid) {
+        let data = incoming();
+        let wsExists = exists(/databases/$(database)/documents/workspaces/$(workspaceId));
+        let ws = get(/databases/$(database)/documents/workspaces/$(workspaceId)).data;
+        let isValidOwnerRole = data.role == 'owner' && ws.ownerId == request.auth.uid;
+        let isValidOperatorRole = data.role == 'operator' && data.joinCode == ws.joinCode;
+        return wsExists &&
+          data.keys().hasOnly([
+            'uid', 'workspaceOwnerId', 'displayName', 'role', 'joinCode', 'createdAt', 'updatedAt'
+          ]) &&
+          data.uid == memberUid &&
+          data.uid == request.auth.uid &&
+          data.workspaceOwnerId == ws.ownerId &&
+          validStr(data.displayName, 1, 120) &&
+          validStr(data.joinCode, 4, 24) &&
+          (isValidOwnerRole || isValidOperatorRole) &&
+          data.createdAt == request.time &&
+          data.updatedAt == request.time;
+      }
+
+      function isValidMemberUpdate(memberUid) {
+        let data = incoming();
+        let prev = existing();
+        return data.keys().hasOnly([
+            'uid', 'workspaceOwnerId', 'displayName', 'role', 'joinCode', 'createdAt', 'updatedAt'
+          ]) &&
+          data.uid == prev.uid &&
+          data.uid == memberUid &&
+          data.workspaceOwnerId == prev.workspaceOwnerId &&
+          data.role == prev.role &&
+          data.joinCode == prev.joinCode &&
+          data.createdAt == prev.createdAt &&
+          validStr(data.displayName, 1, 120) &&
+          data.updatedAt == request.time;
+      }
+
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && (
+          isOwner(memberUid) ||
+          isWorkspaceOwner(workspaceId) ||
+          isAdmin()
+        );
+        // Pillar 8: Zero get()/exists() in allow list
+        allow list: if isSignedIn() && (
+          isAdmin() ||
+          resource.data.workspaceOwnerId == request.auth.uid ||
+          resource.data.uid == request.auth.uid
+        );
+        allow create: if isVerifiedOwner(memberUid) && isValidMemberCreate(memberUid);
+        allow update: if isVerifiedOwner(memberUid) && isValidMemberUpdate(memberUid);
+        allow delete: if isVerifiedUser() && (
+          isOwner(memberUid) ||
+          isWorkspaceOwner(workspaceId) ||
+          isAdmin()
+        );
+      }
+
+      // =======================================================================
+      // 2b. Workspace Data Shards (/workspaces/{workspaceId}/shards/{shardId})
+      // =======================================================================
+      function isValidShardCreate() {
+        let data = incoming();
+        return data.keys().hasOnly([
+            'shardType', 'shardIndex', 'itemCount', 'payloadJson', 'updatedBy', 'createdAt', 'updatedAt'
+          ]) &&
+          data.shardType in ['pending', 'archive', 'meta'] &&
+          data.shardIndex is int && data.shardIndex >= 0 && data.shardIndex <= 19 &&
+          data.itemCount is int && data.itemCount >= 0 && data.itemCount <= 1000 &&
+          validOptionalStr(data.payloadJson, 450000) &&
+          data.updatedBy == request.auth.uid &&
+          data.createdAt == request.time &&
+          data.updatedAt == request.time;
+      }
+
+      function isValidShardUpdate() {
+        let data = incoming();
+        let prev = existing();
+        return data.keys().hasOnly([
+            'shardType', 'shardIndex', 'itemCount', 'payloadJson', 'updatedBy', 'createdAt', 'updatedAt'
+          ]) &&
+          data.shardType == prev.shardType &&
+          data.shardIndex == prev.shardIndex &&
+          data.itemCount is int && data.itemCount >= 0 && data.itemCount <= 1000 &&
+          validOptionalStr(data.payloadJson, 450000) &&
+          data.updatedBy == request.auth.uid &&
+          data.createdAt == prev.createdAt &&
+          data.updatedAt == request.time;
+      }
+
+      match /shards/{shardId} {
+        allow get: if isSignedIn() && (
+          isWorkspaceMember(workspaceId) ||
+          isWorkspaceOwner(workspaceId) ||
+          isAdmin()
+        );
+        allow list: if false;
+        allow create: if isVerifiedUser() &&
+          (isWorkspaceMember(workspaceId) || isWorkspaceOwner(workspaceId) || isAdmin()) &&
+          isValidShardCreate();
+        allow update: if isVerifiedUser() &&
+          (isWorkspaceMember(workspaceId) || isWorkspaceOwner(workspaceId) || isAdmin()) &&
+          isValidShardUpdate();
+        allow delete: if isVerifiedUser() &&
+          (isWorkspaceMember(workspaceId) || isWorkspaceOwner(workspaceId) || isAdmin());
+      }
+    }
+
+    // =========================================================================
+    // 3. Secret Join-Code Lookup (/workspaceInvites/{joinCode}) — Non-PII, Get-Only
+    // =========================================================================
+    function isValidInviteCreate(joinCode) {
+      let data = incoming();
+      return data.keys().hasOnly([
+          'joinCode', 'workspaceId', 'workspaceName', 'ownerId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.joinCode == joinCode &&
+        validStr(data.joinCode, 4, 24) &&
+        validStr(data.workspaceId, 4, 80) &&
+        validStr(data.workspaceName, 1, 120) &&
+        data.ownerId == request.auth.uid &&
+        data.createdAt == request.time &&
+        data.updatedAt == request.time;
+    }
+
+    match /workspaceInvites/{joinCode} {
+      allow get: if isSignedIn();
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidInviteCreate(joinCode);
+      allow update: if false;
+      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // =========================================================================
+    // 4. Default Deny Fallback (Pillar 2)
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

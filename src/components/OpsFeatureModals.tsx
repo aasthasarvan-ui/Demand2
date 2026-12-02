@@ -1,0 +1,1304 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  ArrowRightLeft,
+  CheckCircle2,
+  ClipboardCheck,
+  Copy,
+  DatabaseBackup,
+  GitFork,
+  Layers,
+  PackagePlus,
+  Printer,
+  QrCode,
+  Scale,
+  Truck,
+  X,
+} from 'lucide-react';
+import {
+  ArchiveRecord,
+  CleanedOrderRow,
+  DemandLogisticsMeta,
+  DemandMatrixData,
+  FgProductionReceipt,
+  MillPipelineBatch,
+  PendingDiffSummary,
+  VariantShortageInfo,
+} from '../types/demand';
+import { copyTextToClipboard } from '../utils/clipboard';
+import { formatDisplayDate, formatDisplayDateTime, parseUnitWeightKg } from '../utils/demandEngine';
+import {
+  buildReverseLoadingPlan,
+  buildReverseLoadingSlipText,
+  encodeCode39Bars,
+  findBorrowableDemandsForSku,
+  parseBulkSapObdPaste,
+  simulateTruckDowngrade,
+} from '../utils/opsEngine';
+import { generateDemandDownloadQr } from '../utils/demandQr';
+
+/* =========================================================
+   1. REVERSE UNLOADING-ORDER (LIFO) GODOWN LOADING SLIP
+   ========================================================= */
+interface ReverseLoadingSlipModalProps {
+  open: boolean;
+  onClose: () => void;
+  matrix: DemandMatrixData | null;
+  materialSlocs: Record<string, string>;
+  defaultBagWeightKg: number;
+}
+
+export const ReverseLoadingSlipModal: React.FC<ReverseLoadingSlipModalProps> = ({
+  open,
+  onClose,
+  matrix,
+  materialSlocs,
+  defaultBagWeightKg,
+}) => {
+  const stops = useMemo(() => {
+    if (!open || !matrix) return [];
+    return buildReverseLoadingPlan({ matrix, materialSlocs, defaultBagWeightKg });
+  }, [open, matrix, materialSlocs, defaultBagWeightKg]);
+
+  if (!open || !matrix) return null;
+
+  const totalBags = stops.reduce((s, x) => s + x.totalBags, 0);
+  const totalMt = stops.reduce((s, x) => s + x.totalMt, 0);
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="no-print px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+              <Layers className="w-4 h-4 text-emerald-700" />
+              Godown Reverse Loading Slip (LIFO Unloading Order)
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Load Step #1 sabse pehle truck ke andar rakhein (last drop); akhiri step gate ke paas.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() =>
+                void copyTextToClipboard(
+                  buildReverseLoadingSlipText(matrix, stops),
+                  'LIFO Loading Slip'
+                )
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
+            >
+              <Copy className="w-3.5 h-3.5" />
+              Copy Loader Text
+            </button>
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Print Slip
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+              aria-label="Close Reverse Loading Slip"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="p-5 overflow-y-auto space-y-4 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
+            <div>
+              <div className="text-[11px] text-slate-500">Vehicle No</div>
+              <div className="font-mono-num font-bold text-sm text-slate-900">{matrix.vehicleNo}</div>
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-500">Demand ID / Colour</div>
+              <div className="font-mono-num font-bold text-slate-900">
+                {matrix.demandId} ({matrix.colorCode})
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-500">Route / Drop Stops</div>
+              <div className="font-mono-num font-bold text-slate-900">
+                {matrix.route || 'ALL'} · {stops.length} stops
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-500">Total Load</div>
+              <div className="font-mono-num font-bold text-emerald-700">
+                {totalBags} bags · {totalMt.toFixed(2)} MT
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-2.5">
+            {stops.map((st, idx) => (
+              <div
+                key={`${st.loadStep}_${st.drCode}_${st.salesOrder}`}
+                className={`border rounded-lg p-3 ${
+                  idx === 0
+                    ? 'border-amber-300 bg-amber-50/50'
+                    : idx === stops.length - 1
+                    ? 'border-emerald-300 bg-emerald-50/40'
+                    : 'border-slate-200 bg-white'
+                }`}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200/80">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 rounded font-mono-num font-bold text-[11px] bg-slate-900 text-white">
+                      LOAD #{st.loadStep}
+                    </span>
+                    <span className="px-2 py-0.5 rounded font-mono-num font-semibold text-[11px] bg-slate-100 text-slate-700 border border-slate-200">
+                      Drop Stop #{st.dropStopNo}
+                    </span>
+                    {idx === 0 && (
+                      <span className="text-[11px] font-bold text-amber-800">
+                        ★ SABSE ANDAR / PEHLE LOAD KAREIN
+                      </span>
+                    )}
+                    {idx === stops.length - 1 && stops.length > 1 && (
+                      <span className="text-[11px] font-bold text-emerald-800">
+                        ★ SABSE AAKHIRI / GATE PAR RAKHEIN
+                      </span>
+                    )}
+                  </div>
+                  <div className="font-mono-num font-bold text-slate-900">
+                    {st.totalBags} bags · {st.totalMt.toFixed(2)} MT
+                  </div>
+                </div>
+
+                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700">
+                  <span>
+                    Party: <strong className="text-slate-900">{st.partyName}</strong>
+                  </span>
+                  <span className="font-mono-num">
+                    {st.agNo ? `AG ${st.agNo}` : ''} {st.drCode ? `(${st.drCode})` : ''}
+                  </span>
+                  <span className="font-mono-num">SO: {st.salesOrder || '—'}</span>
+                </div>
+
+                <div className="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {st.slocGroups.map((grp) => (
+                    <div
+                      key={grp.sloc}
+                      className="bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5"
+                    >
+                      <div className="text-[10px] font-bold uppercase tracking-wider text-blue-800 mb-1">
+                        Godown / SLoc: {grp.sloc}
+                      </div>
+                      <ul className="space-y-0.5">
+                        {grp.items.map((it) => (
+                          <li
+                            key={`${it.materialCode}_${it.productDescription}`}
+                            className="flex items-center justify-between gap-2 text-[11px]"
+                          >
+                            <span className="truncate text-slate-800">
+                              {it.productDescription}{' '}
+                              <span className="font-mono-num text-slate-400">
+                                ({it.materialCode})
+                              </span>
+                            </span>
+                            <strong className="font-mono-num text-slate-900 shrink-0">
+                              {it.qty} bags
+                            </strong>
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* =========================================================
+   2. A5 GATE / DRIVER CHALLAN WITH SVG BARCODE & QR
+   ========================================================= */
+interface A5DriverChallanModalProps {
+  open: boolean;
+  onClose: () => void;
+  matrix: DemandMatrixData | null;
+  logisticsMeta?: DemandLogisticsMeta;
+  archive: ArchiveRecord[];
+  defaultBagWeightKg: number;
+}
+
+export const A5DriverChallanModal: React.FC<A5DriverChallanModalProps> = ({
+  open,
+  onClose,
+  matrix,
+  logisticsMeta,
+  archive,
+  defaultBagWeightKg,
+}) => {
+  const [realQrDataUrl, setRealQrDataUrl] = useState<string>('');
+
+  const challanData = useMemo(() => {
+    if (!open || !matrix) return null;
+    const obd =
+      archive.find((r) => r.demandId === matrix.demandId && r.sapObdNo?.trim())?.sapObdNo || '';
+    const uniqueSos = Array.from(
+      new Set(matrix.rows.map((r) => r.salesOrder).filter(Boolean))
+    );
+    let totalBags = 0;
+    let totalKg = 0;
+    const stopLines = matrix.rows.map((row, idx) => {
+      let q = 0;
+      let kg = 0;
+      for (const p of matrix.products) {
+        const v = Number(row.quantities[p.key]) || 0;
+        if (v > 0) {
+          q += v;
+          const { kg: uKg } = parseUnitWeightKg(p.productDescription, defaultBagWeightKg);
+          kg += v * uKg;
+        }
+      }
+      totalBags += q;
+      totalKg += kg;
+      return {
+        stopNo: idx + 1,
+        agNo: row.agNo,
+        drCode: row.drCode,
+        salesOrder: row.salesOrder,
+        partyName: row.partyName,
+        route: row.route,
+        bags: q,
+        mt: kg / 1000,
+      };
+    });
+
+    const barcodeSeed = `${matrix.vehicleNo}-${matrix.colorCode}`;
+
+    return {
+      obd,
+      uniqueSos,
+      totalBags,
+      totalMt: totalKg / 1000,
+      stopLines,
+      bars: encodeCode39Bars(barcodeSeed),
+    };
+  }, [open, matrix, archive, defaultBagWeightKg]);
+
+  useEffect(() => {
+    if (!open || !matrix || !challanData) {
+      setRealQrDataUrl('');
+      return;
+    }
+    let cancelled = false;
+    void generateDemandDownloadQr({
+      matrix,
+      obdNo: challanData.obd,
+      logisticsMeta,
+    }).then((res) => {
+      if (!cancelled) {
+        setRealQrDataUrl(res.dataUrl || '');
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, matrix, challanData, logisticsMeta]);
+
+  if (!open || !matrix || !challanData) return null;
+  const maxBarX =
+    challanData.bars.length > 0 ? challanData.bars[challanData.bars.length - 1].x + 2 : 100;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="no-print px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <QrCode className="w-4 h-4 text-blue-700" />
+            <h2 className="text-sm font-semibold text-slate-900">
+              A5 Driver Gate-Pass &amp; Barcode Challan
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => window.print()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Print A5 Challan
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+              aria-label="Close Challan"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="p-5 overflow-y-auto">
+          <div className="border-2 border-slate-800 rounded-lg p-4 space-y-3 text-xs bg-white text-slate-900">
+            {/* Top Strip with Barcode & QR */}
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-300 pb-3">
+              <div className="space-y-1">
+                <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
+                  DISPATCH GATE CHALLAN / TRIP SHEET
+                </div>
+                <div className="text-lg font-bold font-mono-num text-slate-900">
+                  {matrix.vehicleNo}{' '}
+                  <span className="text-xs font-semibold px-2 py-0.5 rounded border border-slate-300 ml-1">
+                    {matrix.colorCode}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-700 font-mono-num">
+                  Demand: <strong>{matrix.demandId}</strong> · Date:{' '}
+                  <strong>{formatDisplayDate(matrix.dateTime)}</strong> · Route:{' '}
+                  <strong>{matrix.route || 'ALL'}</strong>
+                </div>
+                <div className="text-[11px] text-slate-700 font-mono-num">
+                  SAP OBD: <strong>{challanData.obd || 'PENDING PUNCH'}</strong> · LR/Gate Pass:{' '}
+                  <strong>{logisticsMeta?.lrChallanNo || '—'}</strong>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3">
+                {/* Code-39 Vector Barcode */}
+                <div className="text-center border border-slate-200 rounded p-1.5 bg-white">
+                  <svg
+                    viewBox={`0 0 ${maxBarX} 36`}
+                    className="w-36 h-9"
+                    aria-label="Vehicle Barcode"
+                  >
+                    {challanData.bars.map((b, i) => (
+                      <rect key={i} x={b.x} y={0} width={b.w} height={36} fill="#0f172a" />
+                    ))}
+                  </svg>
+                  <div className="text-[9px] font-mono-num tracking-widest mt-0.5 text-slate-700">
+                    *{matrix.vehicleNo}-{matrix.colorCode}*
+                  </div>
+                </div>
+
+                {/* Scannable Demand Download QR */}
+                <div className="border border-slate-200 rounded p-1 bg-white text-center">
+                  {realQrDataUrl ? (
+                    <img
+                      src={realQrDataUrl}
+                      alt="Scan to Download Demand"
+                      className="w-16 h-16 object-contain mx-auto"
+                    />
+                  ) : (
+                    <div className="w-16 h-16 flex items-center justify-center text-[9px] text-slate-400">
+                      QR…
+                    </div>
+                  )}
+                  <div className="text-[8px] font-semibold text-slate-600 leading-tight mt-0.5">
+                    Scan → Demand
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            {/* Driver & Weight Bar */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 border border-slate-200 rounded p-2 text-[11px]">
+              <div>
+                Driver: <strong>{logisticsMeta?.driverName || '—'}</strong>
+              </div>
+              <div className="font-mono-num">
+                Mobile: <strong>{logisticsMeta?.driverMobile || '—'}</strong>
+              </div>
+              <div>
+                Transporter: <strong>{logisticsMeta?.transporterName || '—'}</strong>
+              </div>
+              <div className="font-mono-num">
+                Kanta Net:{' '}
+                <strong>
+                  {logisticsMeta?.kantaNetMt ? `${logisticsMeta.kantaNetMt} MT` : 'Pending'}
+                </strong>
+              </div>
+            </div>
+
+            {/* Unloading Drop Sequence Table */}
+            <table className="w-full border-collapse text-[11px]">
+              <thead>
+                <tr className="bg-slate-900 text-white">
+                  <th className="px-2 py-1.5 text-center border border-slate-700">Drop #</th>
+                  <th className="px-2 py-1.5 text-left border border-slate-700">AG / DR</th>
+                  <th className="px-2 py-1.5 text-left border border-slate-700">Party Name</th>
+                  <th className="px-2 py-1.5 text-left border border-slate-700">Sales Order</th>
+                  <th className="px-2 py-1.5 text-right border border-slate-700">Bags</th>
+                  <th className="px-2 py-1.5 text-right border border-slate-700">Est. MT</th>
+                </tr>
+              </thead>
+              <tbody>
+                {challanData.stopLines.map((s) => (
+                  <tr key={s.stopNo} className="border-b border-slate-200">
+                    <td className="px-2 py-1.5 text-center font-mono-num font-bold">{s.stopNo}</td>
+                    <td className="px-2 py-1.5 font-mono-num">
+                      {s.agNo ? `AG ${s.agNo}` : ''} {s.drCode}
+                    </td>
+                    <td className="px-2 py-1.5 font-medium">{s.partyName}</td>
+                    <td className="px-2 py-1.5 font-mono-num">{s.salesOrder || '—'}</td>
+                    <td className="px-2 py-1.5 text-right font-mono-num font-bold">{s.bags}</td>
+                    <td className="px-2 py-1.5 text-right font-mono-num">{s.mt.toFixed(2)}</td>
+                  </tr>
+                ))}
+                <tr className="bg-slate-100 font-bold">
+                  <td colSpan={4} className="px-2 py-1.5 text-right">
+                    TOTAL LOAD
+                  </td>
+                  <td className="px-2 py-1.5 text-right font-mono-num">
+                    {challanData.totalBags}
+                  </td>
+                  <td className="px-2 py-1.5 text-right font-mono-num">
+                    {challanData.totalMt.toFixed(2)} MT
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+
+            {/* Sign-off Footer */}
+            <div className="grid grid-cols-3 gap-4 pt-5 text-[11px] text-slate-600">
+              <div className="border-t border-slate-400 pt-1 text-center">Godown Loader Sign</div>
+              <div className="border-t border-slate-400 pt-1 text-center">Kanta / Weighbridge</div>
+              <div className="border-t border-slate-400 pt-1 text-center">Driver / Security Gate</div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* =========================================================
+   3. WHAT-IF TRUCK DOWNGRADE / RESIZE SIMULATOR MODAL
+   ========================================================= */
+interface TruckDowngradeModalProps {
+  open: boolean;
+  onClose: () => void;
+  matrix: DemandMatrixData | null;
+  defaultBagWeightKg: number;
+  onApplyResizeAndSplit: (
+    movedRowIndices: number[],
+    newCapMt: number,
+    newMaxBags: number,
+    splitVehicleNo: string
+  ) => void;
+}
+
+export const TruckDowngradeModal: React.FC<TruckDowngradeModalProps> = ({
+  open,
+  onClose,
+  matrix,
+  defaultBagWeightKg,
+  onApplyResizeAndSplit,
+}) => {
+  const [targetCapMt, setTargetCapMt] = useState(16);
+  const [targetMaxBags, setTargetMaxBags] = useState(0);
+  const [splitVehicleNo, setSplitVehicleNo] = useState('');
+
+  const sim = useMemo(() => {
+    if (!open || !matrix) return null;
+    return simulateTruckDowngrade({
+      matrix,
+      targetCapMt,
+      targetMaxBags,
+      defaultBagWeightKg,
+    });
+  }, [open, matrix, targetCapMt, targetMaxBags, defaultBagWeightKg]);
+
+  if (!open || !matrix || !sim) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+              <Scale className="w-4 h-4 text-amber-600" />
+              What-If Truck Resize / Downgrade Simulator
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Agar badi gaadi cancel hokar chhoti aaye (e.g. 21 MT → 16 MT), to tail stops ko seedhe
+              new truck me split karein.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+            aria-label="Close Resize Simulator"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">New Truck Cap (MT)</label>
+              <input
+                type="number"
+                min={1}
+                step={0.5}
+                value={targetCapMt}
+                onChange={(e) => setTargetCapMt(Math.max(1, Number(e.target.value) || 16))}
+                className="w-full px-3 py-1.5 border border-slate-300 rounded-md font-mono-num font-semibold"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Max Body Bags (0 = off)
+              </label>
+              <input
+                type="number"
+                min={0}
+                step={10}
+                value={targetMaxBags}
+                onChange={(e) => setTargetMaxBags(Math.max(0, Number(e.target.value) || 0))}
+                className="w-full px-3 py-1.5 border border-slate-300 rounded-md font-mono-num"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                Overflow New Gaadi No
+              </label>
+              <input
+                type="text"
+                value={splitVehicleNo}
+                onChange={(e) => setSplitVehicleNo(e.target.value.toUpperCase())}
+                placeholder="e.g. PB10XY9988"
+                className="w-full px-3 py-1.5 border border-slate-300 rounded-md font-mono-num uppercase"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-3 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
+            <div>
+              <div className="text-[11px] text-slate-500">Current Truck</div>
+              <div className="font-mono-num font-bold text-slate-900">
+                {sim.currentMt.toFixed(2)} MT · {sim.currentBags} bags
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-emerald-700">Kept on {matrix.vehicleNo}</div>
+              <div className="font-mono-num font-bold text-emerald-700">
+                {sim.keptMt.toFixed(2)} MT · {sim.keptBags} bags
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-amber-700">Overflow to Split</div>
+              <div className="font-mono-num font-bold text-amber-700">
+                {sim.movedMt.toFixed(2)} MT · {sim.movedBags} bags ({sim.movedParties.length} stops)
+              </div>
+            </div>
+          </div>
+
+          {sim.movedParties.length === 0 ? (
+            <div className="p-3 bg-emerald-50 border border-emerald-200 rounded text-emerald-800">
+              Current load already fits inside {sim.targetCapMt} MT! No rows need to be split.
+            </div>
+          ) : (
+            <div className="max-h-52 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {sim.movedParties.map((p) => (
+                <div key={p.rowIndex} className="px-3 py-2 flex items-center justify-between">
+                  <div>
+                    <strong className="text-slate-900">{p.partyName}</strong>{' '}
+                    <span className="font-mono-num text-slate-500">
+                      ({p.agNo ? `AG ${p.agNo}` : p.drCode})
+                    </span>
+                  </div>
+                  <div className="font-mono-num font-semibold text-amber-800">
+                    {p.qty} bags · {p.mt.toFixed(2)} MT
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={sim.movedRowIndices.length === 0 || !splitVehicleNo.trim()}
+              onClick={() => {
+                onApplyResizeAndSplit(
+                  sim.movedRowIndices,
+                  targetCapMt,
+                  targetMaxBags,
+                  splitVehicleNo.trim().toUpperCase()
+                );
+                onClose();
+              }}
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md disabled:opacity-45"
+            >
+              <GitFork className="w-3.5 h-3.5" />
+              Resize &amp; Split {sim.movedParties.length} Stops to New Truck
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* =========================================================
+   4. CROSS-DEMAND BORROW / SWAP STOCK MODAL
+   ========================================================= */
+interface BorrowStockModalProps {
+  open: boolean;
+  onClose: () => void;
+  matrix: DemandMatrixData | null;
+  shortVariants: VariantShortageInfo[];
+  archive: ArchiveRecord[];
+  onExecuteBorrow: (params: {
+    fromDemandId: string;
+    toDemandId: string;
+    materialCode: string;
+    borrowQty: number;
+  }) => void;
+}
+
+export const BorrowStockModal: React.FC<BorrowStockModalProps> = ({
+  open,
+  onClose,
+  matrix,
+  shortVariants,
+  archive,
+  onExecuteBorrow,
+}) => {
+  const [selectedSku, setSelectedSku] = useState('');
+  const [borrowQtyMap, setBorrowQtyMap] = useState<Record<string, number>>({});
+
+  const effectiveSku =
+    selectedSku || shortVariants[0]?.materialCode || matrix?.products[0]?.materialCode || '';
+
+  const sources = useMemo(() => {
+    if (!open || !matrix || !effectiveSku) return [];
+    return findBorrowableDemandsForSku({
+      targetDemandId: matrix.demandId,
+      materialCode: effectiveSku,
+      archive,
+    });
+  }, [open, matrix, effectiveSku, archive]);
+
+  if (!open || !matrix) return null;
+
+  const activeVariant = shortVariants.find(
+    (v) => v.materialCode.toUpperCase() === effectiveSku.toUpperCase()
+  );
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+              <ArrowRightLeft className="w-4 h-4 text-blue-700" />
+              Borrow / Swap Stock from Other Un-Punched Demand
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Gate par ready gaadi ({matrix.vehicleNo}) ke liye baad me nikalne wali un-punched gaadi
+              se material borrow karein.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+            aria-label="Close Borrow Modal"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 text-xs">
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">Select Short Material</label>
+            <select
+              value={effectiveSku}
+              onChange={(e) => setSelectedSku(e.target.value)}
+              className="w-full px-3 py-2 border border-slate-300 rounded-md font-medium"
+            >
+              {shortVariants.map((v) => (
+                <option key={v.materialCode} value={v.materialCode}>
+                  {v.productDescription} ({v.materialCode}) — Short: {v.shortageQty} bags
+                </option>
+              ))}
+              {shortVariants.length === 0 &&
+                matrix.products.map((p) => (
+                  <option key={p.key} value={p.materialCode}>
+                    {p.productDescription} ({p.materialCode})
+                  </option>
+                ))}
+            </select>
+          </div>
+
+          {activeVariant && (
+            <div className="bg-amber-50 border border-amber-200 rounded px-3 py-2 text-amber-900">
+              Need <strong>{activeVariant.demandQty}</strong> bags · Ready FG Avail{' '}
+              <strong>{activeVariant.fgAvailableForDemand ?? 0}</strong> · Short{' '}
+              <strong className="text-red-700">−{activeVariant.shortageQty} bags</strong>
+            </div>
+          )}
+
+          {sources.length === 0 ? (
+            <div className="p-4 border border-dashed border-slate-300 rounded-lg text-center text-slate-500">
+              Kisi doosri un-punched demand me iss material ka stock reserved nahi mila.
+            </div>
+          ) : (
+            <div className="max-h-64 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-200">
+              {sources.map((src) => {
+                const defaultBorrow = activeVariant
+                  ? Math.min(src.availableQtyInDemand, activeVariant.shortageQty)
+                  : src.availableQtyInDemand;
+                const val = borrowQtyMap[src.demandId] ?? defaultBorrow;
+                return (
+                  <div
+                    key={src.demandId}
+                    className="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div>
+                      <div className="font-semibold text-slate-900">
+                        {src.vehicleNo}{' '}
+                        <span className="font-mono-num text-slate-500">
+                          ({src.demandId} · {src.colorCode})
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500">
+                        Route {src.route || 'ALL'} · Reserved: <strong>{src.availableQtyInDemand} bags</strong>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="number"
+                        min={1}
+                        max={src.availableQtyInDemand}
+                        value={val}
+                        onChange={(e) =>
+                          setBorrowQtyMap((prev) => ({
+                            ...prev,
+                            [src.demandId]: Math.max(
+                              1,
+                              Math.min(src.availableQtyInDemand, Number(e.target.value) || 1)
+                            ),
+                          }))
+                        }
+                        className="w-20 px-2 py-1 border border-slate-300 rounded font-mono-num text-right"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onExecuteBorrow({
+                            fromDemandId: src.demandId,
+                            toDemandId: matrix.demandId,
+                            materialCode: effectiveSku,
+                            borrowQty: val,
+                          });
+                          onClose();
+                        }}
+                        className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap"
+                      >
+                        Borrow {val} Bags
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* =========================================================
+   5. SAP BULK OBD PASTE-BACK AUTO-MATCH MODAL
+   ========================================================= */
+interface SapBulkObdPasteModalProps {
+  open: boolean;
+  onClose: () => void;
+  archive: ArchiveRecord[];
+  onApplyBulkObdMatches: (pairs: Array<{ demandId: string; obdNo: string }>) => void;
+}
+
+export const SapBulkObdPasteModal: React.FC<SapBulkObdPasteModalProps> = ({
+  open,
+  onClose,
+  archive,
+  onApplyBulkObdMatches,
+}) => {
+  const [rawText, setRawText] = useState('');
+  const parsed = useMemo(() => parseBulkSapObdPaste(rawText, archive), [rawText, archive]);
+
+  if (!open) return null;
+
+  const totalDemandsMatched = new Set(parsed.matches.flatMap((m) => m.matchedDemandIds)).size;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+              <ClipboardCheck className="w-4 h-4 text-emerald-700" />
+              SAP Bulk OBD Paste-Back Auto-Match
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              SAP se Sales Order (ya Demand ID) aur OBD Number ek sath paste karein — app matching
+              demands ko 1 click me SAP Punched mark kar dega.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+            aria-label="Close Bulk OBD Paste Modal"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 text-xs">
+          <textarea
+            rows={5}
+            value={rawText}
+            onChange={(e) => setRawText(e.target.value)}
+            placeholder={`Paste from Excel / SAP (har line me SO aur OBD):\n10452310\t8002145501\n10452311\t8002145502`}
+            className="w-full px-3 py-2 border border-slate-300 rounded-lg font-mono-num focus:outline-none focus:ring-2 focus:ring-blue-600"
+          />
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] bg-slate-50 border border-slate-200 rounded px-3 py-2">
+            <span>
+              Matched Demands: <strong className="text-emerald-700">{totalDemandsMatched}</strong>{' '}
+              (OBDs: <strong>{parsed.matches.length}</strong>)
+            </span>
+            {parsed.unmatchedLines.length > 0 && (
+              <span className="text-amber-700">
+                Unmatched Lines: <strong>{parsed.unmatchedLines.length}</strong>
+              </span>
+            )}
+          </div>
+
+          {parsed.matches.length > 0 && (
+            <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
+              {parsed.matches.map((m) => (
+                <div key={m.obdNo} className="px-3 py-2 flex items-center justify-between">
+                  <div>
+                    <span className="font-mono-num font-bold text-emerald-700">OBD {m.obdNo}</span>{' '}
+                    <span className="text-slate-500">← Token {m.token}</span>
+                  </div>
+                  <div className="font-mono-num text-slate-800">
+                    {m.matchedVehicles.join(', ')} ({m.matchedDemandIds.length} demand)
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-3 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-md"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={parsed.matches.length === 0}
+              onClick={() => {
+                const pairs: Array<{ demandId: string; obdNo: string }> = [];
+                for (const m of parsed.matches) {
+                  for (const id of m.matchedDemandIds) {
+                    pairs.push({ demandId: id, obdNo: m.obdNo });
+                  }
+                }
+                onApplyBulkObdMatches(pairs);
+                onClose();
+              }}
+              className="px-4 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-45"
+            >
+              Mark {totalDemandsMatched} Demand(s) SAP Punched
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* =========================================================
+   6. END-OF-DAY GUIDED CLOSING & MORNING READY WIZARD
+   ========================================================= */
+interface EodClosingWizardModalProps {
+  open: boolean;
+  onClose: () => void;
+  archive: ArchiveRecord[];
+  cleanedData: CleanedOrderRow[];
+  demandMeta: Record<string, DemandLogisticsMeta>;
+  productionReceipts: FgProductionReceipt[];
+  millPipeline: MillPipelineBatch[];
+  onCopyHandoverSummary: () => void;
+  onDownloadArchiveBackup: () => void;
+  onSaveBackupSnapshot: (name: string) => void;
+  onOpenMarkObd: () => void;
+}
+
+export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
+  open,
+  onClose,
+  archive,
+  cleanedData,
+  demandMeta,
+  productionReceipts,
+  millPipeline,
+  onCopyHandoverSummary,
+  onDownloadArchiveBackup,
+  onSaveBackupSnapshot,
+  onOpenMarkObd,
+}) => {
+  const [snapName, setSnapName] = useState(
+    () => `EOD Closing ${new Date().toLocaleDateString('en-IN')}`
+  );
+
+  const stats = useMemo(() => {
+    const demandMap = new Map<
+      string,
+      { vehicleNo: string; route: string; qty: number; punched: boolean; stage: string }
+    >();
+    for (const r of archive) {
+      let d = demandMap.get(r.demandId);
+      if (!d) {
+        d = {
+          vehicleNo: r.vehicleNo,
+          route: r.route,
+          qty: 0,
+          punched: Boolean(r.sapObdNo?.trim()) || r.status === 'SAP Punched',
+          stage: demandMeta[r.demandId]?.dockStage || 'PLANNED',
+        };
+        demandMap.set(r.demandId, d);
+      }
+      d.qty += Number(r.qty) || 0;
+    }
+    const entries = Array.from(demandMap.entries());
+    const unpunched = entries.filter(([, d]) => !d.punched);
+    const inPlant = entries.filter(([, d]) => d.stage !== 'OUT');
+    const openBags = cleanedData.reduce((s, r) => s + (Number(r.openQuantity) || 0), 0);
+    const prodBags = productionReceipts.reduce((s, p) => s + (Number(p.producedQty) || 0), 0);
+    const activePipe = millPipeline.filter(
+      (b) => b.status === 'SCHEDULED' || b.status === 'MILLING'
+    ).length;
+
+    return {
+      totalDemands: entries.length,
+      unpunched,
+      inPlant,
+      openBags,
+      prodBags,
+      activePipe,
+    };
+  }, [archive, cleanedData, demandMeta, productionReceipts, millPipeline]);
+
+  if (!open) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-blue-700" />
+              End-of-Day Guided Closing &amp; Morning Ready Check
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Din khatam karne se pehle SAP OBD pending gaadiyan check karein, backup save karein aur
+              shift handover copy karein.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+            aria-label="Close EOD Wizard"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 text-xs">
+          {/* Step 1: SAP OBD Check */}
+          <div className="border border-slate-200 rounded-lg p-3.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <strong className="text-slate-900">
+                Step 1 · SAP OBD Status ({stats.totalDemands - stats.unpunched.length}/
+                {stats.totalDemands} Punched)
+              </strong>
+              {stats.unpunched.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenMarkObd();
+                  }}
+                  className="text-blue-700 font-semibold hover:underline"
+                >
+                  Mark OBD Now →
+                </button>
+              )}
+            </div>
+            {stats.unpunched.length === 0 ? (
+              <div className="text-emerald-700 font-medium">
+                All archived demands have SAP OBD punched!
+              </div>
+            ) : (
+              <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
+                {stats.unpunched.length} demand(s) still SAP Pending:{' '}
+                <span className="font-mono-num font-semibold">
+                  {stats.unpunched
+                    .slice(0, 6)
+                    .map(([, d]) => d.vehicleNo)
+                    .join(', ')}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Step 2: Carryforward & Dock Check */}
+          <div className="border border-slate-200 rounded-lg p-3.5 grid grid-cols-3 gap-3 bg-slate-50">
+            <div>
+              <div className="text-[11px] text-slate-500">Carryforward Open Pending</div>
+              <div className="font-mono-num font-bold text-slate-900 text-sm">
+                {stats.openBags.toLocaleString()} bags
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-500">Trucks Still Inside Plant</div>
+              <div className="font-mono-num font-bold text-slate-900 text-sm">
+                {stats.inPlant.length} trucks
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-500">Today Mill Output / Active Pipe</div>
+              <div className="font-mono-num font-bold text-emerald-700 text-sm">
+                +{stats.prodBags} / {stats.activePipe} queue
+              </div>
+            </div>
+          </div>
+
+          {/* Step 3: Save Snapshot, Export Backup, Copy Handover */}
+          <div className="border border-slate-200 rounded-lg p-3.5 space-y-2.5">
+            <strong className="text-slate-900 block">
+              Step 3 · Backup Snapshot &amp; Shift Handover
+            </strong>
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={snapName}
+                onChange={(e) => setSnapName(e.target.value)}
+                className="flex-1 min-w-[180px] px-3 py-1.5 border border-slate-300 rounded-md"
+              />
+              <button
+                type="button"
+                onClick={() => onSaveBackupSnapshot(snapName.trim() || 'EOD Backup')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+              >
+                <DatabaseBackup className="w-3.5 h-3.5" />
+                Save Snapshot
+              </button>
+              <button
+                type="button"
+                onClick={onDownloadArchiveBackup}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
+              >
+                Download .xlsx
+              </button>
+              <button
+                type="button"
+                onClick={onCopyHandoverSummary}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-md"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Copy Handover Slip
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+
+/* =========================================================
+   7. PENDING EXCEL DIFF MODAL (SHOWN AFTER MID-DAY UPLOAD)
+   ========================================================= */
+interface PendingDiffModalProps {
+  open: boolean;
+  onClose: () => void;
+  diff: PendingDiffSummary | null;
+  onOpenFullDiffHub: () => void;
+}
+
+export const PendingDiffModal: React.FC<PendingDiffModalProps> = ({
+  open,
+  onClose,
+  diff,
+  onOpenFullDiffHub,
+}) => {
+  if (!open || !diff) return null;
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+              <PackagePlus className="w-4 h-4 text-blue-700" />
+              Pending Upload Diff — Pichhle Upload Se Kya Badla
+            </h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              File: <strong>{diff.fileName}</strong> · Morning FG Stock &amp; Daytime Mill
+              Production bilkul safe aur unchanged hain.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+            aria-label="Close Diff Modal"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-5 overflow-y-auto space-y-4 text-xs">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
+            <div>
+              <div className="text-[11px] text-emerald-700">+ New Orders Added</div>
+              <div className="font-mono-num font-bold text-base text-emerald-700">
+                {diff.addedCount} lines (+{diff.addedQty})
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-red-700">− Removed / Invoiced in SAP</div>
+              <div className="font-mono-num font-bold text-base text-red-700">
+                {diff.removedCount} lines (−{diff.removedQty})
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-amber-700">~ Qty Changed in SAP</div>
+              <div className="font-mono-num font-bold text-base text-amber-700">
+                {diff.changedCount} lines
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-slate-500">Net Open Qty Change</div>
+              <div className="font-mono-num font-bold text-base text-slate-900">
+                {diff.netDeltaQty >= 0 ? `+${diff.netDeltaQty}` : diff.netDeltaQty} bags
+              </div>
+            </div>
+          </div>
+
+          {diff.items.length === 0 ? (
+            <div className="p-4 text-center text-slate-500 border border-dashed border-slate-300 rounded">
+              Exact same pending orders as prior file (0 quantity changes).
+            </div>
+          ) : (
+            <div className="max-h-72 overflow-y-auto border border-slate-200 rounded-lg">
+              <table className="w-full border-collapse text-[11px]">
+                <thead className="bg-slate-100 sticky top-0">
+                  <tr>
+                    <th className="px-2.5 py-2 text-left">Change</th>
+                    <th className="px-2.5 py-2 text-left">Sales Order / DR</th>
+                    <th className="px-2.5 py-2 text-left">Party (Route)</th>
+                    <th className="px-2.5 py-2 text-left">Material</th>
+                    <th className="px-2.5 py-2 text-right">Prev</th>
+                    <th className="px-2.5 py-2 text-right">New</th>
+                    <th className="px-2.5 py-2 text-right">Delta</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {diff.items.slice(0, 120).map((it, i) => (
+                    <tr key={`${it.salesOrder}_${it.materialCode}_${i}`}>
+                      <td className="px-2.5 py-1.5 font-semibold">
+                        <span
+                          className={
+                            it.kind === 'ADDED' || it.kind === 'INCREASED'
+                              ? 'text-emerald-700'
+                              : it.kind === 'REMOVED'
+                              ? 'text-red-700'
+                              : 'text-amber-700'
+                          }
+                        >
+                          {it.kind}
+                        </span>
+                      </td>
+                      <td className="px-2.5 py-1.5 font-mono-num">
+                        {it.salesOrder || '—'} · {it.drCode}
+                      </td>
+                      <td className="px-2.5 py-1.5 truncate max-w-[180px]">
+                        {it.partyName} ({it.route || '—'})
+                      </td>
+                      <td className="px-2.5 py-1.5 truncate max-w-[180px]">
+                        {it.productDescription}
+                      </td>
+                      <td className="px-2.5 py-1.5 text-right font-mono-num">{it.prevQty}</td>
+                      <td className="px-2.5 py-1.5 text-right font-mono-num">{it.newQty}</td>
+                      <td
+                        className={`px-2.5 py-1.5 text-right font-mono-num font-bold ${
+                          it.deltaQty >= 0 ? 'text-emerald-700' : 'text-red-700'
+                        }`}
+                      >
+                        {it.deltaQty >= 0 ? `+${it.deltaQty}` : it.deltaQty}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          <div className="flex justify-between items-center pt-2 border-t border-slate-200">
+            <span className="text-[11px] text-slate-500 flex items-center gap-1">
+              <AlertTriangle className="w-3.5 h-3.5 text-emerald-600" />
+              {formatDisplayDateTime(diff.comparedAtIso)}
+            </span>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenFullDiffHub();
+                }}
+                className="px-3 py-1.5 text-xs font-medium text-blue-700 border border-blue-200 bg-blue-50 hover:bg-blue-100 rounded-md"
+              >
+                Open in Ops Hub
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+              >
+                Done
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};

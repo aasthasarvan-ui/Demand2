@@ -1,0 +1,396 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root,
+  html[data-app-theme="classic_slate"] {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+
+    --gd-canvas: #f8fafc;
+    --gd-surface: #ffffff;
+    --gd-surface-muted: #f1f5f9;
+    --gd-border: #e2e8f0;
+    --gd-text: #0f172a;
+    --gd-text-muted: #475569;
+    --gd-sidebar: #0f172a;
+    --gd-sidebar-border: #1e293b;
+    --gd-sidebar-hover: rgba(30, 41, 59, 0.72);
+    --gd-sidebar-active: #1e293b;
+    --gd-sidebar-text: #e2e8f0;
+    --gd-header-bg: #ffffff;
+    --gd-accent: #1d4ed8;
+    --gd-accent-hover: #1e40af;
+    --gd-thead: #1f4e78;
+  }
+
+  html[data-app-theme="sap_horizon"] {
+    --gd-canvas: #f5f6f7;
+    --gd-surface: #ffffff;
+    --gd-surface-muted: #eef2f6;
+    --gd-border: #d9e0e7;
+    --gd-text: #1d2d3e;
+    --gd-text-muted: #556b82;
+    --gd-sidebar: #1b2a3a;
+    --gd-sidebar-border: #2a3e54;
+    --gd-sidebar-hover: rgba(42, 62, 84, 0.75);
+    --gd-sidebar-active: #0070f2;
+    --gd-sidebar-text: #e8eef5;
+    --gd-header-bg: #ffffff;
+    --gd-accent: #0070f2;
+    --gd-accent-hover: #0057c2;
+    --gd-thead: #0b4a8b;
+  }
+
+  html[data-app-theme="excel_office"] {
+    --gd-canvas: #f3f6f4;
+    --gd-surface: #ffffff;
+    --gd-surface-muted: #eaf1ec;
+    --gd-border: #d1ddd6;
+    --gd-text: #16241d;
+    --gd-text-muted: #496054;
+    --gd-sidebar: #103b25;
+    --gd-sidebar-border: #1d573a;
+    --gd-sidebar-hover: rgba(29, 87, 58, 0.72);
+    --gd-sidebar-active: #1e6b43;
+    --gd-sidebar-text: #e7f3ec;
+    --gd-header-bg: #ffffff;
+    --gd-accent: #1d6f42;
+    --gd-accent-hover: #145331;
+    --gd-thead: #185c37;
+  }
+
+  html[data-app-theme="tally_ledger"] {
+    --gd-canvas: #f8f6f1;
+    --gd-surface: #fffefb;
+    --gd-surface-muted: #f2efe7;
+    --gd-border: #e2dcd0;
+    --gd-text: #1f2421;
+    --gd-text-muted: #57534e;
+    --gd-sidebar: #0e4f47;
+    --gd-sidebar-border: #196b60;
+    --gd-sidebar-hover: rgba(25, 107, 96, 0.72);
+    --gd-sidebar-active: #147a6c;
+    --gd-sidebar-text: #e8f5f2;
+    --gd-header-bg: #fffdf7;
+    --gd-accent: #0f766e;
+    --gd-accent-hover: #115e59;
+    --gd-thead: #0f5f58;
+  }
+
+  html[data-app-theme="midnight_dark"] {
+    --gd-canvas: #0b1120;
+    --gd-surface: #111827;
+    --gd-surface-muted: #1e293b;
+    --gd-border: #283548;
+    --gd-text: #f1f5f9;
+    --gd-text-muted: #94a3b8;
+    --gd-sidebar: #070b14;
+    --gd-sidebar-border: #1e293b;
+    --gd-sidebar-hover: rgba(30, 41, 59, 0.75);
+    --gd-sidebar-active: #2563eb;
+    --gd-sidebar-text: #e2e8f0;
+    --gd-header-bg: #0f172a;
+    --gd-accent: #2563eb;
+    --gd-accent-hover: #1d4ed8;
+    --gd-thead: #1e3a5f;
+  }
+
+  html[data-app-theme="graphite_dark"] {
+    --gd-canvas: #121316;
+    --gd-surface: #1a1c20;
+    --gd-surface-muted: #24272d;
+    --gd-border: #2f333b;
+    --gd-text: #f3f4f6;
+    --gd-text-muted: #9ca3af;
+    --gd-sidebar: #0d0e11;
+    --gd-sidebar-border: #24272d;
+    --gd-sidebar-hover: rgba(45, 49, 57, 0.78);
+    --gd-sidebar-active: #0d9488;
+    --gd-sidebar-text: #e5e7eb;
+    --gd-header-bg: #17191d;
+    --gd-accent: #0d9488;
+    --gd-accent-hover: #0f766e;
+    --gd-thead: #1e3a3a;
+  }
+
+  body {
+    font-family: var(--font-sans);
+    color: var(--gd-text);
+    background-color: var(--gd-canvas);
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Theme Shell Primitives */
+.gd-app-shell {
+  background-color: var(--gd-canvas);
+  color: var(--gd-text);
+}
+
+.gd-sidebar {
+  background-color: var(--gd-sidebar) !important;
+  border-color: var(--gd-sidebar-border) !important;
+  color: var(--gd-sidebar-text) !important;
+}
+
+.gd-sidebar-divider {
+  border-color: var(--gd-sidebar-border) !important;
+}
+
+.gd-sidebar-item-active {
+  background-color: var(--gd-sidebar-active) !important;
+  color: #ffffff !important;
+}
+
+.gd-sidebar-item:hover {
+  background-color: var(--gd-sidebar-hover) !important;
+  color: #ffffff !important;
+}
+
+.gd-header {
+  background-color: var(--gd-header-bg) !important;
+  border-color: var(--gd-border) !important;
+}
+
+.gd-primary-btn {
+  background-color: var(--gd-accent) !important;
+  color: #ffffff !important;
+}
+
+.gd-primary-btn:hover {
+  background-color: var(--gd-accent-hover) !important;
+}
+
+/* Light non-classic theme subtle accent & surface alignment */
+html[data-app-theme="sap_horizon"] .bg-blue-700,
+html[data-app-theme="excel_office"] .bg-blue-700,
+html[data-app-theme="tally_ledger"] .bg-blue-700 {
+  background-color: var(--gd-accent);
+}
+
+html[data-app-theme="sap_horizon"] .hover\:bg-blue-800:hover,
+html[data-app-theme="excel_office"] .hover\:bg-blue-800:hover,
+html[data-app-theme="tally_ledger"] .hover\:bg-blue-800:hover {
+  background-color: var(--gd-accent-hover);
+}
+
+html[data-app-theme="sap_horizon"] main .bg-slate-50,
+html[data-app-theme="excel_office"] main .bg-slate-50,
+html[data-app-theme="tally_ledger"] main .bg-slate-50 {
+  background-color: var(--gd-surface-muted);
+}
+
+html[data-app-theme="sap_horizon"] main thead tr.bg-\[\#1F4E78\],
+html[data-app-theme="excel_office"] main thead tr.bg-\[\#1F4E78\],
+html[data-app-theme="tally_ledger"] main thead tr.bg-\[\#1F4E78\] {
+  background-color: var(--gd-thead) !important;
+}
+
+/* Scoped Dark Theme Overrides (preserves pastel color-coded [data-demand-row="true"] rows) */
+html.dark body {
+  background-color: var(--gd-canvas);
+  color: var(--gd-text);
+}
+
+html.dark .bg-white:not([data-demand-row="true"]):not([data-demand-row="true"] *) {
+  background-color: var(--gd-surface);
+}
+
+html.dark .bg-slate-50:not([data-demand-row="true"]):not([data-demand-row="true"] *),
+html.dark .bg-slate-100:not([data-demand-row="true"]):not([data-demand-row="true"] *) {
+  background-color: var(--gd-surface-muted);
+}
+
+html.dark .border-slate-200:not([data-demand-row="true"]):not([data-demand-row="true"] *),
+html.dark .border-slate-300:not([data-demand-row="true"]):not([data-demand-row="true"] *),
+html.dark .divide-slate-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: var(--gd-border);
+}
+
+html.dark .text-slate-900:not([data-demand-row="true"]):not([data-demand-row="true"] *),
+html.dark .text-slate-800:not([data-demand-row="true"]):not([data-demand-row="true"] *) {
+  color: var(--gd-text);
+}
+
+html.dark .text-slate-700:not([data-demand-row="true"]):not([data-demand-row="true"] *),
+html.dark .text-slate-600:not([data-demand-row="true"]):not([data-demand-row="true"] *) {
+  color: #cbd5e1;
+}
+
+html.dark .text-slate-500:not([data-demand-row="true"]):not([data-demand-row="true"] *),
+html.dark .text-slate-400:not([data-demand-row="true"]):not([data-demand-row="true"] *) {
+  color: var(--gd-text-muted);
+}
+
+html.dark .text-blue-700:not([data-demand-row="true"]):not([data-demand-row="true"] *),
+html.dark .text-blue-800:not([data-demand-row="true"]):not([data-demand-row="true"] *) {
+  color: #60a5fa;
+}
+
+html.dark .text-emerald-700:not([data-demand-row="true"]):not([data-demand-row="true"] *) {
+  color: #34d399;
+}
+
+html.dark .text-amber-700:not([data-demand-row="true"]):not([data-demand-row="true"] *) {
+  color: #fbbf24;
+}
+
+html.dark .text-red-700:not([data-demand-row="true"]):not([data-demand-row="true"] *) {
+  color: #f87171;
+}
+
+html.dark input:not([data-demand-row="true"] input),
+html.dark select,
+html.dark textarea {
+  background-color: var(--gd-surface-muted);
+  color: var(--gd-text);
+  border-color: var(--gd-border);
+}
+
+html.dark [data-demand-row="true"] input:focus {
+  background-color: #ffffff;
+  color: #0f172a;
+}
+
+html.dark .hover\:bg-slate-50:hover:not([data-demand-row="true"]) {
+  background-color: rgba(148, 163, 184, 0.1);
+}
+
+html.dark thead tr.bg-\[\#1F4E78\] {
+  background-color: var(--gd-thead) !important;
+}
+
+/* Compact ERP Table Density */
+@media screen {
+  html[data-density="compact"] main table th,
+  html[data-density="compact"] main table td {
+    padding-top: 0.25rem !important;
+    padding-bottom: 0.25rem !important;
+    padding-left: 0.45rem !important;
+    padding-right: 0.45rem !important;
+    font-size: 11px !important;
+    line-height: 1.25 !important;
+  }
+
+  html[data-density="compact"] main table input[type='number'] {
+    padding-top: 0.15rem !important;
+    padding-bottom: 0.15rem !important;
+    font-size: 11px !important;
+  }
+}
+
+/* Ink-saving Black & White A4 Landscape 1-Page Auto-Fit Print Mode */
+@media print {
+  @page {
+    size: A4 landscape;
+    margin: 6mm;
+  }
+
+  html,
+  body {
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    -webkit-print-color-adjust: economy;
+    print-color-adjust: economy;
+  }
+
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+    max-width: none !important;
+    width: 100% !important;
+  }
+
+  .no-print {
+    display: none !important;
+  }
+
+  .print-a4-single-page {
+    zoom: var(--print-fit-scale, 1);
+    width: 100% !important;
+    max-height: 196mm !important;
+    overflow: hidden !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  .print-demand-page-break {
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+    break-after: page !important;
+    page-break-after: always !important;
+  }
+
+  .print-demand-page-break:last-child {
+    break-after: auto !important;
+    page-break-after: auto !important;
+  }
+
+  .print-bw {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    box-shadow: none !important;
+    border-color: #334155 !important;
+    border-radius: 0 !important;
+    overflow: visible !important;
+  }
+
+  .print-bw .overflow-x-auto {
+    overflow: visible !important;
+  }
+
+  .print-bw * {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    border-color: #475569 !important;
+  }
+
+  .print-bw th {
+    background-color: #f1f5f9 !important;
+    color: #000000 !important;
+    font-weight: 700 !important;
+  }
+
+  .print-bw table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 8.5pt !important;
+    line-height: 1.2 !important;
+  }
+
+  .print-bw th,
+  .print-bw td {
+    padding: 3px 5px !important;
+  }
+
+  .print-bw input[type='number'] {
+    padding: 2px 4px !important;
+    font-size: 8.5pt !important;
+    appearance: textfield !important;
+    -moz-appearance: textfield !important;
+  }
+
+  .print-bw input[type='number']::-webkit-outer-spin-button,
+  .print-bw input[type='number']::-webkit-inner-spin-button {
+    -webkit-appearance: none !important;
+    margin: 0 !important;
+  }
+
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

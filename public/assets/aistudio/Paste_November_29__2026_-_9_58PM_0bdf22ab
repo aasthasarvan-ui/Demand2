@@ -1,0 +1,3277 @@
+Option Explicit
+
+'==================================================
+' SETUP QUICK_INPUT SHEET + 12 CLICKABLE BUTTONS
+'==================================================
+Sub Setup_Demand_System()
+    Dim wb As Workbook
+    Dim wsIn As Worksheet
+
+    Set wb = ThisWorkbook
+    Set wsIn = GetOrCreateSheetV16(wb, "Quick_Input")
+    If wb.Sheets(1).Name <> wsIn.Name Then
+        wsIn.Move Before:=wb.Sheets(1)
+    End If
+
+    wsIn.Cells.Clear
+    DeleteAllButtonsV16 wsIn
+
+    wsIn.Range("A1").Value = "Gaadi Number:"
+    wsIn.Range("A2").Value = "Parties (Typed Order):"
+    wsIn.Range("A3").Value = "Route (Optional):"
+
+    With wsIn.Range("A1:A3")
+        .Font.Name = "Calibri"
+        .Font.Size = 11
+        .Font.Bold = True
+        .Interior.Color = RGB(217, 225, 242)
+    End With
+
+    With wsIn.Range("B1:B3")
+        .Font.Name = "Calibri"
+        .Font.Size = 11
+        .Interior.Color = RGB(255, 252, 220)
+        .Borders.LineStyle = xlContinuous
+        .Borders.Weight = xlThin
+        .WrapText = True
+    End With
+
+    wsIn.Range("B1").NumberFormat = "@"
+    wsIn.Range("B2").NumberFormat = "@"
+    wsIn.Range("B3").NumberFormat = "@"
+
+    wsIn.Columns("A").ColumnWidth = 26
+    wsIn.Columns("B").ColumnWidth = 48
+    wsIn.Rows(2).RowHeight = 36
+
+    AddSheetButtonV16 wsIn, "Run_Demand_In_Typed_Sequence", "1. Generate Demand", wsIn.Range("D1:E1").Left, wsIn.Range("D1").Top, 245, 19
+    AddSheetButtonV16 wsIn, "Save_Current_Demand_Record", "2. Save Edited Demand", wsIn.Range("D2:E2").Left, wsIn.Range("D2").Top, 245, 19
+    AddSheetButtonV16 wsIn, "Preview_Saved_Demand", "3. Preview Saved Demand", wsIn.Range("D3:E3").Left, wsIn.Range("D3").Top, 245, 19
+    AddSheetButtonV16 wsIn, "Export_SAP_Punch_List", "4. SAP Punch List", wsIn.Range("D4:E4").Left, wsIn.Range("D4").Top, 245, 19
+    AddSheetButtonV16 wsIn, "Backup_Demand_Archive", "5. Backup Archive", wsIn.Range("D5:E5").Left, wsIn.Range("D5").Top, 245, 19
+    AddSheetButtonV16 wsIn, "Deduct_Archived_From_Cleaned", "6. Deduct Archived Qty", wsIn.Range("D6:E6").Left, wsIn.Range("D6").Top, 245, 19
+    AddSheetButtonV16 wsIn, "Delete_Demand_And_Sync", "7. Delete Demand & Sync", wsIn.Range("D7:E7").Left, wsIn.Range("D7").Top, 245, 19
+    AddSheetButtonV16 wsIn, "Daily_Summary_And_Clear", "8. Daily Summary & Clear", wsIn.Range("D8:E8").Left, wsIn.Range("D8").Top, 245, 19
+    AddSheetButtonV16 wsIn, "Mark_SAP_OBD_Punched", "9. Mark SAP OBD / Punched", wsIn.Range("D9:E9").Left, wsIn.Range("D9").Top, 245, 19
+    AddSheetButtonV16 wsIn, "Check_Remaining_Open_Balance", "10. Remaining Balance", wsIn.Range("D10:E10").Left, wsIn.Range("D10").Top, 245, 19
+    AddSheetButtonV16 wsIn, "Import_Pending_Order_File", "11. Import Pending File", wsIn.Range("D11:E11").Left, wsIn.Range("D11").Top, 245, 19
+    AddSheetButtonV16 wsIn, "Apply_All_Logic_And_Sync_Everything", "12. Apply All & Sync Everything", wsIn.Range("D12:E12").Left, wsIn.Range("D12").Top, 245, 20
+
+    ApplySheetLayoutAndPrintV16 wsIn, "Quick_Input", 0, 20
+
+    wsIn.Activate
+    wsIn.Range("B1").Select
+End Sub
+
+'==================================================
+' 12. ONE-CLICK APPLY ALL LOGIC & SYNC EVERYTHING
+'==================================================
+Sub Apply_All_Logic_And_Sync_Everything()
+    Dim wb As Workbook
+    Dim wsClean As Worksheet
+    Dim wsArch As Worksheet
+    Dim wsView As Worksheet
+    Dim sh As Worksheet
+    Dim colOpenQty As Long
+    Dim fixedDemands As Long
+    Dim syncedSheets As Long
+
+    Set wb = ThisWorkbook
+
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+    On Error GoTo ErrHandler
+
+    If SheetExistsV16(wb, "Cleaned_Data") Then
+        Set wsClean = wb.Worksheets("Cleaned_Data")
+        colOpenQty = FindColV16(wsClean, "Open Quantity", 0)
+        If colOpenQty = 0 Then colOpenQty = FindColV16(wsClean, "Open Qty", 0)
+        If colOpenQty = 0 Then colOpenQty = FindColV16(wsClean, "Pending Qty", 0)
+        If colOpenQty = 0 Then colOpenQty = FindColV16(wsClean, "Order Quantity", 0)
+        If colOpenQty = 0 Then colOpenQty = FindColV16(wsClean, "Quantity", 0)
+        If colOpenQty > 0 Then wsClean.Cells(1, colOpenQty).Value = "Open Quantity"
+        ApplySheetLayoutAndPrintV16 wsClean, "Cleaned_Data", 0, 18
+    End If
+
+    fixedDemands = 0
+    If SheetExistsV16(wb, "Demand_Archive") Then
+        Set wsArch = EnsureArchiveSheetV16(wb)
+        fixedDemands = NormalizeArchiveRecordsV16(wsArch)
+        ApplySheetLayoutAndPrintV16 wsArch, "Demand_Archive", 3, 18
+
+        Call RefreshMergedAndIndividualSheetsV16(wb, wsArch)
+    End If
+
+    If SheetExistsV16(wb, "Demand_View") Then
+        Set wsView = wb.Worksheets("Demand_View")
+        Call RestyleDemandViewFromArchiveV16(wb, wsView, wsArch)
+        Call HighlightOverOpenQtyV16(wb, wsView)
+        ApplySheetLayoutAndPrintV16 wsView, "Demand_View", 2, 20
+    End If
+
+    syncedSheets = 0
+    For Each sh In wb.Worksheets
+        ApplyUniqueSheetTabColorV16 sh, sh.Name
+        ApplyPrintFitLandscapeNoColorV16 sh
+        syncedSheets = syncedSheets + 1
+    Next sh
+
+    Application.Calculation = xlCalculationAutomatic
+    Application.ScreenUpdating = True
+
+    MsgBox "Saara logic aur sync complete ho gaya!" & vbCrLf & _
+           "• Demands Updated / Unique Coded: " & fixedDemands & vbCrLf & _
+           "• Sheets Styled & Page-Fitted: " & syncedSheets & vbCrLf & _
+           "• Print Colour Off (Sheet Colour On): Yes", _
+           vbInformation, "All Logic Applied & Synced"
+    Exit Sub
+
+ErrHandler:
+    Application.Calculation = xlCalculationAutomatic
+    Application.ScreenUpdating = True
+    MsgBox "Apply & Sync me error aaya: " & Err.Description, vbCritical, "Sync Error"
+End Sub
+
+'==================================================
+' HELPER: NORMALIZE ARCHIVE DATA & GUARANTEE UNIQUE COLOUR CODE PER DEMAND ID
+'==================================================
+Private Function NormalizeArchiveRecordsV16(ByVal wsArch As Worksheet) As Long
+    Dim lastR As Long, r As Long
+    Dim did As String, cCode As String, stVal As String
+    Dim idColorMap As Object
+    Dim usedColors As Object
+    Dim updatedCount As Long
+    Dim seqNum As Long, maxFoundSeq As Long
+
+    NormalizeArchiveRecordsV16 = 0
+    If wsArch Is Nothing Then Exit Function
+    lastR = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+    If lastR < 2 Then Exit Function
+
+    Set idColorMap = CreateObject("Scripting.Dictionary")
+    Set usedColors = CreateObject("Scripting.Dictionary")
+    updatedCount = 0
+    maxFoundSeq = GetStoredColorCounterV16()
+
+    For r = 2 To lastR
+        did = Trim(CStr(wsArch.Cells(r, 1).Value))
+        If did <> "" Then
+            If Not idColorMap.Exists(did) Then
+                cCode = UCase(Trim(CStr(wsArch.Cells(r, 14).Value)))
+                If cCode = "" Or usedColors.Exists(cCode) Then
+                    cCode = NextUnusedColorCodeV16(usedColors)
+                    updatedCount = updatedCount + 1
+                End If
+                idColorMap(did) = cCode
+                usedColors(cCode) = did
+
+                seqNum = CLng(Val(ExtractDigitsV16(cCode)))
+                If seqNum > maxFoundSeq Then maxFoundSeq = seqNum
+            End If
+        End If
+    Next r
+
+    SaveStoredColorCounterV16 maxFoundSeq
+
+    For r = 2 To lastR
+        did = Trim(CStr(wsArch.Cells(r, 1).Value))
+        If did <> "" Then
+            wsArch.Cells(r, 3).Value = UCase(Trim(CStr(wsArch.Cells(r, 3).Value)))
+            stVal = Trim(CStr(wsArch.Cells(r, 12).Value))
+            If stVal = "" Then wsArch.Cells(r, 12).Value = "Planned"
+            wsArch.Cells(r, 14).Value = CStr(idColorMap(did))
+        End If
+    Next r
+
+    NormalizeArchiveRecordsV16 = updatedCount
+End Function
+
+'==================================================
+' HELPER: RE-APPLY COLOUR CODE, FONT, VEHICLE WIDTH, ROW AUTOFIT & FORMULAS ON DEMAND_VIEW
+'==================================================
+Private Sub RestyleDemandViewFromArchiveV16(ByVal wb As Workbook, ByVal wsView As Worksheet, ByVal wsArch As Worksheet)
+    Dim lastRow As Long, totalCol As Long, alertCol As Long, pCount As Long, pIdx As Long, r As Long
+    Dim demandId As String, colorCode As String, vehNo As String
+    Dim seedNum As Long, rowFill As Long, rowFont As Long, hdrFill As Long
+
+    lastRow = wsView.Cells(wsView.Rows.Count, 1).End(xlUp).Row
+    If lastRow < 6 Then Exit Sub
+    totalCol = FindTotalColV16(wsView)
+    If totalCol <= 8 Then Exit Sub
+
+    alertCol = totalCol + 1
+    pCount = totalCol - 8
+    vehNo = UCase(Trim(CStr(wsView.Cells(1, 2).Value)))
+    If vehNo = "" And lastRow >= 5 Then vehNo = UCase(Trim(CStr(wsView.Cells(5, 2).Value)))
+
+    demandId = Trim(CStr(wsView.Cells(2, 7).Value))
+    If UCase(Left(demandId, 4)) = "CLR-" Or UCase(demandId) = "MULTI-CLR" Or UCase(demandId) = "DEMAND ID" Or UCase(demandId) = "DEMAND ID:" Then
+        demandId = ""
+    End If
+    If demandId = "" Then demandId = Trim(CStr(wsView.Cells(2, 6).Value))
+    If UCase(demandId) = "DEMAND ID" Or UCase(demandId) = "DEMAND ID:" Then demandId = ""
+    If demandId = "" Then demandId = Trim(CStr(wsView.Cells(2, 8).Value))
+    If InStr(demandId, " - ") > 0 Then demandId = Trim(Mid(demandId, InStr(demandId, " - ") + 3))
+
+    If demandId = "" And Not wsArch Is Nothing And vehNo <> "" Then
+        demandId = FindLatestDemandIdForVehicleV16(wsArch, vehNo)
+    End If
+
+    colorCode = ""
+    If Not wsArch Is Nothing And demandId <> "" Then
+        colorCode = UCase(GetExistingColorCodeForIdV16(wsArch, demandId))
+    End If
+    If colorCode = "" Then
+        colorCode = UCase(Trim(CStr(wsView.Cells(2, 2).Value)))
+        If colorCode = "COLOUR CODE" Or colorCode = "COLOUR CODE:" Then colorCode = ""
+    End If
+    If colorCode = "" Then
+        colorCode = UCase(Trim(CStr(wsView.Cells(2, 5).Value)))
+    End If
+    If colorCode = "" Then
+        colorCode = GenerateUniqueColorCodeV16(wsArch, demandId)
+    End If
+
+    seedNum = ColorCodeSeedNumberV16(colorCode)
+    rowFill = GetDemandRowFillColorBySlotV16(seedNum)
+    rowFont = GetDemandFontColorBySlotV16(seedNum)
+    hdrFill = GetDemandHeaderColorBySlotV16(seedNum)
+
+    If wsView.Range("B2").MergeCells Then wsView.Range("B2").UnMerge
+    wsView.Range("A2:H2").ClearContents
+    wsView.Cells(2, 1).Value = "COLOUR CODE"
+    wsView.Cells(2, 2).Value = colorCode
+    wsView.Cells(2, 6).Value = "DEMAND ID"
+    wsView.Cells(2, 7).Value = demandId
+
+    With wsView.Range("A1:H2")
+        .Font.Name = "Calibri"
+        .Font.Size = 11
+        .Font.Bold = True
+    End With
+    With wsView.Range("A2:B2")
+        .Interior.Color = rowFill
+        .Font.Color = rowFont
+    End With
+    With wsView.Range("F2:G2")
+        .Interior.Color = rowFill
+        .Font.Color = rowFont
+    End With
+    With wsView.Range(wsView.Cells(3, 1), wsView.Cells(3, alertCol))
+        .Font.Name = "Calibri"
+        .Font.Size = 10
+        .Font.Bold = True
+        .Interior.Color = rowFill
+        .Font.Color = rowFont
+    End With
+    With wsView.Range(wsView.Cells(4, 1), wsView.Cells(4, alertCol))
+        .Font.Name = "Calibri"
+        .Font.Size = 10
+        .Font.Bold = True
+        .Interior.Color = hdrFill
+        .Font.Color = RGB(255, 255, 255)
+    End With
+
+    For r = 5 To lastRow - 1
+        Call ApplyArraySumFormulaV16( _
+            wsView.Cells(r, totalCol), _
+            wsView.Range(wsView.Cells(r, 8), wsView.Cells(r, 8 + pCount - 1)) _
+        )
+        wsView.Cells(r, totalCol).Font.Bold = True
+
+        If InStr(1, UCase(CStr(wsView.Cells(r, alertCol).Value)), "SALES ORDERS") > 0 Then
+            With wsView.Range(wsView.Cells(r, 1), wsView.Cells(r, alertCol))
+                .Font.Name = "Calibri"
+                .Font.Size = 10
+                .Interior.Color = RGB(255, 242, 204)
+                .Font.Color = RGB(120, 53, 15)
+            End With
+        Else
+            With wsView.Range(wsView.Cells(r, 1), wsView.Cells(r, alertCol))
+                .Font.Name = "Calibri"
+                .Font.Size = 10
+                .Interior.Color = rowFill
+                .Font.Color = rowFont
+            End With
+        End If
+    Next r
+
+    For pIdx = 0 To pCount - 1
+        Call ApplyArraySumFormulaV16( _
+            wsView.Cells(lastRow, 8 + pIdx), _
+            wsView.Range(wsView.Cells(5, 8 + pIdx), wsView.Cells(lastRow - 1, 8 + pIdx)) _
+        )
+    Next pIdx
+    Call ApplyArraySumFormulaV16( _
+        wsView.Cells(lastRow, totalCol), _
+        wsView.Range(wsView.Cells(5, totalCol), wsView.Cells(lastRow - 1, totalCol)) _
+    )
+
+    With wsView.Range(wsView.Cells(lastRow, 1), wsView.Cells(lastRow, totalCol))
+        .Font.Name = "Calibri"
+        .Font.Size = 10
+        .Font.Bold = True
+        .Interior.Color = rowFill
+        .Font.Color = rowFont
+    End With
+
+    ApplySheetLayoutAndPrintV16 wsView, "Demand_View", 2, 20
+    If wsView.Rows(4).RowHeight < 32 Then wsView.Rows(4).RowHeight = 32
+End Sub
+
+Private Function FindLatestDemandIdForVehicleV16(ByVal wsArch As Worksheet, ByVal vehNo As String) As String
+    Dim lastR As Long, r As Long
+    Dim vCur As String, dCur As String
+    FindLatestDemandIdForVehicleV16 = ""
+    If wsArch Is Nothing Or vehNo = "" Then Exit Function
+    lastR = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+    For r = lastR To 2 Step -1
+        vCur = UCase(Trim(CStr(wsArch.Cells(r, 3).Value)))
+        dCur = Trim(CStr(wsArch.Cells(r, 1).Value))
+        If vCur = UCase(Trim(vehNo)) And dCur <> "" Then
+            FindLatestDemandIdForVehicleV16 = dCur
+            Exit Function
+        End If
+    Next r
+End Function
+
+'==================================================
+' 11. FILE DIALOG BOX SE NAYI PENDING ORDER FILE IMPORT
+'==================================================
+Sub Import_Pending_Order_File()
+    Dim wb As Workbook
+    Dim wbSrc As Workbook
+    Dim wsClean As Worksheet
+    Dim wsSrc As Worksheet
+    Dim fd As FileDialog
+    Dim filePath As String
+    Dim lastSrcRow As Long
+    Dim lastSrcCol As Long
+    Dim srcData As Variant
+    Dim colOpenQty As Long
+
+    Set wb = ThisWorkbook
+    Set fd = Application.FileDialog(msoFileDialogFilePicker)
+    fd.Title = "Nayi Pending Order File Chunein (Excel / CSV)"
+    fd.AllowMultiSelect = False
+    fd.Filters.Clear
+    fd.Filters.Add "Excel & CSV Files", "*.xlsx; *.xls; *.xlsm; *.csv"
+    fd.Filters.Add "All Files", "*.*"
+
+    If fd.Show <> -1 Then Exit Sub
+    filePath = fd.SelectedItems(1)
+
+    Application.ScreenUpdating = False
+    Application.DisplayAlerts = False
+    On Error GoTo ErrHandler
+
+    Set wbSrc = Workbooks.Open(Filename:=filePath, ReadOnly:=True)
+    Set wsSrc = wbSrc.Worksheets(1)
+
+    lastSrcRow = wsSrc.Cells(wsSrc.Rows.Count, 1).End(xlUp).Row
+    lastSrcCol = wsSrc.Cells(1, wsSrc.Columns.Count).End(xlToLeft).Column
+    If lastSrcRow < 2 Or lastSrcCol < 1 Then
+        wbSrc.Close SaveChanges:=False
+        MsgBox "Chuni gayi file me koi pending order data nahi mila.", vbExclamation, "Empty File"
+        GoTo CleanExit
+    End If
+
+    srcData = wsSrc.Range(wsSrc.Cells(1, 1), wsSrc.Cells(lastSrcRow, lastSrcCol)).Value
+    wbSrc.Close SaveChanges:=False
+
+    Set wsClean = GetOrCreateSheetV16(wb, "Cleaned_Data")
+    wsClean.Cells.Clear
+    wsClean.Range(wsClean.Cells(1, 1), wsClean.Cells(lastSrcRow, lastSrcCol)).Value = srcData
+
+    colOpenQty = FindColV16(wsClean, "Open Quantity", 0)
+    If colOpenQty = 0 Then colOpenQty = FindColV16(wsClean, "Open Qty", 0)
+    If colOpenQty = 0 Then colOpenQty = FindColV16(wsClean, "Pending Qty", 0)
+    If colOpenQty = 0 Then colOpenQty = FindColV16(wsClean, "Order Quantity", 0)
+    If colOpenQty = 0 Then colOpenQty = FindColV16(wsClean, "Quantity", 0)
+    If colOpenQty > 0 Then
+        wsClean.Cells(1, colOpenQty).Value = "Open Quantity"
+    End If
+
+    If SheetExistsV16(wb, "Demand_Archive") Then
+        If MsgBox("Kya aap pehle se 'Demand_Archive' me plan ho chuki qty ko nayi pending order qty me se minus karna chahte hain?" & vbCrLf & _
+                  "(YES karne par koi bhi agency/party/order dobara plan nahi hoga.)", _
+                  vbQuestion + vbYesNo, "Adjust Already Planned Qty") = vbYes Then
+            Call AdjustCleanedAgainstArchiveV16(wsClean, wb.Worksheets("Demand_Archive"))
+        End If
+    End If
+
+    ApplySheetLayoutAndPrintV16 wsClean, "Cleaned_Data", 0, 18
+
+    MsgBox "Nayi Pending Order file ('" & Mid(filePath, InStrRev(filePath, "\") + 1) & "') Cleaned_Data me update ho gayi!" & vbCrLf & _
+           "Total Rows: " & (lastSrcRow - 1), vbInformation, "Pending Order Updated"
+
+CleanExit:
+    Application.DisplayAlerts = True
+    Application.ScreenUpdating = True
+    Exit Sub
+
+ErrHandler:
+    On Error Resume Next
+    If Not wbSrc Is Nothing Then wbSrc.Close SaveChanges:=False
+    Application.DisplayAlerts = True
+    Application.ScreenUpdating = True
+    MsgBox "File import me error aaya: " & Err.Description, vbCritical, "Import Error"
+End Sub
+
+'==================================================
+' 1. GENERATE DEMAND IN EXACT TYPED SEQUENCE
+'==================================================
+Sub Run_Demand_In_Typed_Sequence()
+    Dim wb As Workbook
+    Dim wsIn As Worksheet
+    Dim wsClean As Worksheet
+    Dim wsView As Worksheet
+    Dim wsArch As Worksheet
+
+    Dim vehNo As String
+    Dim rawParties As String
+    Dim routeFilter As String
+    Dim seqTokens As Collection
+
+    Dim cleanArr As Variant
+    Dim lastCleanRow As Long
+    Dim c As Long
+    Dim colSO As Long
+    Dim colDR As Long
+    Dim colParty As Long
+    Dim colRoute As Long
+    Dim colAgency As Long
+    Dim colProdCode As Long
+    Dim colProdDesc As Long
+    Dim colOpenQty As Long
+
+    Dim dictAlreadyPlanned As Object
+    Dim processedCleanRows As Object
+    Dim orderedRows As Collection
+    Dim rowMap As Object
+    Dim rowProdQty As Object
+    Dim dictProds As Object
+    Dim dProd As Object
+
+    Dim drVal As String
+    Dim soVal As String
+    Dim partyVal As String
+    Dim routeVal As String
+    Dim agencyVal As String
+    Dim prodCodeVal As String
+    Dim prodDescVal As String
+    Dim prodKey As String
+    Dim orderKey As String
+    Dim planCheckKey As String
+    Dim agDisp As String
+    Dim kRaw As String
+    Dim kClean As String
+    Dim kDigits As String
+    Dim rawOpenQty As Double
+    Dim alreadyPlanQty As Double
+    Dim availPendingQty As Double
+    Dim seqIdx As Long
+    Dim multiSoRows As Long
+    Dim overQtyCells As Long
+    Dim demandId As String
+    Dim colorCode As String
+    Dim runStamp As Date
+
+    Set wb = ThisWorkbook
+    If Not SheetExistsV16(wb, "Cleaned_Data") Then
+        MsgBox "'Cleaned_Data' sheet nahi mili. Kripya '11. Import Pending File' se pending order file load karein.", vbExclamation, "Demand Sequence"
+        Exit Sub
+    End If
+    Set wsClean = wb.Worksheets("Cleaned_Data")
+
+    If Not SheetExistsV16(wb, "Quick_Input") Then
+        Setup_Demand_System
+        MsgBox "'Quick_Input' sheet bana di gayi hai. B1 me Gaadi No, B2 me Parties, aur B3 me Route (optional) bhar kar dubara click karein.", vbInformation, "Quick Input Ready"
+        Exit Sub
+    End If
+
+    Set wsIn = wb.Worksheets("Quick_Input")
+    If wsIn.Buttons.Count < 12 Then
+        Setup_Demand_System
+    End If
+
+    vehNo = UCase(Trim(CStr(wsIn.Range("B1").Value)))
+    rawParties = Trim(CStr(wsIn.Range("B2").Value))
+    routeFilter = Trim(CStr(wsIn.Range("B3").Value))
+
+    If vehNo = "" Or rawParties = "" Then
+        wsIn.Activate
+        If vehNo = "" Then wsIn.Range("B1").Select Else wsIn.Range("B2").Select
+        MsgBox "Kripya B1 me Gaadi Number aur B2 me Agency No / DR Code likhein (B3 me Route optional hai).", vbExclamation, "Missing Input"
+        Exit Sub
+    End If
+
+    Set seqTokens = TokenizeInSequenceV16(rawParties)
+    If seqTokens.Count = 0 Then Exit Sub
+
+    colSO = FindColV16(wsClean, "Sales Order", 4)
+    colDR = FindColV16(wsClean, "Sold-to Party", 18)
+    colParty = FindColV16(wsClean, "Sold to Party Name", 19)
+    colRoute = FindColV16(wsClean, "Route", 20)
+    colAgency = FindColV16(wsClean, "Agency", 21)
+    colProdCode = FindColV16(wsClean, "Product", 32)
+    colProdDesc = FindColV16(wsClean, "Product Description", 33)
+    colOpenQty = FindColV16(wsClean, "Open Quantity", 62)
+
+    lastCleanRow = wsClean.Cells(wsClean.Rows.Count, colDR).End(xlUp).Row
+    If lastCleanRow < 2 Then
+        MsgBox "'Cleaned_Data' me koi data nahi hai.", vbExclamation, "No Data"
+        Exit Sub
+    End If
+
+    cleanArr = wsClean.Range(wsClean.Cells(1, 1), wsClean.Cells(lastCleanRow, Application.Max(colSO, colDR, colParty, colRoute, colAgency, colProdCode, colProdDesc, colOpenQty))).Value
+
+    If SheetExistsV16(wb, "Demand_Archive") Then
+        Set dictAlreadyPlanned = BuildPlannedQtyMapV16(wb.Worksheets("Demand_Archive"))
+    Else
+        Set dictAlreadyPlanned = CreateObject("Scripting.Dictionary")
+    End If
+
+    Set processedCleanRows = CreateObject("Scripting.Dictionary")
+    Set orderedRows = New Collection
+    Set rowMap = CreateObject("Scripting.Dictionary")
+    Set rowProdQty = CreateObject("Scripting.Dictionary")
+    Set dictProds = CreateObject("Scripting.Dictionary")
+
+    For seqIdx = 1 To seqTokens.Count
+        kRaw = UCase(Trim(CStr(seqTokens(seqIdx))))
+        kClean = Replace(Replace(kRaw, " ", ""), "-", "")
+        kDigits = ExtractDigitsV16(kRaw)
+
+        For c = 2 To UBound(cleanArr, 1)
+            If Not processedCleanRows.Exists(c) Then
+                rawOpenQty = Val(cleanArr(c, colOpenQty))
+                If rawOpenQty > 0 Then
+                    routeVal = Trim(CStr(cleanArr(c, colRoute)))
+                    If RouteMatchesV16(routeVal, routeFilter) Then
+                        drVal = UCase(Trim(CStr(cleanArr(c, colDR))))
+                        agencyVal = UCase(Trim(CStr(cleanArr(c, colAgency))))
+                        soVal = UCase(Trim(CStr(cleanArr(c, colSO))))
+                        partyVal = Trim(CStr(cleanArr(c, colParty)))
+                        prodCodeVal = Trim(CStr(cleanArr(c, colProdCode)))
+                        prodDescVal = Trim(CStr(cleanArr(c, colProdDesc)))
+                        If prodDescVal = "" Then prodDescVal = prodCodeVal
+
+                        If MatchesPartyTokenV16(drVal, agencyVal, soVal, partyVal, kRaw, kClean, kDigits) Then
+                            processedCleanRows(c) = 1
+
+                            planCheckKey = drVal & "||" & soVal & "||" & UCase(prodCodeVal)
+                            alreadyPlanQty = 0
+                            If dictAlreadyPlanned.Exists(planCheckKey) Then
+                                alreadyPlanQty = Val(dictAlreadyPlanned(planCheckKey))
+                            End If
+
+                            If alreadyPlanQty >= rawOpenQty Then
+                                dictAlreadyPlanned(planCheckKey) = alreadyPlanQty - rawOpenQty
+                                availPendingQty = 0
+                            Else
+                                availPendingQty = rawOpenQty - alreadyPlanQty
+                                dictAlreadyPlanned(planCheckKey) = 0
+                            End If
+
+                            If availPendingQty > 0 Then
+                                orderKey = drVal & "||" & soVal
+                                prodKey = UCase(prodCodeVal) & "||" & UCase(prodDescVal)
+
+                                If Not rowMap.Exists(orderKey) Then
+                                    agDisp = ExtractAgencyV16(agencyVal, partyVal)
+                                    orderedRows.Add Array(seqIdx, orderKey, vehNo, routeVal, agDisp, drVal, soVal, partyVal)
+                                    rowMap.Add orderKey, orderedRows.Count
+
+                                    Set dProd = CreateObject("Scripting.Dictionary")
+                                    rowProdQty.Add orderKey, dProd
+                                End If
+
+                                rowProdQty(orderKey)(prodKey) = rowProdQty(orderKey)(prodKey) + availPendingQty
+
+                                If Not dictProds.Exists(prodKey) Then
+                                    dictProds.Add prodKey, Array(prodCodeVal, prodDescVal)
+                                End If
+                            End If
+                        End If
+                    End If
+                End If
+            End If
+        Next c
+    Next seqIdx
+
+    If orderedRows.Count = 0 Or dictProds.Count = 0 Then
+        MsgBox "Gaadi " & vehNo & " (Route: " & IIf(routeFilter = "", "All", routeFilter) & ") ke liye koi pending/unplanned qty nahi bachi." & vbCrLf & _
+               "(Sabhi matching agencies/orders pehle hi plan ho chuke hain.)", vbInformation, "No Pending Qty Left"
+        Exit Sub
+    End If
+
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+
+    runStamp = Now
+    demandId = BuildUniqueDemandIdV16(wb, vehNo, runStamp)
+    Set wsArch = EnsureArchiveSheetV16(wb)
+    colorCode = GenerateUniqueColorCodeV16(wsArch, demandId)
+
+    Set wsView = GetOrCreateSheetV16(wb, "Demand_View")
+    wsView.Cells.Clear
+
+    multiSoRows = RenderDemandMatrixV16(wsView, demandId, colorCode, vehNo, routeFilter, runStamp, orderedRows, rowProdQty, dictProds)
+    overQtyCells = HighlightOverOpenQtyV16(wb, wsView)
+    ApplySheetLayoutAndPrintV16 wsView, "Demand_View", 2, 20
+    If wsView.Rows(4).RowHeight < 32 Then wsView.Rows(4).RowHeight = 32
+
+    AppendDemandToArchiveV16 wsArch, demandId, colorCode, runStamp, orderedRows, rowProdQty, dictProds
+
+    Call RefreshMergedAndIndividualSheetsV16(wb, wsArch)
+
+    Application.Calculation = xlCalculationAutomatic
+    wsView.Activate
+    Application.ScreenUpdating = True
+
+    MsgBox "Demand_View taiyar aur save ho gayi!" & vbCrLf & _
+           "Gaadi: " & vehNo & " | Route: " & IIf(routeFilter = "", "All", routeFilter) & vbCrLf & _
+           "Demand ID: " & demandId & " | Unique Colour Code: " & colorCode & vbCrLf & _
+           "All_Demands_Merged & All_Demands_Individual auto-update ho gaye!" & vbCrLf & _
+           "2+ Sales Order Alert Rows: " & multiSoRows & vbCrLf & _
+           "Over Open Qty Alerts: " & overQtyCells, vbInformation, "Demand Ready"
+End Sub
+
+'==================================================
+' HELPER: BUILD MAP OF ALREADY PLANNED QTY FROM ARCHIVE
+'==================================================
+Private Function BuildPlannedQtyMapV16(ByVal wsArch As Worksheet) As Object
+    Dim dict As Object
+    Dim arr As Variant
+    Dim r As Long
+    Dim drVal As String
+    Dim soVal As String
+    Dim mCode As String
+    Dim qVal As Double
+    Dim k As String
+
+    Set dict = CreateObject("Scripting.Dictionary")
+    If wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row < 2 Then
+        Set BuildPlannedQtyMapV16 = dict
+        Exit Function
+    End If
+
+    arr = wsArch.Range("A1:N" & wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row).Value
+    For r = 2 To UBound(arr, 1)
+        drVal = UCase(Trim(CStr(arr(r, 6))))
+        soVal = UCase(Trim(CStr(arr(r, 7))))
+        mCode = UCase(Trim(CStr(arr(r, 9))))
+        qVal = Val(arr(r, 11))
+        If drVal <> "" And mCode <> "" And qVal > 0 Then
+            k = drVal & "||" & soVal & "||" & mCode
+            dict(k) = dict(k) + qVal
+        End If
+    Next r
+    Set BuildPlannedQtyMapV16 = dict
+End Function
+
+'==================================================
+' HELPER: ADJUST CLEANED_DATA OPEN QTY AGAINST ARCHIVE
+'==================================================
+Private Sub AdjustCleanedAgainstArchiveV16(ByVal wsClean As Worksheet, ByVal wsArch As Worksheet)
+    Dim dictPlan As Object
+    Dim colSO As Long, colDR As Long, colProdCode As Long, colOpenQty As Long
+    Dim lastCleanRow As Long, c As Long
+    Dim k As String, curOpen As Double, planRem As Double, deductAmt As Double, newOpen As Double
+
+    Set dictPlan = BuildPlannedQtyMapV16(wsArch)
+    If dictPlan.Count = 0 Then Exit Sub
+
+    colSO = FindColV16(wsClean, "Sales Order", 4)
+    colDR = FindColV16(wsClean, "Sold-to Party", 18)
+    colProdCode = FindColV16(wsClean, "Product", 32)
+    colOpenQty = FindColV16(wsClean, "Open Quantity", 62)
+
+    lastCleanRow = wsClean.Cells(wsClean.Rows.Count, colDR).End(xlUp).Row
+    For c = 2 To lastCleanRow
+        curOpen = Val(wsClean.Cells(c, colOpenQty).Value)
+        If curOpen > 0 Then
+            k = UCase(Trim(CStr(wsClean.Cells(c, colDR).Value))) & "||" & _
+                UCase(Trim(CStr(wsClean.Cells(c, colSO).Value))) & "||" & _
+                UCase(Trim(CStr(wsClean.Cells(c, colProdCode).Value)))
+            If dictPlan.Exists(k) Then
+                planRem = Val(dictPlan(k))
+                If planRem > 0 Then
+                    If planRem >= curOpen Then
+                        deductAmt = curOpen
+                        newOpen = 0
+                    Else
+                        deductAmt = planRem
+                        newOpen = curOpen - planRem
+                    End If
+                    wsClean.Cells(c, colOpenQty).Value = newOpen
+                    dictPlan(k) = planRem - deductAmt
+                End If
+            End If
+        End If
+    Next c
+End Sub
+
+'==================================================
+' 2. SAVE CURRENT / EDITED DEMAND_VIEW INTO ARCHIVE
+'==================================================
+Sub Save_Current_Demand_Record()
+    Dim wb As Workbook
+    Dim wsView As Worksheet
+    Dim wsArch As Worksheet
+    Dim totalCol As Long
+    Dim lastRow As Long
+    Dim pCount As Long
+    Dim r As Long
+    Dim nextArchRow As Long
+    Dim pIdx As Long
+    Dim demandId As String
+    Dim colorCode As String
+    Dim vehNo As String
+    Dim dtVal As Variant
+    Dim overCnt As Long
+    Dim qtyVal As Double
+    Dim prevObdNo As String
+    Dim prevStatus As String
+    Dim outRows As Collection
+    Dim outArr() As Variant
+    Dim rowItem As Variant
+    Dim idxOut As Long
+
+    Set wb = ThisWorkbook
+    If Not SheetExistsV16(wb, "Demand_View") Then
+        MsgBox "'Demand_View' sheet nahi mili.", vbExclamation, "Save Demand"
+        Exit Sub
+    End If
+    Set wsView = wb.Worksheets("Demand_View")
+
+    lastRow = wsView.Cells(wsView.Rows.Count, 1).End(xlUp).Row
+    If lastRow < 6 Then
+        MsgBox "'Demand_View' me save karne ke liye koi demand data nahi hai.", vbInformation, "Save Demand"
+        Exit Sub
+    End If
+
+    demandId = Trim(CStr(wsView.Cells(2, 7).Value))
+    If UCase(Left(demandId, 4)) = "CLR-" Or UCase(demandId) = "MULTI-CLR" Or UCase(demandId) = "DEMAND ID" Or UCase(demandId) = "DEMAND ID:" Then
+        demandId = ""
+    End If
+    If demandId = "" Then demandId = Trim(CStr(wsView.Cells(2, 6).Value))
+    If UCase(demandId) = "DEMAND ID" Or UCase(demandId) = "DEMAND ID:" Then demandId = ""
+    If demandId = "" Then demandId = Trim(CStr(wsView.Cells(2, 8).Value))
+
+    colorCode = UCase(Trim(CStr(wsView.Cells(2, 2).Value)))
+    If colorCode = "COLOUR CODE" Or colorCode = "COLOUR CODE:" Or colorCode = "" Then
+        colorCode = UCase(Trim(CStr(wsView.Cells(2, 5).Value)))
+    End If
+
+    ' Multi-demand / ALL preview ko direct overwrite hone se rokna
+    If UCase(colorCode) = "CLR-ALL" Or Right(UCase(demandId), 8) = "_DEMANDS" Then
+        MsgBox "Abhi 'Demand_View' me ek saath multiple demands (ALL Preview) khuli hain." & vbCrLf & _
+               "Edit karke save karne ke liye pehle '3. Preview Saved Demand' se koi EK single demand load karein.", _
+               vbExclamation, "Single Demand Required"
+        Exit Sub
+    End If
+
+    overCnt = HighlightOverOpenQtyV16(wb, wsView)
+    If overCnt > 0 Then
+        If MsgBox("Dhyan dein: " & overCnt & " cell(s) me Open Quantity se zyada qty hai." & vbCrLf & _
+                  "Kya aap phir bhi is demand ko save karna chahte hain?", vbQuestion + vbYesNo, "Over Open Qty Warning") = vbNo Then
+            Exit Sub
+        End If
+    End If
+
+    totalCol = FindTotalColV16(wsView)
+    If totalCol <= 8 Then Exit Sub
+
+    pCount = totalCol - 8
+    vehNo = UCase(Trim(CStr(wsView.Cells(1, 2).Value)))
+    If demandId = "" Then demandId = vehNo & "_" & Format(Now, "yyyymmdd_hhmmss")
+
+    dtVal = wsView.Cells(1, 8).Value
+    If Not IsDate(dtVal) Then dtVal = Now
+
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+
+    Set wsArch = EnsureArchiveSheetV16(wb)
+    If colorCode = "" Or colorCode = "CLR-ALL" Then colorCode = UCase(GetExistingColorCodeForIdV16(wsArch, demandId))
+    If colorCode = "" Then colorCode = GenerateUniqueColorCodeV16(wsArch, demandId)
+
+    prevObdNo = GetExistingObdNoForIdV16(wsArch, demandId)
+    prevStatus = GetExistingStatusForIdV16(wsArch, demandId)
+    If prevStatus = "" Then prevStatus = "Planned"
+
+    Set outRows = New Collection
+    For r = 5 To lastRow - 1
+        For pIdx = 0 To pCount - 1
+            qtyVal = Val(wsView.Cells(r, 8 + pIdx).Value)
+            If qtyVal > 0 Then
+                outRows.Add Array( _
+                    demandId, CDate(dtVal), vehNo, _
+                    wsView.Cells(r, 3).Value, wsView.Cells(r, 4).Value, wsView.Cells(r, 5).Value, _
+                    wsView.Cells(r, 6).Value, wsView.Cells(r, 7).Value, _
+                    wsView.Cells(3, 8 + pIdx).Value, wsView.Cells(4, 8 + pIdx).Value, _
+                    qtyVal, prevStatus, prevObdNo, colorCode _
+                )
+            End If
+        Next pIdx
+    Next r
+
+    If outRows.Count = 0 Then
+        Application.Calculation = xlCalculationAutomatic
+        Application.ScreenUpdating = True
+        MsgBox "Sabhi quantities 0 hain. Agar demand hatani hai toh '7. Delete Demand & Sync' use karein.", vbInformation, "Zero Quantity"
+        Exit Sub
+    End If
+
+    DeleteArchiveByIdV16 wsArch, demandId
+
+    nextArchRow = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row + 1
+    ReDim outArr(1 To outRows.Count, 1 To 14)
+    idxOut = 1
+    For Each rowItem In outRows
+        Dim cIdx As Long
+        For cIdx = 1 To 14
+            outArr(idxOut, cIdx) = rowItem(cIdx - 1)
+        Next cIdx
+        idxOut = idxOut + 1
+    Next rowItem
+
+    wsArch.Range(wsArch.Cells(nextArchRow, 1), wsArch.Cells(nextArchRow + outRows.Count - 1, 14)).Value = outArr
+    wsArch.Range(wsArch.Cells(nextArchRow, 2), wsArch.Cells(nextArchRow + outRows.Count - 1, 2)).NumberFormat = "dd.mm.yyyy hh:mm"
+
+    ApplySheetLayoutAndPrintV16 wsArch, "Demand_Archive", 3, 18
+    Call RefreshMergedAndIndividualSheetsV16(wb, wsArch)
+
+    Application.Calculation = xlCalculationAutomatic
+    Application.ScreenUpdating = True
+
+    MsgBox "Demand save/update ho gayi aur Merged + Individual sheets bhi sync ho gayin!" & vbCrLf & _
+           "Demand ID: " & demandId & " | Colour Code: " & colorCode, vbInformation, "Saved & Updated"
+End Sub
+
+'==================================================
+' 3. PREVIEW SAVED DEMAND
+'==================================================
+Sub Preview_Saved_Demand()
+    Dim wb As Workbook
+    Dim wsArch As Worksheet
+    Dim wsView As Worksheet
+    Dim wsMerged As Worksheet
+    Dim wsIndiv As Worksheet
+
+    Dim lastArchRow As Long
+    Dim r As Long
+    Dim i As Long
+    Dim showNo As Long
+    Dim startPos As Long
+    Dim idxSel As Long
+
+    Dim demOrder As Collection
+    Dim demIndexMap As Object
+    Dim demQtyMap As Object
+    Dim filteredList As Collection
+    Dim dispItems As Collection
+    Dim targetIds As Object
+    Dim singleIdList As Collection
+
+    Dim did As String
+    Dim vNo As String
+    Dim rtStr As String
+    Dim dtStr As String
+    Dim cCode As String
+    Dim qVal As Double
+    Dim searchKey As String
+    Dim matchLine As Boolean
+    Dim menuText As String
+    Dim choiceStr As String
+    Dim allModeStr As String
+    Dim chosenVeh As String
+    Dim routeDisp As String
+    Dim dtSaved As Variant
+    Dim item As Variant
+    Dim tKey As Variant
+    Dim headerDemandId As String
+    Dim headerColorCode As String
+    Dim retryAns As VbMsgBoxResult
+
+    Dim orderedRows As Collection
+    Dim rowMap As Object
+    Dim rowProdQty As Object
+    Dim dictProds As Object
+    Dim rtVal As String
+    Dim agVal As String
+    Dim drVal As String
+    Dim soVal As String
+    Dim ptVal As String
+    Dim mCode As String
+    Dim mDesc As String
+    Dim oKey As String
+    Dim pKey As String
+    Dim dP As Object
+
+    Set wb = ThisWorkbook
+    If Not SheetExistsV16(wb, "Demand_Archive") Then
+        MsgBox "'Demand_Archive' me abhi koi saved demand nahi hai.", vbInformation, "Preview Saved Demand"
+        Exit Sub
+    End If
+
+    Set wsArch = EnsureArchiveSheetV16(wb)
+    Call NormalizeArchiveRecordsV16(wsArch)
+
+    lastArchRow = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+    If lastArchRow < 2 Then
+        MsgBox "'Demand_Archive' khali hai.", vbInformation, "Preview Saved Demand"
+        Exit Sub
+    End If
+
+    Set demOrder = New Collection
+    Set demIndexMap = CreateObject("Scripting.Dictionary")
+    Set demQtyMap = CreateObject("Scripting.Dictionary")
+
+    For r = 2 To lastArchRow
+        did = Trim(CStr(wsArch.Cells(r, 1).Value))
+        vNo = UCase(Trim(CStr(wsArch.Cells(r, 3).Value)))
+        rtStr = Trim(CStr(wsArch.Cells(r, 4).Value))
+        If IsDate(wsArch.Cells(r, 2).Value) Then
+            dtStr = Format(CDate(wsArch.Cells(r, 2).Value), "dd.mm.yyyy hh:mm")
+        Else
+            dtStr = CStr(wsArch.Cells(r, 2).Value)
+        End If
+        cCode = UCase(Trim(CStr(wsArch.Cells(r, 14).Value)))
+        qVal = Val(wsArch.Cells(r, 11).Value)
+
+        If did <> "" Then
+            demQtyMap(did) = demQtyMap(did) + qVal
+            If Not demIndexMap.Exists(did) Then
+                demOrder.Add Array(did, vNo, rtStr, dtStr, cCode)
+                demIndexMap.Add did, demOrder.Count
+            End If
+        End If
+    Next r
+
+    If demOrder.Count = 0 Then Exit Sub
+
+    Do
+        searchKey = UCase(Trim(InputBox( _
+            "Total Saved Demands: " & demOrder.Count & vbCrLf & _
+            "Unique Colour Code (jaise CLR-001), Gaadi No, Route, Demand ID, ya Date se search karein, ya sabhi ke liye BLANK chhod kar OK dabayein:", _
+            "Search Saved Demand (Colour Code / Gaadi / ID)", "")))
+
+        Set filteredList = New Collection
+        For Each item In demOrder
+            matchLine = (searchKey = "")
+            If Not matchLine Then
+                If InStr(1, UCase(CStr(item(0))), searchKey) > 0 Or _
+                   InStr(1, UCase(CStr(item(1))), searchKey) > 0 Or _
+                   InStr(1, UCase(CStr(item(2))), searchKey) > 0 Or _
+                   InStr(1, UCase(CStr(item(3))), searchKey) > 0 Or _
+                   InStr(1, UCase(CStr(item(4))), searchKey) > 0 Then
+                    matchLine = True
+                End If
+            End If
+            If matchLine Then filteredList.Add item
+        Next item
+
+        If filteredList.Count = 0 Then
+            retryAns = MsgBox("Search '" & searchKey & "' ke liye koi saved demand nahi mili." & vbCrLf & _
+                              "Kya aap dobara search karna chahte hain?", vbQuestion + vbYesNo, "No Match")
+            If retryAns = vbNo Then Exit Sub
+        Else
+            Exit Do
+        End If
+    Loop
+
+    Set dispItems = New Collection
+    startPos = 1
+    If filteredList.Count > 20 Then startPos = filteredList.Count - 19
+
+    menuText = "Matching Saved Demands (" & filteredList.Count & " mili, latest neeche):" & vbCrLf & vbCrLf
+    showNo = 0
+    For i = startPos To filteredList.Count
+        showNo = showNo + 1
+        item = filteredList(i)
+        dispItems.Add item
+        menuText = menuText & showNo & ". [" & item(4) & "] Gaadi: " & item(1) & " | R-" & IIf(item(2) = "", "ALL", item(2)) & " | Qty: " & demQtyMap(CStr(item(0))) & " | " & item(3) & vbCrLf
+    Next i
+
+    Do
+        choiceStr = UCase(Trim(InputBox( _
+            menuText & vbCrLf & _
+            "• Ek demand ke liye Number (1-" & showNo & "), Colour Code, ya Demand ID likhein" & vbCrLf & _
+            "• Kisi gaadi ke SAARE demands ke liye Gaadi No likhein" & vbCrLf & _
+            "• Sabhi demands ke liye ALL likhein:", _
+            "Demand Preview Chunein", CStr(showNo))))
+
+        If choiceStr = "" Then Exit Sub
+
+        Set targetIds = CreateObject("Scripting.Dictionary")
+        Set singleIdList = New Collection
+        chosenVeh = ""
+        allModeStr = ""
+
+        If choiceStr = "ALL" Then
+            allModeStr = Trim(InputBox( _
+                "ALL ke liye option chunein (" & filteredList.Count & " demands):" & vbCrLf & vbCrLf & _
+                "1 = All_Demands_Merged (Sabhi demands ek saath merged)" & vbCrLf & _
+                "2 = All_Demands_Individual (Har demand alag-alag block me ek hi sheet me)" & vbCrLf & _
+                "3 = Dono Sheets Ek Saath (Merged + Individual dono taiyar karein)", _
+                "ALL Preview Mode", "3"))
+
+            If allModeStr = "" Then Exit Sub
+            If allModeStr <> "1" And allModeStr <> "2" And allModeStr <> "3" Then
+                MsgBox "Kripya 1, 2, ya 3 likhein.", vbExclamation, "ALL Preview Mode"
+                allModeStr = ""
+            Else
+                For i = 1 To filteredList.Count
+                    did = CStr(filteredList(i)(0))
+                    If Not targetIds.Exists(did) Then
+                        targetIds(did) = 1
+                        singleIdList.Add did
+                    End If
+                Next i
+                chosenVeh = "ALL_SAVED"
+            End If
+        ElseIf IsNumeric(choiceStr) And InStr(choiceStr, "_") = 0 Then
+            idxSel = CLng(Val(choiceStr))
+            If idxSel >= 1 And idxSel <= dispItems.Count Then
+                did = CStr(dispItems(idxSel)(0))
+                targetIds(did) = 1
+                singleIdList.Add did
+                chosenVeh = CStr(dispItems(idxSel)(1))
+            End If
+        End If
+
+        If targetIds.Count = 0 And choiceStr <> "ALL" Then
+            For i = filteredList.Count To 1 Step -1
+                item = filteredList(i)
+                If UCase(CStr(item(4))) = choiceStr Or UCase(CStr(item(0))) = choiceStr Then
+                    did = CStr(item(0))
+                    targetIds(did) = 1
+                    singleIdList.Add did
+                    chosenVeh = CStr(item(1))
+                    Exit For
+                End If
+            Next i
+        End If
+
+        If targetIds.Count = 0 And choiceStr <> "ALL" Then
+            For i = 1 To filteredList.Count
+                item = filteredList(i)
+                If UCase(CStr(item(1))) = choiceStr Then
+                    did = CStr(item(0))
+                    If Not targetIds.Exists(did) Then
+                        targetIds(did) = 1
+                        singleIdList.Add did
+                    End If
+                    chosenVeh = CStr(item(1))
+                End If
+            Next i
+        End If
+
+        If targetIds.Count > 0 Then Exit Do
+
+        retryAns = MsgBox("Selection '" & choiceStr & "' nahi mila." & vbCrLf & _
+                          "Kya aap dobara number, Colour Code, Gaadi No, ya ALL likhna chahte hain?", vbQuestion + vbYesNo, "Preview Selection")
+        If retryAns = vbNo Then Exit Sub
+    Loop
+
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+
+    Set orderedRows = New Collection
+    Set rowMap = CreateObject("Scripting.Dictionary")
+    Set rowProdQty = CreateObject("Scripting.Dictionary")
+    Set dictProds = CreateObject("Scripting.Dictionary")
+
+    routeDisp = ""
+    dtSaved = Now
+    headerColorCode = ""
+
+    For r = 2 To lastArchRow
+        did = Trim(CStr(wsArch.Cells(r, 1).Value))
+        If targetIds.Exists(did) Then
+            If IsDate(wsArch.Cells(r, 2).Value) Then dtSaved = CDate(wsArch.Cells(r, 2).Value)
+            vNo = UCase(Trim(CStr(wsArch.Cells(r, 3).Value)))
+            rtVal = CStr(wsArch.Cells(r, 4).Value)
+            If headerColorCode = "" And Trim(CStr(wsArch.Cells(r, 14).Value)) <> "" Then
+                headerColorCode = Trim(CStr(wsArch.Cells(r, 14).Value))
+            End If
+            If routeDisp = "" And rtVal <> "" Then
+                routeDisp = rtVal
+            ElseIf routeDisp <> "" And rtVal <> "" And UCase(routeDisp) <> UCase(rtVal) Then
+                routeDisp = "MULTI"
+            End If
+
+            agVal = CStr(wsArch.Cells(r, 5).Value)
+            drVal = CStr(wsArch.Cells(r, 6).Value)
+            soVal = CStr(wsArch.Cells(r, 7).Value)
+            ptVal = CStr(wsArch.Cells(r, 8).Value)
+            mCode = CStr(wsArch.Cells(r, 9).Value)
+            mDesc = CStr(wsArch.Cells(r, 10).Value)
+            qVal = Val(wsArch.Cells(r, 11).Value)
+
+            If targetIds.Count > 1 Then
+                oKey = did & "||" & vNo & "||" & drVal & "||" & soVal
+            Else
+                oKey = drVal & "||" & soVal
+            End If
+            pKey = UCase(mCode) & "||" & UCase(mDesc)
+
+            If Not rowMap.Exists(oKey) Then
+                orderedRows.Add Array(orderedRows.Count + 1, oKey, vNo, rtVal, agVal, drVal, soVal, ptVal)
+                rowMap.Add oKey, orderedRows.Count
+
+                Set dP = CreateObject("Scripting.Dictionary")
+                rowProdQty.Add oKey, dP
+            End If
+            rowProdQty(oKey)(pKey) = rowProdQty(oKey)(pKey) + qVal
+
+            If Not dictProds.Exists(pKey) Then
+                dictProds.Add pKey, Array(mCode, mDesc)
+            End If
+        End If
+    Next r
+
+    If targetIds.Count = 1 Then
+        For Each tKey In targetIds.Keys
+            headerDemandId = CStr(tKey)
+        Next tKey
+    Else
+        headerDemandId = chosenVeh & "_" & targetIds.Count & "_DEMANDS"
+        headerColorCode = "CLR-ALL"
+    End If
+
+    Set wsView = GetOrCreateSheetV16(wb, "Demand_View")
+    wsView.Cells.Clear
+    Call RenderDemandMatrixV16(wsView, headerDemandId, headerColorCode, chosenVeh, routeDisp, dtSaved, orderedRows, rowProdQty, dictProds)
+    Call HighlightOverOpenQtyV16(wb, wsView)
+    ApplySheetLayoutAndPrintV16 wsView, "Demand_View", 2, 20
+    If wsView.Rows(4).RowHeight < 32 Then wsView.Rows(4).RowHeight = 32
+
+    If choiceStr = "ALL" Then
+        Call RefreshMergedAndIndividualSheetsV16(wb, wsArch)
+        Set wsMerged = wb.Worksheets("All_Demands_Merged")
+        Set wsIndiv = wb.Worksheets("All_Demands_Individual")
+
+        If allModeStr = "1" Then
+            wsMerged.Activate
+        Else
+            wsIndiv.Activate
+        End If
+    Else
+        wsView.Activate
+    End If
+
+    Application.Calculation = xlCalculationAutomatic
+    Application.ScreenUpdating = True
+
+    If choiceStr = "ALL" Then
+        MsgBox "ALL Preview taiyar ho gaya!" & vbCrLf & _
+               "• Sheet 1: All_Demands_Merged" & vbCrLf & _
+               "• Sheet 2: All_Demands_Individual (" & singleIdList.Count & " demands ek hi sheet me)", _
+               vbInformation, "ALL Preview Ready"
+    Else
+        MsgBox "Demand load ho gayi: " & headerDemandId & " (" & headerColorCode & ")" & vbCrLf & _
+               IIf(targetIds.Count = 1, "(Qty edit karke '2. Save Edited Demand' dabayenge toh yahi Demand ID update hogi.)", "(Multiple demands ek saath preview ho rahi hain.)"), _
+               vbInformation, "Preview Ready"
+    End If
+End Sub
+
+'==================================================
+' 4. CONVERT DEMAND_VIEW INTO SAP ROW-WISE PUNCH LIST
+'==================================================
+Sub Export_SAP_Punch_List()
+    Dim wb As Workbook
+    Dim wsView As Worksheet
+    Dim wsPunch As Worksheet
+    Dim wsArch As Worksheet
+    Dim totalCol As Long
+    Dim lastRow As Long
+    Dim pCount As Long
+    Dim r As Long
+    Dim pIdx As Long
+    Dim outRow As Long
+    Dim vehNo As String
+    Dim demandId As String
+    Dim qtyVal As Double
+    Dim overCnt As Long
+    Dim archLast As Long
+    Dim ar As Long
+
+    Set wb = ThisWorkbook
+    If Not SheetExistsV16(wb, "Demand_View") Then
+        MsgBox "'Demand_View' sheet nahi mili.", vbExclamation, "SAP Punch List"
+        Exit Sub
+    End If
+    Set wsView = wb.Worksheets("Demand_View")
+
+    lastRow = wsView.Cells(wsView.Rows.Count, 1).End(xlUp).Row
+    If lastRow < 6 Then
+        MsgBox "'Demand_View' me koi demand rows nahi hain.", vbInformation, "SAP Punch List"
+        Exit Sub
+    End If
+
+    overCnt = HighlightOverOpenQtyV16(wb, wsView)
+    totalCol = FindTotalColV16(wsView)
+    If totalCol <= 8 Then Exit Sub
+
+    pCount = totalCol - 8
+    vehNo = UCase(Trim(CStr(wsView.Cells(1, 2).Value)))
+
+    demandId = Trim(CStr(wsView.Cells(2, 7).Value))
+    If UCase(Left(demandId, 4)) = "CLR-" Or UCase(demandId) = "MULTI-CLR" Or UCase(demandId) = "DEMAND ID" Or UCase(demandId) = "DEMAND ID:" Then
+        demandId = ""
+    End If
+    If demandId = "" Then demandId = Trim(CStr(wsView.Cells(2, 6).Value))
+    If UCase(demandId) = "DEMAND ID" Or UCase(demandId) = "DEMAND ID:" Then demandId = ""
+    If demandId = "" Then demandId = Trim(CStr(wsView.Cells(2, 8).Value))
+
+    Application.ScreenUpdating = False
+    Set wsPunch = GetOrCreateSheetV16(wb, "OBD_Punch_Sheet")
+    wsPunch.Cells.Clear
+
+    wsPunch.Range("A1:I1").Value = Array( _
+        "SR", "Vehicle No", "Route", "AG No", "DR Code", _
+        "Sales Order", "Material Code", "Product Description", "Dispatch Qty" _
+    )
+    With wsPunch.Range("A1:I1")
+        .Font.Name = "Calibri"
+        .Font.Size = 11
+        .Font.Bold = True
+        .Interior.Color = RGB(31, 78, 120)
+        .Font.Color = RGB(255, 255, 255)
+    End With
+
+    outRow = 2
+    For r = 5 To lastRow - 1
+        For pIdx = 0 To pCount - 1
+            qtyVal = Val(wsView.Cells(r, 8 + pIdx).Value)
+            If qtyVal > 0 Then
+                wsPunch.Cells(outRow, 1).Value = outRow - 1
+                wsPunch.Cells(outRow, 2).Value = IIf(Trim(CStr(wsView.Cells(r, 2).Value)) <> "", wsView.Cells(r, 2).Value, vehNo)
+                wsPunch.Cells(outRow, 3).Value = wsView.Cells(r, 3).Value
+                wsPunch.Cells(outRow, 4).Value = wsView.Cells(r, 4).Value
+                wsPunch.Cells(outRow, 5).Value = wsView.Cells(r, 5).Value
+                wsPunch.Cells(outRow, 6).Value = wsView.Cells(r, 6).Value
+                wsPunch.Cells(outRow, 7).Value = wsView.Cells(3, 8 + pIdx).Value
+                wsPunch.Cells(outRow, 8).Value = wsView.Cells(4, 8 + pIdx).Value
+                wsPunch.Cells(outRow, 9).Value = qtyVal
+                outRow = outRow + 1
+            End If
+        Next pIdx
+    Next r
+
+    If outRow > 2 Then
+        wsPunch.Cells(outRow, 8).Value = "TOTAL QTY"
+        wsPunch.Cells(outRow, 8).Font.Bold = True
+        Call ApplyArraySumFormulaV16(wsPunch.Cells(outRow, 9), wsPunch.Range("I2:I" & (outRow - 1)))
+        wsPunch.Cells(outRow, 9).Font.Bold = True
+        wsPunch.Range("A1:I" & outRow).Font.Name = "Calibri"
+        wsPunch.Range("A1:I" & outRow).Font.Size = 10
+        wsPunch.Range("A1:I1").Font.Size = 11
+        wsPunch.Range("A1:I" & outRow).Borders.LineStyle = xlContinuous
+        wsPunch.Range("A1:I" & outRow).Borders.Weight = xlThin
+    End If
+
+    If demandId <> "" And SheetExistsV16(wb, "Demand_Archive") Then
+        Set wsArch = EnsureArchiveSheetV16(wb)
+        archLast = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+        For ar = 2 To archLast
+            If UCase(Trim(CStr(wsArch.Cells(ar, 1).Value))) = UCase(Trim(demandId)) Then
+                If Trim(CStr(wsArch.Cells(ar, 12).Value)) = "" Or Trim(CStr(wsArch.Cells(ar, 12).Value)) = "Planned" Then
+                    wsArch.Cells(ar, 12).Value = "SAP Punch Ready"
+                End If
+            End If
+        Next ar
+    End If
+
+    ApplySheetLayoutAndPrintV16 wsPunch, "OBD_Punch_Sheet", 2, 18
+    wsPunch.Activate
+    Application.ScreenUpdating = True
+
+    MsgBox "SAP Punch List ('OBD_Punch_Sheet') taiyar hai!" & vbCrLf & _
+           "Total Punch Lines: " & (outRow - 2) & vbCrLf & _
+           "Over Open Qty Alerts: " & overCnt, vbInformation, "SAP Punch Ready"
+End Sub
+
+'==================================================
+' 5. BACKUP DEMAND_ARCHIVE (SHEET + EXTERNAL FILE)
+'==================================================
+Sub Backup_Demand_Archive()
+    Dim wb As Workbook
+    Dim wsArch As Worksheet
+    Dim wsBkp As Worksheet
+    Dim bkpSheetName As String
+    Dim stampStr As String
+    Dim folderPath As String
+    Dim filePath As String
+    Dim wbNew As Workbook
+
+    Set wb = ThisWorkbook
+    If Not SheetExistsV16(wb, "Demand_Archive") Then
+        MsgBox "Backup karne ke liye 'Demand_Archive' sheet nahi mili.", vbInformation, "Backup Archive"
+        Exit Sub
+    End If
+    Set wsArch = wb.Worksheets("Demand_Archive")
+    If wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row < 2 Then
+        MsgBox "'Demand_Archive' me koi data nahi hai.", vbInformation, "Backup Archive"
+        Exit Sub
+    End If
+
+    stampStr = Format(Now, "yyyymmdd_hhmmss")
+
+    Application.ScreenUpdating = False
+    bkpSheetName = Left("Bkp_" & stampStr, 31)
+    If SheetExistsV16(wb, bkpSheetName) Then
+        Application.DisplayAlerts = False
+        wb.Worksheets(bkpSheetName).Delete
+        Application.DisplayAlerts = True
+    End If
+    wsArch.Copy After:=wb.Sheets(wb.Sheets.Count)
+    Set wsBkp = wb.ActiveSheet
+    wsBkp.Name = bkpSheetName
+    wsBkp.Tab.Color = RGB(128, 128, 128)
+    ApplyPrintFitLandscapeNoColorV16 wsBkp
+
+    filePath = ""
+    If wb.Path <> "" Then
+        folderPath = wb.Path & "\Archive_Backups"
+        If Dir(folderPath, vbDirectory) = "" Then MkDir folderPath
+        filePath = folderPath & "\Demand_Archive_" & stampStr & ".xlsx"
+
+        Set wbNew = Workbooks.Add(xlWBATWorksheet)
+        wsArch.Copy Before:=wbNew.Sheets(1)
+        Application.DisplayAlerts = False
+        wbNew.Sheets(wbNew.Sheets.Count).Delete
+        wbNew.SaveAs Filename:=filePath, FileFormat:=xlOpenXMLWorkbook
+        wbNew.Close SaveChanges:=False
+        Application.DisplayAlerts = True
+    End If
+
+    wsArch.Activate
+    Application.ScreenUpdating = True
+
+    MsgBox "Demand_Archive ka backup ban gaya!" & vbCrLf & _
+           "Sheet Backup: " & bkpSheetName & vbCrLf & _
+           IIf(filePath <> "", "File Backup: " & filePath, "Note: Workbook pehle save karein taaki external backup file bhi ban sake."), _
+           vbInformation, "Archive Backup Complete"
+End Sub
+
+'==================================================
+' 6. DEDUCT ARCHIVED QTY FROM CLEANED_DATA OPEN QTY
+'==================================================
+Sub Deduct_Archived_From_Cleaned()
+    Dim wb As Workbook
+    Dim wsClean As Worksheet
+    Dim wsArch As Worksheet
+    Dim lastArchRow As Long
+    Dim lastCleanRow As Long
+    Dim r As Long
+    Dim c As Long
+    Dim colSO As Long
+    Dim colDR As Long
+    Dim colProdCode As Long
+    Dim colOpenQty As Long
+    Dim dictArch As Object
+    Dim k As String
+    Dim aDR As String
+    Dim aSO As String
+    Dim aMat As String
+    Dim aQty As Double
+    Dim aSt As String
+    Dim curOpen As Double
+    Dim deductVal As Double
+    Dim newOpen As Double
+    Dim adjCount As Long
+
+    Set wb = ThisWorkbook
+    If Not SheetExistsV16(wb, "Cleaned_Data") Or Not SheetExistsV16(wb, "Demand_Archive") Then
+        MsgBox "'Cleaned_Data' ya 'Demand_Archive' sheet nahi mili.", vbExclamation, "Deduct Archived Qty"
+        Exit Sub
+    End If
+
+    If MsgBox("Kya aap Cleaned_Data ki Open Quantity me se Demand_Archive ki qty minus karna chahte hain?" & vbCrLf & _
+              "(Agar nayi pending file import karte waqt pehle hi adjust kar chuke hain toh NO karein.)", vbQuestion + vbYesNo, "Confirm Deduct") = vbNo Then
+        Exit Sub
+    End If
+
+    Set wsClean = wb.Worksheets("Cleaned_Data")
+    Set wsArch = EnsureArchiveSheetV16(wb)
+
+    lastArchRow = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+    If lastArchRow < 2 Then Exit Sub
+
+    Set dictArch = CreateObject("Scripting.Dictionary")
+    For r = 2 To lastArchRow
+        aSt = UCase(Trim(CStr(wsArch.Cells(r, 12).Value)))
+        If aSt <> "DEDUCTED" Then
+            aDR = UCase(Trim(CStr(wsArch.Cells(r, 6).Value)))
+            aSO = UCase(Trim(CStr(wsArch.Cells(r, 7).Value)))
+            aMat = UCase(Trim(CStr(wsArch.Cells(r, 9).Value)))
+            aQty = Val(wsArch.Cells(r, 11).Value)
+            If aDR <> "" And aMat <> "" And aQty > 0 Then
+                k = aDR & "||" & aSO & "||" & aMat
+                dictArch(k) = dictArch(k) + aQty
+            End If
+        End If
+    Next r
+
+    If dictArch.Count = 0 Then
+        MsgBox "Sabhi archived rows pehle hi DEDUCTED mark hain. Koi nayi qty minus karne ko nahi mili.", vbInformation, "Already Deducted"
+        Exit Sub
+    End If
+
+    colSO = FindColV16(wsClean, "Sales Order", 4)
+    colDR = FindColV16(wsClean, "Sold-to Party", 18)
+    colProdCode = FindColV16(wsClean, "Product", 32)
+    colOpenQty = FindColV16(wsClean, "Open Quantity", 62)
+
+    lastCleanRow = wsClean.Cells(wsClean.Rows.Count, colDR).End(xlUp).Row
+    adjCount = 0
+
+    Application.ScreenUpdating = False
+    For c = 2 To lastCleanRow
+        curOpen = Val(wsClean.Cells(c, colOpenQty).Value)
+        If curOpen > 0 Then
+            k = UCase(Trim(CStr(wsClean.Cells(c, colDR).Value))) & "||" & _
+                UCase(Trim(CStr(wsClean.Cells(c, colSO).Value))) & "||" & _
+                UCase(Trim(CStr(wsClean.Cells(c, colProdCode).Value)))
+            If dictArch.Exists(k) Then
+                deductVal = Val(dictArch(k))
+                If deductVal > 0 Then
+                    newOpen = curOpen - deductVal
+                    If newOpen < 0 Then newOpen = 0
+                    wsClean.Cells(c, colOpenQty).Value = newOpen
+                    dictArch(k) = deductVal - (curOpen - newOpen)
+                    adjCount = adjCount + 1
+                End If
+            End If
+        End If
+    Next c
+
+    For r = 2 To lastArchRow
+        If UCase(Trim(CStr(wsArch.Cells(r, 12).Value))) <> "DEDUCTED" Then
+            wsArch.Cells(r, 12).Value = "DEDUCTED"
+        End If
+    Next r
+    ApplySheetLayoutAndPrintV16 wsClean, "Cleaned_Data", 0, 18
+    ApplySheetLayoutAndPrintV16 wsArch, "Demand_Archive", 3, 18
+    Application.ScreenUpdating = True
+
+    MsgBox "Cleaned_Data update ho gaya! Adjusted rows: " & adjCount, vbInformation, "Deduct Complete"
+End Sub
+
+'==================================================
+' 7. DELETE WRONG DEMAND FROM ARCHIVE & SYNC MERGED/INDIVIDUAL
+'==================================================
+Sub Delete_Demand_And_Sync()
+    Dim wb As Workbook
+    Dim wsArch As Worksheet
+    Dim wsView As Worksheet
+    Dim lastArchRow As Long
+    Dim r As Long
+    Dim targetDelId As String
+    Dim defaultDelId As String
+    Dim foundFlag As Boolean
+
+    Set wb = ThisWorkbook
+    If Not SheetExistsV16(wb, "Demand_Archive") Then
+        MsgBox "'Demand_Archive' sheet nahi mili.", vbInformation, "Delete Demand"
+        Exit Sub
+    End If
+
+    Set wsArch = EnsureArchiveSheetV16(wb)
+    lastArchRow = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+    If lastArchRow < 2 Then
+        MsgBox "'Demand_Archive' me delete karne ke liye koi demand nahi hai.", vbInformation, "Delete Demand"
+        Exit Sub
+    End If
+
+    defaultDelId = ""
+    If SheetExistsV16(wb, "Demand_View") Then
+        Set wsView = wb.Worksheets("Demand_View")
+        defaultDelId = Trim(CStr(wsView.Cells(2, 7).Value))
+        If UCase(Left(defaultDelId, 4)) = "CLR-" Or UCase(defaultDelId) = "MULTI-CLR" Or Right(UCase(defaultDelId), 8) = "_DEMANDS" Then
+            defaultDelId = ""
+        End If
+    End If
+
+    targetDelId = Trim(InputBox( _
+        "Jo Demand ID delete karni hai use likhein (jaise 1446_20261129_113504):", _
+        "Delete Demand From Archive", defaultDelId))
+
+    If targetDelId = "" Then Exit Sub
+
+    foundFlag = False
+    For r = 2 To lastArchRow
+        If UCase(Trim(CStr(wsArch.Cells(r, 1).Value))) = UCase(targetDelId) Then
+            foundFlag = True
+            Exit For
+        End If
+    Next r
+
+    If Not foundFlag Then
+        MsgBox "Demand ID '" & targetDelId & "' archive me nahi mili.", vbExclamation, "Not Found"
+        Exit Sub
+    End If
+
+    If MsgBox("Kya aap Demand ID '" & targetDelId & "' ko archive se permanently delete karke sheets sync karna chahte hain?", _
+              vbQuestion + vbYesNo, "Confirm Delete") = vbNo Then Exit Sub
+
+    Application.ScreenUpdating = False
+    Application.Calculation = xlCalculationManual
+
+    DeleteArchiveByIdV16 wsArch, targetDelId
+
+    If SheetExistsV16(wb, "Demand_View") Then
+        Set wsView = wb.Worksheets("Demand_View")
+        If UCase(Trim(CStr(wsView.Cells(2, 7).Value))) = UCase(targetDelId) Then
+            wsView.Cells.Clear
+        End If
+    End If
+
+    Call RefreshMergedAndIndividualSheetsV16(wb, wsArch)
+    Application.Calculation = xlCalculationAutomatic
+    Application.ScreenUpdating = True
+
+    MsgBox "Demand '" & targetDelId & "' delete ho gayi aur Merged + Individual sheets sync ho gayin!", vbInformation, "Deleted & Synced"
+End Sub
+
+'==================================================
+' 8. DAILY VEHICLE SUMMARY + OPTIONAL CLEAR QUICK_INPUT
+'==================================================
+Sub Daily_Summary_And_Clear()
+    Dim wb As Workbook
+    Dim wsArch As Worksheet
+    Dim wsSum As Worksheet
+    Dim wsIn As Worksheet
+    Dim lastArchRow As Long
+    Dim r As Long
+    Dim vNo As String
+    Dim rtVal As String
+    Dim did As String
+    Dim stVal As String
+    Dim obdVal As String
+    Dim cCode As String
+    Dim qVal As Double
+
+    Dim vehDict As Object
+    Dim outRow As Long
+    Dim vKey As Variant
+    Dim info As Variant
+    Dim grandQty As Double
+
+    Set wb = ThisWorkbook
+    If Not SheetExistsV16(wb, "Demand_Archive") Then
+        MsgBox "'Demand_Archive' me abhi koi data nahi hai.", vbInformation, "Daily Summary"
+        Exit Sub
+    End If
+
+    Set wsArch = EnsureArchiveSheetV16(wb)
+    lastArchRow = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+    If lastArchRow < 2 Then
+        MsgBox "'Demand_Archive' khali hai.", vbInformation, "Daily Summary"
+        Exit Sub
+    End If
+
+    Set vehDict = CreateObject("Scripting.Dictionary")
+
+    For r = 2 To lastArchRow
+        did = Trim(CStr(wsArch.Cells(r, 1).Value))
+        vNo = UCase(Trim(CStr(wsArch.Cells(r, 3).Value)))
+        rtVal = Trim(CStr(wsArch.Cells(r, 4).Value))
+        qVal = Val(wsArch.Cells(r, 11).Value)
+        stVal = Trim(CStr(wsArch.Cells(r, 12).Value))
+        If stVal = "" Then stVal = "Planned"
+        obdVal = Trim(CStr(wsArch.Cells(r, 13).Value))
+        cCode = Trim(CStr(wsArch.Cells(r, 14).Value))
+
+        If vNo <> "" Then
+            If Not vehDict.Exists(vNo) Then
+                Dim rtMap As Object
+                Set rtMap = CreateObject("Scripting.Dictionary")
+                Dim demMap As Object
+                Set demMap = CreateObject("Scripting.Dictionary")
+                Dim clrMap As Object
+                Set clrMap = CreateObject("Scripting.Dictionary")
+                If did <> "" Then demMap(did) = 1
+                If rtVal <> "" Then rtMap(rtVal) = 1
+                If cCode <> "" Then clrMap(cCode) = 1
+                vehDict.Add vNo, Array(demMap, rtMap, qVal, stVal, obdVal, clrMap)
+            Else
+                info = vehDict(vNo)
+                If did <> "" Then info(0)(did) = 1
+                If rtVal <> "" Then info(1)(rtVal) = 1
+                info(2) = Val(info(2)) + qVal
+                info(3) = stVal
+                If obdVal <> "" Then info(4) = obdVal
+                If cCode <> "" Then info(5)(cCode) = 1
+                vehDict(vNo) = info
+            End If
+        End If
+    Next r
+
+    Application.ScreenUpdating = False
+    Set wsSum = GetOrCreateSheetV16(wb, "Daily_Vehicle_Summary")
+    wsSum.Cells.Clear
+
+    wsSum.Range("A1:H1").Value = Array("SR", "Vehicle No", "Colour Codes", "Demands Count", "Routes", "Total Qty", "Status", "SAP OBD / Billing No")
+    With wsSum.Range("A1:H1")
+        .Font.Name = "Calibri"
+        .Font.Size = 11
+        .Font.Bold = True
+        .Interior.Color = RGB(31, 78, 120)
+        .Font.Color = RGB(255, 255, 255)
+    End With
+
+    outRow = 2
+    grandQty = 0
+    For Each vKey In vehDict.Keys
+        info = vehDict(vKey)
+        Dim rStr As String, rk As Variant
+        rStr = ""
+        For Each rk In info(1).Keys
+            If rStr <> "" Then rStr = rStr & ", "
+            rStr = rStr & CStr(rk)
+        Next rk
+        If rStr = "" Then rStr = "ALL"
+
+        Dim clrStr As String, ck As Variant
+        clrStr = ""
+        For Each ck In info(5).Keys
+            If clrStr <> "" Then clrStr = clrStr & ", "
+            clrStr = clrStr & CStr(ck)
+        Next ck
+
+        wsSum.Cells(outRow, 1).Value = outRow - 1
+        wsSum.Cells(outRow, 2).Value = CStr(vKey)
+        wsSum.Cells(outRow, 3).Value = clrStr
+        wsSum.Cells(outRow, 4).Value = info(0).Count
+        wsSum.Cells(outRow, 5).Value = rStr
+        wsSum.Cells(outRow, 6).Value = Val(info(2))
+        wsSum.Cells(outRow, 7).Value = CStr(info(3))
+        wsSum.Cells(outRow, 8).Value = CStr(info(4))
+        grandQty = grandQty + Val(info(2))
+        outRow = outRow + 1
+    Next vKey
+
+    If outRow > 2 Then
+        wsSum.Cells(outRow, 5).Value = "GRAND TOTAL"
+        wsSum.Cells(outRow, 5).Font.Bold = True
+        Call ApplyArraySumFormulaV16(wsSum.Cells(outRow, 6), wsSum.Range("F2:F" & (outRow - 1)))
+        wsSum.Cells(outRow, 6).Font.Bold = True
+        wsSum.Range("A1:H" & outRow).Font.Name = "Calibri"
+        wsSum.Range("A1:H" & outRow).Font.Size = 10
+        wsSum.Range("A1:H1").Font.Size = 11
+        wsSum.Range("A1:H" & outRow).Borders.LineStyle = xlContinuous
+        wsSum.Range("A1:H" & outRow).Borders.Weight = xlThin
+    End If
+
+    ApplySheetLayoutAndPrintV16 wsSum, "Daily_Vehicle_Summary", 2, 18
+    wsSum.Activate
+    Application.ScreenUpdating = True
+
+    If MsgBox("Daily_Vehicle_Summary taiyar ho gayi!" & vbCrLf & _
+              "Kya aap agli gaadi ke liye Quick_Input (B1:B3) ko clear karna chahte hain?", _
+              vbQuestion + vbYesNo, "Clear Quick_Input?") = vbYes Then
+        If SheetExistsV16(wb, "Quick_Input") Then
+            Set wsIn = wb.Worksheets("Quick_Input")
+            wsIn.Range("B1:B3").ClearContents
+            wsIn.Activate
+            wsIn.Range("B1").Select
+        End If
+    End If
+End Sub
+
+'==================================================
+' 9. MARK SAP OBD NO / PUNCHED STATUS FOR A DEMAND
+'==================================================
+Sub Mark_SAP_OBD_Punched()
+    Dim wb As Workbook
+    Dim wsArch As Worksheet
+    Dim wsView As Worksheet
+    Dim defaultId As String
+    Dim targetId As String
+    Dim obdNo As String
+    Dim lastArchRow As Long
+    Dim r As Long
+    Dim hitCount As Long
+
+    Set wb = ThisWorkbook
+    If Not SheetExistsV16(wb, "Demand_Archive") Then
+        MsgBox "'Demand_Archive' sheet nahi mili.", vbInformation, "SAP OBD Update"
+        Exit Sub
+    End If
+
+    Set wsArch = EnsureArchiveSheetV16(wb)
+    lastArchRow = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+    If lastArchRow < 2 Then
+        MsgBox "'Demand_Archive' khali hai.", vbInformation, "SAP OBD Update"
+        Exit Sub
+    End If
+
+    defaultId = ""
+    If SheetExistsV16(wb, "Demand_View") Then
+        Set wsView = wb.Worksheets("Demand_View")
+        defaultId = Trim(CStr(wsView.Cells(2, 7).Value))
+        If UCase(Left(defaultId, 4)) = "CLR-" Or UCase(defaultId) = "MULTI-CLR" Or UCase(defaultId) = "DEMAND ID" Or UCase(defaultId) = "DEMAND ID:" Or Right(UCase(defaultId), 8) = "_DEMANDS" Then
+            defaultId = ""
+        End If
+        If defaultId = "" Then defaultId = Trim(CStr(wsView.Cells(2, 6).Value))
+        If UCase(defaultId) = "DEMAND ID" Or UCase(defaultId) = "DEMAND ID:" Then defaultId = ""
+        If defaultId = "" Then defaultId = Trim(CStr(wsView.Cells(2, 8).Value))
+        If InStr(defaultId, " - ") > 0 Then defaultId = Trim(Mid(defaultId, InStr(defaultId, " - ") + 3))
+    End If
+
+    targetId = Trim(InputBox( _
+        "Kis Demand ID ka SAP OBD / Billing punch mark karna hai?", _
+        "Demand ID For SAP OBD", defaultId))
+    If targetId = "" Then Exit Sub
+
+    obdNo = Trim(InputBox( _
+        "SAP OBD / Billing Number likhein (optional, ya Punched mark karne ke liye OK dabayein):", _
+        "SAP OBD / Billing No", ""))
+
+    hitCount = 0
+    Application.ScreenUpdating = False
+    For r = 2 To lastArchRow
+        If UCase(Trim(CStr(wsArch.Cells(r, 1).Value))) = UCase(targetId) Then
+            wsArch.Cells(r, 12).Value = "SAP Punched"
+            If obdNo <> "" Then wsArch.Cells(r, 13).Value = obdNo
+            hitCount = hitCount + 1
+        End If
+    Next r
+    ApplySheetLayoutAndPrintV16 wsArch, "Demand_Archive", 3, 18
+    Application.ScreenUpdating = True
+
+    If hitCount = 0 Then
+        MsgBox "Demand ID '" & targetId & "' archive me nahi mili.", vbExclamation, "Not Found"
+    Else
+        MsgBox "Demand '" & targetId & "' (" & hitCount & " rows) 'SAP Punched' mark ho gayi!" & _
+               IIf(obdNo <> "", vbCrLf & "OBD / Billing No: " & obdNo, ""), _
+               vbInformation, "SAP OBD Updated"
+    End If
+End Sub
+
+'==================================================
+' 10. REMAINING OPEN BALANCE CHECK (CLEANED VS ARCHIVE)
+'==================================================
+Sub Check_Remaining_Open_Balance()
+    Dim wb As Workbook
+    Dim wsClean As Worksheet
+    Dim wsArch As Worksheet
+    Dim wsRem As Worksheet
+    Dim lastCleanRow As Long
+    Dim lastArchRow As Long
+    Dim c As Long
+    Dim r As Long
+    Dim colSO As Long
+    Dim colDR As Long
+    Dim colParty As Long
+    Dim colRoute As Long
+    Dim colProdCode As Long
+    Dim colProdDesc As Long
+    Dim colOpenQty As Long
+
+    Dim dictCleanOpen As Object
+    Dim dictCleanMeta As Object
+    Dim dictArchPlanned As Object
+    Dim k As String
+    Dim drVal As String
+    Dim soVal As String
+    Dim mCode As String
+    Dim mDesc As String
+    Dim openVal As Double
+    Dim planVal As Double
+    Dim remVal As Double
+    Dim outRow As Long
+
+    Set wb = ThisWorkbook
+    If Not SheetExistsV16(wb, "Cleaned_Data") Then
+        MsgBox "'Cleaned_Data' sheet nahi mili.", vbExclamation, "Remaining Balance"
+        Exit Sub
+    End If
+
+    Set wsClean = wb.Worksheets("Cleaned_Data")
+    Set wsArch = EnsureArchiveSheetV16(wb)
+
+    colSO = FindColV16(wsClean, "Sales Order", 4)
+    colDR = FindColV16(wsClean, "Sold-to Party", 18)
+    colParty = FindColV16(wsClean, "Sold to Party Name", 19)
+    colRoute = FindColV16(wsClean, "Route", 20)
+    colProdCode = FindColV16(wsClean, "Product", 32)
+    colProdDesc = FindColV16(wsClean, "Product Description", 33)
+    colOpenQty = FindColV16(wsClean, "Open Quantity", 62)
+
+    Set dictCleanOpen = CreateObject("Scripting.Dictionary")
+    Set dictCleanMeta = CreateObject("Scripting.Dictionary")
+    Set dictArchPlanned = CreateObject("Scripting.Dictionary")
+
+    lastCleanRow = wsClean.Cells(wsClean.Rows.Count, colDR).End(xlUp).Row
+    For c = 2 To lastCleanRow
+        drVal = UCase(Trim(CStr(wsClean.Cells(c, colDR).Value)))
+        soVal = UCase(Trim(CStr(wsClean.Cells(c, colSO).Value)))
+        mCode = UCase(Trim(CStr(wsClean.Cells(c, colProdCode).Value)))
+        openVal = Val(wsClean.Cells(c, colOpenQty).Value)
+        If drVal <> "" And mCode <> "" Then
+            k = drVal & "||" & soVal & "||" & mCode
+            dictCleanOpen(k) = dictCleanOpen(k) + openVal
+            If Not dictCleanMeta.Exists(k) Then
+                mDesc = Trim(CStr(wsClean.Cells(c, colProdDesc).Value))
+                dictCleanMeta.Add k, Array( _
+                    Trim(CStr(wsClean.Cells(c, colRoute).Value)), _
+                    drVal, _
+                    soVal, _
+                    Trim(CStr(wsClean.Cells(c, colParty).Value)), _
+                    Trim(CStr(wsClean.Cells(c, colProdCode).Value)), _
+                    mDesc _
+                )
+            End If
+        End If
+    Next c
+
+    lastArchRow = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+    For r = 2 To lastArchRow
+        drVal = UCase(Trim(CStr(wsArch.Cells(r, 6).Value)))
+        soVal = UCase(Trim(CStr(wsArch.Cells(r, 7).Value)))
+        mCode = UCase(Trim(CStr(wsArch.Cells(r, 9).Value)))
+        planVal = Val(wsArch.Cells(r, 11).Value)
+        If drVal <> "" And mCode <> "" Then
+            k = drVal & "||" & soVal & "||" & mCode
+            dictArchPlanned(k) = dictArchPlanned(k) + planVal
+        End If
+    Next r
+
+    Application.ScreenUpdating = False
+    Set wsRem = GetOrCreateSheetV16(wb, "Remaining_Open_Balance")
+    wsRem.Cells.Clear
+
+    wsRem.Range("A1:K1").Value = Array( _
+        "SR", "Route", "DR Code", "Sales Order", "Party Name", _
+        "Material Code", "Product Description", "SAP Open Qty", "Archived Planned Qty", "Remaining Balance", "Alert" _
+    )
+    With wsRem.Range("A1:K1")
+        .Font.Name = "Calibri"
+        .Font.Size = 11
+        .Font.Bold = True
+        .Interior.Color = RGB(31, 78, 120)
+        .Font.Color = RGB(255, 255, 255)
+    End With
+
+    outRow = 2
+    Dim metaArr As Variant, kVar As Variant
+    For Each kVar In dictCleanMeta.Keys
+        k = CStr(kVar)
+        openVal = Val(dictCleanOpen(k))
+        planVal = Val(dictArchPlanned(k))
+        If planVal > 0 Or openVal > 0 Then
+            remVal = openVal - planVal
+            metaArr = dictCleanMeta(k)
+            wsRem.Cells(outRow, 1).Value = outRow - 1
+            wsRem.Cells(outRow, 2).Value = metaArr(0)
+            wsRem.Cells(outRow, 3).Value = metaArr(1)
+            wsRem.Cells(outRow, 4).Value = metaArr(2)
+            wsRem.Cells(outRow, 5).Value = metaArr(3)
+            wsRem.Cells(outRow, 6).Value = metaArr(4)
+            wsRem.Cells(outRow, 7).Value = metaArr(5)
+            wsRem.Cells(outRow, 8).Value = openVal
+            wsRem.Cells(outRow, 9).Value = planVal
+            wsRem.Cells(outRow, 10).Value = remVal
+
+            If remVal < 0 Then
+                wsRem.Cells(outRow, 11).Value = "OVER PLANNED!"
+                wsRem.Range(wsRem.Cells(outRow, 1), wsRem.Cells(outRow, 11)).Interior.Color = RGB(255, 199, 206)
+            ElseIf remVal = 0 And planVal > 0 Then
+                wsRem.Cells(outRow, 11).Value = "FULLY PLANNED"
+            Else
+                wsRem.Cells(outRow, 11).Value = "BALANCE AVAILABLE"
+            End If
+            outRow = outRow + 1
+        End If
+    Next kVar
+
+    If outRow > 2 Then
+        wsRem.Range("A1:K" & (outRow - 1)).Font.Name = "Calibri"
+        wsRem.Range("A1:K" & (outRow - 1)).Font.Size = 10
+        wsRem.Range("A1:K1").Font.Size = 11
+        wsRem.Range("A1:K" & (outRow - 1)).Borders.LineStyle = xlContinuous
+        wsRem.Range("A1:K" & (outRow - 1)).Borders.Weight = xlThin
+    End If
+
+    ApplySheetLayoutAndPrintV16 wsRem, "Remaining_Open_Balance", 0, 18
+    wsRem.Activate
+    Application.ScreenUpdating = True
+
+    MsgBox "'Remaining_Open_Balance' sheet taiyar hai! (" & (outRow - 2) & " lines)", vbInformation, "Remaining Balance Ready"
+End Sub
+
+'==================================================
+' AUTO-REFRESH BOTH SHEETS: All_Demands_Merged & All_Demands_Individual
+'==================================================
+Private Sub RefreshMergedAndIndividualSheetsV16(ByVal wb As Workbook, ByVal wsArch As Worksheet)
+    Dim wsMerged As Worksheet
+    Dim wsIndiv As Worksheet
+    Dim lastArchRow As Long
+    Dim r As Long
+    Dim did As String
+    Dim vNo As String
+    Dim rtVal As String
+    Dim agVal As String
+    Dim drVal As String
+    Dim soVal As String
+    Dim ptVal As String
+    Dim mCode As String
+    Dim mDesc As String
+    Dim cCode As String
+    Dim qVal As Double
+    Dim dtSaved As Variant
+    Dim routeDisp As String
+    Dim oKey As String
+    Dim pKey As String
+    Dim dP As Object
+
+    Dim idOrder As Collection
+    Dim idSeen As Object
+    Dim mergedRows As Collection
+    Dim mergedRowMap As Object
+    Dim mergedRowQty As Object
+    Dim mergedProds As Object
+
+    Dim curIdx As Long
+    Dim curId As String
+    Dim nextBlockRow As Long
+    Dim blockEndRow As Long
+    Dim sOrdRows As Collection
+    Dim sRowMap As Object
+    Dim sRowQty As Object
+    Dim sProds As Object
+    Dim sVeh As String
+    Dim sRoute As String
+    Dim sColor As String
+    Dim sDt As Variant
+    Dim vehSeen As Object
+    Dim mergedVehDisp As String
+    Dim vk As Variant
+
+    If wsArch Is Nothing Then Exit Sub
+    lastArchRow = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+    If lastArchRow < 2 Then
+        If SheetExistsV16(wb, "All_Demands_Merged") Then wb.Worksheets("All_Demands_Merged").Cells.Clear
+        If SheetExistsV16(wb, "All_Demands_Individual") Then wb.Worksheets("All_Demands_Individual").Cells.Clear
+        Exit Sub
+    End If
+
+    Set idOrder = New Collection
+    Set idSeen = CreateObject("Scripting.Dictionary")
+    Set mergedRows = New Collection
+    Set mergedRowMap = CreateObject("Scripting.Dictionary")
+    Set mergedRowQty = CreateObject("Scripting.Dictionary")
+    Set mergedProds = CreateObject("Scripting.Dictionary")
+    Set vehSeen = CreateObject("Scripting.Dictionary")
+
+    routeDisp = ""
+    dtSaved = Now
+
+    For r = 2 To lastArchRow
+        did = Trim(CStr(wsArch.Cells(r, 1).Value))
+        If did <> "" Then
+            If Not idSeen.Exists(did) Then
+                idSeen(did) = 1
+                idOrder.Add did
+            End If
+
+            If IsDate(wsArch.Cells(r, 2).Value) Then dtSaved = CDate(wsArch.Cells(r, 2).Value)
+            vNo = UCase(Trim(CStr(wsArch.Cells(r, 3).Value)))
+            If vNo <> "" Then vehSeen(vNo) = 1
+
+            rtVal = CStr(wsArch.Cells(r, 4).Value)
+            If routeDisp = "" And rtVal <> "" Then
+                routeDisp = rtVal
+            ElseIf routeDisp <> "" And rtVal <> "" And UCase(routeDisp) <> UCase(rtVal) Then
+                routeDisp = "MULTI"
+            End If
+
+            agVal = CStr(wsArch.Cells(r, 5).Value)
+            drVal = CStr(wsArch.Cells(r, 6).Value)
+            soVal = CStr(wsArch.Cells(r, 7).Value)
+            ptVal = CStr(wsArch.Cells(r, 8).Value)
+            mCode = CStr(wsArch.Cells(r, 9).Value)
+            mDesc = CStr(wsArch.Cells(r, 10).Value)
+            qVal = Val(wsArch.Cells(r, 11).Value)
+            cCode = Trim(CStr(wsArch.Cells(r, 14).Value))
+            If cCode = "" Then cCode = GenerateUniqueColorCodeV16(wsArch, did)
+
+            oKey = did & "||" & vNo & "||" & rtVal & "||" & drVal & "||" & soVal
+            pKey = UCase(mCode) & "||" & UCase(mDesc)
+
+            If Not mergedRowMap.Exists(oKey) Then
+                mergedRows.Add Array(mergedRows.Count + 1, oKey, vNo, rtVal, agVal, drVal, soVal, ptVal, cCode)
+                mergedRowMap.Add oKey, mergedRows.Count
+
+                Set dP = CreateObject("Scripting.Dictionary")
+                mergedRowQty.Add oKey, dP
+            End If
+            mergedRowQty(oKey)(pKey) = mergedRowQty(oKey)(pKey) + qVal
+
+            If Not mergedProds.Exists(pKey) Then
+                mergedProds.Add pKey, Array(mCode, mDesc)
+            End If
+        End If
+    Next r
+
+    If idOrder.Count = 0 Then Exit Sub
+
+    mergedVehDisp = ""
+    For Each vk In vehSeen.Keys
+        If mergedVehDisp <> "" Then mergedVehDisp = mergedVehDisp & ", "
+        mergedVehDisp = mergedVehDisp & CStr(vk)
+    Next vk
+    If mergedVehDisp = "" Then mergedVehDisp = "ALL"
+
+    Set wsMerged = GetOrCreateSheetV16(wb, "All_Demands_Merged")
+    wsMerged.Cells.Clear
+    Call RenderDemandMatrixV16(wsMerged, "ALL_" & idOrder.Count & "_DEMANDS", "CLR-ALL", mergedVehDisp, routeDisp, dtSaved, mergedRows, mergedRowQty, mergedProds)
+    Call HighlightOverOpenQtyV16(wb, wsMerged)
+    ApplySheetLayoutAndPrintV16 wsMerged, "All_Demands_Merged", 2, 20
+    If wsMerged.Rows(4).RowHeight < 32 Then wsMerged.Rows(4).RowHeight = 32
+
+    Set wsIndiv = GetOrCreateSheetV16(wb, "All_Demands_Individual")
+    wsIndiv.Cells.Clear
+    nextBlockRow = 1
+
+    For curIdx = 1 To idOrder.Count
+        curId = CStr(idOrder(curIdx))
+        Set sOrdRows = New Collection
+        Set sRowMap = CreateObject("Scripting.Dictionary")
+        Set sRowQty = CreateObject("Scripting.Dictionary")
+        Set sProds = CreateObject("Scripting.Dictionary")
+
+        sVeh = ""
+        sRoute = ""
+        sColor = ""
+        sDt = Now
+
+        For r = 2 To lastArchRow
+            If Trim(CStr(wsArch.Cells(r, 1).Value)) = curId Then
+                If IsDate(wsArch.Cells(r, 2).Value) Then sDt = CDate(wsArch.Cells(r, 2).Value)
+                If sVeh = "" Then sVeh = UCase(Trim(CStr(wsArch.Cells(r, 3).Value)))
+                rtVal = CStr(wsArch.Cells(r, 4).Value)
+                If sRoute = "" And rtVal <> "" Then sRoute = rtVal
+                If sColor = "" Then
+                    sColor = Trim(CStr(wsArch.Cells(r, 14).Value))
+                    If sColor = "" Then sColor = GenerateUniqueColorCodeV16(wsArch, curId)
+                End If
+                agVal = CStr(wsArch.Cells(r, 5).Value)
+                drVal = CStr(wsArch.Cells(r, 6).Value)
+                soVal = CStr(wsArch.Cells(r, 7).Value)
+                ptVal = CStr(wsArch.Cells(r, 8).Value)
+                mCode = CStr(wsArch.Cells(r, 9).Value)
+                mDesc = CStr(wsArch.Cells(r, 10).Value)
+                qVal = Val(wsArch.Cells(r, 11).Value)
+
+                oKey = drVal & "||" & soVal
+                pKey = UCase(mCode) & "||" & UCase(mDesc)
+
+                If Not sRowMap.Exists(oKey) Then
+                    sOrdRows.Add Array(sOrdRows.Count + 1, oKey, sVeh, rtVal, agVal, drVal, soVal, ptVal, sColor)
+                    sRowMap.Add oKey, sOrdRows.Count
+
+                    Set dP = CreateObject("Scripting.Dictionary")
+                    sRowQty.Add oKey, dP
+                End If
+                sRowQty(oKey)(pKey) = sRowQty(oKey)(pKey) + qVal
+
+                If Not sProds.Exists(pKey) Then
+                    sProds.Add pKey, Array(mCode, mDesc)
+                End If
+            End If
+        Next r
+
+        If sOrdRows.Count > 0 And sProds.Count > 0 Then
+            blockEndRow = RenderDemandBlockAtRowV16(wsIndiv, nextBlockRow, curId, sColor, sVeh, sRoute, sDt, sOrdRows, sRowQty, sProds, ColorCodeSeedNumberV16(sColor))
+            nextBlockRow = blockEndRow + 3
+        End If
+    Next curIdx
+
+    ApplySheetLayoutAndPrintV16 wsIndiv, "All_Demands_Individual", 2, 18
+End Sub
+
+'==================================================
+' UNLIMITED NEVER-REPEATING COLOUR CODE & RGB ENGINE
+'==================================================
+Private Function GetStoredColorCounterV16() As Long
+    Dim wb As Workbook
+    Dim propVal As Variant
+    On Error GoTo ErrGet
+    Set wb = ThisWorkbook
+    propVal = wb.CustomDocumentProperties("V16_Last_Color_Seq").Value
+    If IsNumeric(propVal) Then
+        GetStoredColorCounterV16 = CLng(Val(propVal))
+    Else
+        GetStoredColorCounterV16 = 0
+    End If
+    Exit Function
+ErrGet:
+    GetStoredColorCounterV16 = 0
+End Function
+
+Private Sub SaveStoredColorCounterV16(ByVal newSeq As Long)
+    Dim wb As Workbook
+    Dim props As Object
+    On Error Resume Next
+    Set wb = ThisWorkbook
+    Set props = wb.CustomDocumentProperties
+    props("V16_Last_Color_Seq").Delete
+    props.Add Name:="V16_Last_Color_Seq", _
+              LinkToContent:=False, _
+              Type:=msoPropertyTypeNumber, _
+              Value:=newSeq
+    On Error GoTo 0
+End Sub
+
+Private Function NextUnusedColorCodeV16(ByRef usedColors As Object) As String
+    Dim k As Variant
+    Dim numVal As Long
+    Dim maxNum As Long
+    Dim nextSeq As Long
+    Dim cCode As String
+
+    maxNum = GetStoredColorCounterV16()
+
+    If Not usedColors Is Nothing Then
+        For Each k In usedColors.Keys
+            numVal = CLng(Val(ExtractDigitsV16(CStr(k))))
+            If numVal > maxNum Then maxNum = numVal
+        Next k
+    End If
+
+    nextSeq = maxNum + 1
+    Do
+        If nextSeq <= 999 Then
+            cCode = "CLR-" & Format(nextSeq, "000")
+        Else
+            cCode = "CLR-" & CStr(nextSeq)
+        End If
+
+        If usedColors Is Nothing Then
+            Exit Do
+        ElseIf Not usedColors.Exists(cCode) Then
+            Exit Do
+        End If
+        nextSeq = nextSeq + 1
+    Loop
+
+    SaveStoredColorCounterV16 nextSeq
+    NextUnusedColorCodeV16 = cCode
+End Function
+
+Private Function GenerateUniqueColorCodeV16(ByVal wsArch As Worksheet, ByVal demandId As String) As String
+    Dim usedCodes As Object
+    Dim lastR As Long, r As Long
+    Dim existingCode As String, cCode As String
+
+    Set usedCodes = CreateObject("Scripting.Dictionary")
+    If Not wsArch Is Nothing Then
+        lastR = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+        For r = 2 To lastR
+            If UCase(Trim(CStr(wsArch.Cells(r, 1).Value))) = UCase(Trim(demandId)) And Trim(demandId) <> "" Then
+                existingCode = UCase(Trim(CStr(wsArch.Cells(r, 14).Value)))
+                If existingCode <> "" Then
+                    GenerateUniqueColorCodeV16 = existingCode
+                    Exit Function
+                End If
+            End If
+            cCode = UCase(Trim(CStr(wsArch.Cells(r, 14).Value)))
+            If cCode <> "" Then usedCodes(cCode) = 1
+        Next r
+    End If
+
+    GenerateUniqueColorCodeV16 = NextUnusedColorCodeV16(usedCodes)
+End Function
+
+Private Function GetExistingColorCodeForIdV16(ByVal wsArch As Worksheet, ByVal demandId As String) As String
+    Dim lastR As Long, r As Long
+    lastR = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+    For r = 2 To lastR
+        If UCase(Trim(CStr(wsArch.Cells(r, 1).Value))) = UCase(Trim(demandId)) Then
+            If Trim(CStr(wsArch.Cells(r, 14).Value)) <> "" Then
+                GetExistingColorCodeForIdV16 = Trim(CStr(wsArch.Cells(r, 14).Value))
+                Exit Function
+            End If
+        End If
+    Next r
+    GetExistingColorCodeForIdV16 = ""
+End Function
+
+Private Function ColorCodeSeedNumberV16(ByVal colorCode As String) As Long
+    Dim d As String
+    d = ExtractDigitsV16(colorCode)
+    If d = "" Then d = "1"
+    ColorCodeSeedNumberV16 = CLng(Val(d))
+End Function
+
+Private Function GetDemandRowFillColorBySlotV16(ByVal slotNum As Long) As Long
+    Const RANGE_SPAN As Double = 66#          ' 190 to 255 (66 values per channel)
+    Const TOTAL_PASTELS As Double = 287496#   ' 66 * 66 * 66 = 287,496 unique light colours
+    Const COPRIME_STEP As Double = 109373#    ' Coprime with 287496 so every step visits a new colour
+
+    Dim palette(0 To 23) As Long
+    Dim s As Double
+    Dim idx As Double
+    Dim rVal As Long, gVal As Long, bVal As Long
+
+    ' Pehle 24 slots ke liye high-contrast pastel palette (aankhon se turant alag dikhte hain)
+    palette(0) = RGB(217, 234, 253)
+    palette(1) = RGB(253, 233, 217)
+    palette(2) = RGB(226, 239, 218)
+    palette(3) = RGB(242, 220, 251)
+    palette(4) = RGB(217, 247, 244)
+    palette(5) = RGB(255, 224, 230)
+    palette(6) = RGB(255, 246, 204)
+    palette(7) = RGB(224, 226, 255)
+    palette(8) = RGB(240, 245, 212)
+    palette(9) = RGB(252, 228, 244)
+    palette(10) = RGB(214, 242, 255)
+    palette(11) = RGB(250, 226, 214)
+    palette(12) = RGB(219, 245, 228)
+    palette(13) = RGB(235, 224, 255)
+    palette(14) = RGB(255, 238, 204)
+    palette(15) = RGB(217, 238, 235)
+    palette(16) = RGB(253, 219, 222)
+    palette(17) = RGB(232, 244, 216)
+    palette(18) = RGB(222, 232, 250)
+    palette(19) = RGB(248, 224, 236)
+    palette(20) = RGB(218, 246, 238)
+    palette(21) = RGB(252, 236, 222)
+    palette(22) = RGB(230, 228, 252)
+    palette(23) = RGB(244, 242, 216)
+
+    s = CDbl(slotNum)
+    If s < 1# Then s = 1#
+
+    If s <= 24# Then
+        GetDemandRowFillColorBySlotV16 = palette(CLng(s) - 1)
+    ElseIf s <= TOTAL_PASTELS Then
+        idx = ((s - 1#) * COPRIME_STEP) - (Int(((s - 1#) * COPRIME_STEP) / TOTAL_PASTELS) * TOTAL_PASTELS)
+        rVal = 190 + CLng(Int(idx / (RANGE_SPAN * RANGE_SPAN)))
+        gVal = 190 + CLng(Int((idx - (CLng(Int(idx / (RANGE_SPAN * RANGE_SPAN))) * RANGE_SPAN * RANGE_SPAN)) / RANGE_SPAN))
+        bVal = 190 + CLng(idx - (Int(idx / RANGE_SPAN) * RANGE_SPAN))
+        GetDemandRowFillColorBySlotV16 = RGB(rVal, gVal, bVal)
+    Else
+        Dim fullIdx As Double
+        fullIdx = ((s - TOTAL_PASTELS - 1#) * 1103515245#) - (Int(((s - TOTAL_PASTELS - 1#) * 1103515245#) / 16777216#) * 16777216#)
+        rVal = CLng(Int(fullIdx / 65536#)) Mod 256
+        gVal = CLng(Int((fullIdx - (Int(fullIdx / 65536#) * 65536#)) / 256#)) Mod 256
+        bVal = CLng(fullIdx - (Int(fullIdx / 256#) * 256#)) Mod 256
+        GetDemandRowFillColorBySlotV16 = RGB(rVal, gVal, bVal)
+    End If
+End Function
+
+Private Function GetDemandFontColorBySlotV16(ByVal slotNum As Long) As Long
+    Dim s As Double
+    Dim rVal As Long, gVal As Long, bVal As Long
+
+    s = CDbl(slotNum)
+    If s < 1# Then s = 1#
+
+    rVal = 15 + CLng(((s * 37#) - (Int((s * 37#) / 70#) * 70#)))
+    gVal = 15 + CLng(((s * 71#) - (Int((s * 71#) / 70#) * 70#)))
+    bVal = 15 + CLng(((s * 103#) - (Int((s * 103#) / 70#) * 70#)))
+
+    GetDemandFontColorBySlotV16 = RGB(rVal, gVal, bVal)
+End Function
+
+Private Function GetDemandHeaderColorBySlotV16(ByVal slotNum As Long) As Long
+    Dim s As Double
+    Dim rVal As Long, gVal As Long, bVal As Long
+
+    s = CDbl(slotNum)
+    If s < 1# Then s = 1#
+
+    rVal = 35 + CLng(((s * 59#) - (Int((s * 59#) / 120#) * 120#)))
+    gVal = 35 + CLng(((s * 89#) - (Int((s * 89#) / 120#) * 120#)))
+    bVal = 35 + CLng(((s * 127#) - (Int((s * 127#) / 120#) * 120#)))
+
+    GetDemandHeaderColorBySlotV16 = RGB(rVal, gVal, bVal)
+End Function
+
+'==================================================
+' UNIQUE TAB COLOUR FOR EVERY SHEET
+'==================================================
+Private Sub ApplyUniqueSheetTabColorV16(ByVal ws As Worksheet, ByVal sheetKey As String)
+    If ws Is Nothing Then Exit Sub
+    Select Case UCase(Trim(sheetKey))
+        Case "QUICK_INPUT"
+            ws.Tab.Color = RGB(0, 112, 192)
+        Case "DEMAND_VIEW"
+            ws.Tab.Color = RGB(0, 176, 80)
+        Case "DEMAND_ARCHIVE"
+            ws.Tab.Color = RGB(112, 48, 160)
+        Case "OBD_PUNCH_SHEET"
+            ws.Tab.Color = RGB(237, 125, 49)
+        Case "DAILY_VEHICLE_SUMMARY"
+            ws.Tab.Color = RGB(31, 78, 120)
+        Case "REMAINING_OPEN_BALANCE"
+            ws.Tab.Color = RGB(192, 0, 0)
+        Case "ALL_DEMANDS_MERGED"
+            ws.Tab.Color = RGB(0, 139, 139)
+        Case "ALL_DEMANDS_INDIVIDUAL"
+            ws.Tab.Color = RGB(184, 134, 11)
+        Case "CLEANED_DATA"
+            ws.Tab.Color = RGB(68, 114, 196)
+        Case Else
+            ws.Tab.Color = RGB(91, 155, 213)
+    End Select
+End Sub
+
+'==================================================
+' MASTER LAYOUT: COLUMN AUTOFIT, VEHICLE WIDTH 12, ROW AUTOFIT, TAB COLOUR & PRINT WITHOUT COLOUR
+'==================================================
+Private Sub ApplySheetLayoutAndPrintV16(ByVal ws As Worksheet, ByVal sheetKey As String, ByVal vehCol As Long, ByVal minRowHeight As Double)
+    Dim lastR As Long, r As Long
+    Dim lastC As Long, c As Long
+    If ws Is Nothing Then Exit Sub
+
+    ws.Columns.AutoFit
+    lastC = ws.Cells.SpecialCells(xlCellTypeLastCell).Column
+    If lastC < 1 Then lastC = 1
+    On Error Resume Next
+    For c = 1 To lastC
+        If ws.Columns(c).ColumnWidth > 0 Then
+            If ws.Columns(c).ColumnWidth < 11 Then
+                ws.Columns(c).ColumnWidth = 11
+            ElseIf ws.Columns(c).ColumnWidth < 68 Then
+                ws.Columns(c).ColumnWidth = ws.Columns(c).ColumnWidth + 4
+            End If
+        End If
+    Next c
+    On Error GoTo 0
+
+    If vehCol > 0 Then
+        ApplyVehicleColWidthV16 ws, vehCol
+    End If
+
+    lastR = ws.Cells.SpecialCells(xlCellTypeLastCell).Row
+    If lastR < 1 Then lastR = 1
+    On Error Resume Next
+    ws.Rows("1:" & lastR).AutoFit
+    For r = 1 To lastR
+        If ws.Rows(r).RowHeight < minRowHeight Then
+            ws.Rows(r).RowHeight = minRowHeight
+        End If
+    Next r
+    On Error GoTo 0
+
+    ApplyUniqueSheetTabColorV16 ws, sheetKey
+    ApplyPrintFitLandscapeNoColorV16 ws
+End Sub
+
+Private Sub ApplyVehicleColWidthV16(ByVal ws As Worksheet, ByVal vehCol As Long)
+    If ws Is Nothing Or vehCol < 1 Then Exit Sub
+    If ws.Columns(vehCol).ColumnWidth < 16 Then
+        ws.Columns(vehCol).ColumnWidth = 16
+    End If
+End Sub
+
+Private Sub ApplyPrintFitLandscapeNoColorV16(ByVal ws As Worksheet)
+    If ws Is Nothing Then Exit Sub
+    On Error Resume Next
+    With ws.PageSetup
+        .Orientation = xlLandscape
+        .BlackAndWhite = True
+        .Zoom = False
+        .FitToPagesWide = 1
+        .FitToPagesTall = 0
+    End With
+    On Error GoTo 0
+End Sub
+
+Private Sub ApplyArraySumFormulaV16(ByVal targetCell As Range, ByVal sumRange As Range)
+    targetCell.Formula = "=SUM(" & sumRange.Address(False, False) & ")"
+End Sub
+
+Private Function GetExistingObdNoForIdV16(ByVal wsArch As Worksheet, ByVal demandId As String) As String
+    Dim lastR As Long, r As Long
+    lastR = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+    For r = 2 To lastR
+        If UCase(Trim(CStr(wsArch.Cells(r, 1).Value))) = UCase(Trim(demandId)) Then
+            If Trim(CStr(wsArch.Cells(r, 13).Value)) <> "" Then
+                GetExistingObdNoForIdV16 = Trim(CStr(wsArch.Cells(r, 13).Value))
+                Exit Function
+            End If
+        End If
+    Next r
+    GetExistingObdNoForIdV16 = ""
+End Function
+
+Private Function GetExistingStatusForIdV16(ByVal wsArch As Worksheet, ByVal demandId As String) As String
+    Dim lastR As Long, r As Long
+    lastR = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+    For r = 2 To lastR
+        If UCase(Trim(CStr(wsArch.Cells(r, 1).Value))) = UCase(Trim(demandId)) Then
+            If Trim(CStr(wsArch.Cells(r, 12).Value)) <> "" Then
+                GetExistingStatusForIdV16 = Trim(CStr(wsArch.Cells(r, 12).Value))
+                Exit Function
+            End If
+        End If
+    Next r
+    GetExistingStatusForIdV16 = ""
+End Function
+
+Private Function BuildUniqueDemandIdV16(ByVal wb As Workbook, ByVal vehNo As String, ByVal dtNow As Date) As String
+    Dim baseId As String
+    Dim candId As String
+    Dim seqNum As Long
+    Dim wsArch As Worksheet
+    Dim lastR As Long
+    Dim r As Long
+    Dim existsFlag As Boolean
+
+    baseId = vehNo & "_" & Format(dtNow, "yyyymmdd_hhmmss")
+    candId = baseId
+    seqNum = 1
+
+    If SheetExistsV16(wb, "Demand_Archive") Then
+        Set wsArch = wb.Worksheets("Demand_Archive")
+        lastR = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+        Do
+            existsFlag = False
+            For r = 2 To lastR
+                If UCase(Trim(CStr(wsArch.Cells(r, 1).Value))) = UCase(candId) Then
+                    existsFlag = True
+                    Exit For
+                End If
+            Next r
+            If Not existsFlag Then Exit Do
+            seqNum = seqNum + 1
+            candId = baseId & "_" & seqNum
+        Loop
+    End If
+
+    BuildUniqueDemandIdV16 = candId
+End Function
+
+Private Function HighlightOverOpenQtyV16(ByVal wb As Workbook, ByVal wsView As Worksheet) As Long
+    Dim wsClean As Worksheet
+    Dim totalCol As Long
+    Dim lastRow As Long
+    Dim pCount As Long
+    Dim r As Long
+    Dim pIdx As Long
+    Dim c As Long
+    Dim lastCleanRow As Long
+    Dim colDR As Long
+    Dim colSO As Long
+    Dim colProdCode As Long
+    Dim colProdDesc As Long
+    Dim colOpenQty As Long
+
+    Dim dictOpen As Object
+    Dim drVal As String
+    Dim soVal As String
+    Dim mCode As String
+    Dim mDesc As String
+    Dim k1 As String
+    Dim k2 As String
+    Dim openAvail As Double
+    Dim curQty As Double
+    Dim overCnt As Long
+
+    HighlightOverOpenQtyV16 = 0
+    If Not SheetExistsV16(wb, "Cleaned_Data") Then Exit Function
+    Set wsClean = wb.Worksheets("Cleaned_Data")
+
+    lastRow = wsView.Cells(wsView.Rows.Count, 1).End(xlUp).Row
+    If lastRow < 6 Then Exit Function
+
+    totalCol = FindTotalColV16(wsView)
+    If totalCol <= 8 Then Exit Function
+    pCount = totalCol - 8
+
+    colSO = FindColV16(wsClean, "Sales Order", 4)
+    colDR = FindColV16(wsClean, "Sold-to Party", 18)
+    colProdCode = FindColV16(wsClean, "Product", 32)
+    colProdDesc = FindColV16(wsClean, "Product Description", 33)
+    colOpenQty = FindColV16(wsClean, "Open Quantity", 62)
+
+    Set dictOpen = CreateObject("Scripting.Dictionary")
+    lastCleanRow = wsClean.Cells(wsClean.Rows.Count, colDR).End(xlUp).Row
+
+    For c = 2 To lastCleanRow
+        drVal = UCase(Trim(CStr(wsClean.Cells(c, colDR).Value)))
+        soVal = UCase(Trim(CStr(wsClean.Cells(c, colSO).Value)))
+        mCode = UCase(Trim(CStr(wsClean.Cells(c, colProdCode).Value)))
+        mDesc = UCase(Trim(CStr(wsClean.Cells(c, colProdDesc).Value)))
+        openAvail = Val(wsClean.Cells(c, colOpenQty).Value)
+
+        If drVal <> "" And openAvail > 0 Then
+            k1 = drVal & "||" & soVal & "||" & mCode & "||" & mDesc
+            k2 = drVal & "||" & mCode & "||" & mDesc
+            dictOpen(k1) = dictOpen(k1) + openAvail
+            dictOpen(k2) = dictOpen(k2) + openAvail
+        End If
+    Next c
+
+    overCnt = 0
+    For r = 5 To lastRow - 1
+        drVal = UCase(Trim(CStr(wsView.Cells(r, 5).Value)))
+        soVal = UCase(Trim(CStr(wsView.Cells(r, 6).Value)))
+
+        For pIdx = 0 To pCount - 1
+            curQty = Val(wsView.Cells(r, 8 + pIdx).Value)
+            If curQty > 0 Then
+                mCode = UCase(Trim(CStr(wsView.Cells(3, 8 + pIdx).Value)))
+                mDesc = UCase(Trim(CStr(wsView.Cells(4, 8 + pIdx).Value)))
+                k1 = drVal & "||" & soVal & "||" & mCode & "||" & mDesc
+                k2 = drVal & "||" & mCode & "||" & mDesc
+
+                openAvail = 0
+                If dictOpen.Exists(k1) Then
+                    openAvail = dictOpen(k1)
+                ElseIf dictOpen.Exists(k2) Then
+                    openAvail = dictOpen(k2)
+                End If
+
+                If curQty > openAvail Then
+                    overCnt = overCnt + 1
+                    With wsView.Cells(r, 8 + pIdx)
+                        .Interior.Color = RGB(255, 199, 206)
+                        .Font.Color = RGB(156, 0, 6)
+                        .Font.Bold = True
+                        On Error Resume Next
+                        .ClearComments
+                        .AddComment "OVER OPEN QTY! Demand: " & curQty & " | Cleaned_Data Open Qty: " & openAvail
+                        On Error GoTo 0
+                    End With
+                End If
+            End If
+        Next pIdx
+    Next r
+
+    HighlightOverOpenQtyV16 = overCnt
+End Function
+
+Private Function RenderDemandMatrixV16( _
+    ByVal wsView As Worksheet, _
+    ByVal demandId As String, _
+    ByVal colorCode As String, _
+    ByVal vehNo As String, _
+    ByVal routeDisp As String, _
+    ByVal dtVal As Variant, _
+    ByVal orderedRows As Collection, _
+    ByVal rowProdQty As Object, _
+    ByVal dictProds As Object _
+) As Long
+    Dim partySoMap As Object
+    Dim soDict As Object
+    Dim rChk As Variant
+    Dim pKeyChk As String
+    Dim soChk As String
+    Dim pKeys As Variant
+    Dim pCount As Long
+    Dim pIdx As Long
+    Dim pInfo As Variant
+    Dim totalCol As Long
+    Dim alertCol As Long
+    Dim curRow As Long
+    Dim srNo As Long
+    Dim rItem As Variant
+    Dim pMap As Object
+    Dim firstRow As Long
+    Dim lastRow As Long
+    Dim sumRow As Long
+    Dim multiCount As Long
+    Dim soTotalForParty As Long
+    Dim soListStr As String
+    Dim sKey As Variant
+    Dim seedNum As Long
+    Dim rowFill As Long
+    Dim rowFont As Long
+    Dim hdrFill As Long
+
+    RenderDemandMatrixV16 = 0
+    If orderedRows Is Nothing Or dictProds Is Nothing Then Exit Function
+    If orderedRows.Count = 0 Or dictProds.Count = 0 Then Exit Function
+
+    seedNum = ColorCodeSeedNumberV16(colorCode)
+    rowFill = GetDemandRowFillColorBySlotV16(seedNum)
+    rowFont = GetDemandFontColorBySlotV16(seedNum)
+    hdrFill = GetDemandHeaderColorBySlotV16(seedNum)
+
+    wsView.Range("A1").Value = "VEHICLE NO:"
+    wsView.Range("B1").Value = vehNo
+    wsView.Range("D1").Value = "ROUTE:"
+    wsView.Range("E1").Value = IIf(routeDisp = "", "ALL", routeDisp)
+    wsView.Range("G1").Value = "DATE:"
+    wsView.Range("H1").Value = dtVal
+    wsView.Range("H1").NumberFormat = "dd.mm.yyyy"
+    wsView.Range("A2").Value = "COLOUR CODE"
+    wsView.Range("B2").Value = colorCode
+    wsView.Range("F2").Value = "DEMAND ID"
+    wsView.Range("G2").Value = demandId
+
+    With wsView.Range("A1:H2")
+        .Font.Name = "Calibri"
+        .Font.Size = 11
+        .Font.Bold = True
+    End With
+    With wsView.Range("A2:B2")
+        .Interior.Color = rowFill
+        .Font.Color = rowFont
+    End With
+    With wsView.Range("F2:G2")
+        .Interior.Color = rowFill
+        .Font.Color = rowFont
+    End With
+
+    Set partySoMap = CreateObject("Scripting.Dictionary")
+
+    For Each rChk In orderedRows
+        pKeyChk = Trim(CStr(rChk(5)))
+        If Trim(CStr(rChk(4))) <> "" Then pKeyChk = Trim(CStr(rChk(4))) & "|" & pKeyChk
+        soChk = Trim(CStr(rChk(6)))
+
+        If Not partySoMap.Exists(pKeyChk) Then
+            Set soDict = CreateObject("Scripting.Dictionary")
+            partySoMap.Add pKeyChk, soDict
+        End If
+        If soChk <> "" Then partySoMap(pKeyChk)(soChk) = 1
+    Next rChk
+
+    wsView.Range("A3:G3").Value = Array("", "", "", "", "", "", "MATERIAL CODE ->")
+    wsView.Range("A4:G4").Value = Array("SR", "Vehicle No", "Route", "AG No", "DR Code", "Sales Order", "Farmer / Party Name")
+
+    pKeys = dictProds.Keys
+    pCount = UBound(pKeys) - LBound(pKeys) + 1
+
+    For pIdx = 0 To pCount - 1
+        pInfo = dictProds(pKeys(pIdx))
+        wsView.Cells(3, 8 + pIdx).Value = pInfo(0)
+        wsView.Cells(4, 8 + pIdx).Value = pInfo(1)
+    Next pIdx
+
+    totalCol = 8 + pCount
+    alertCol = totalCol + 1
+
+    wsView.Cells(4, totalCol).Value = "TOTAL"
+    wsView.Cells(4, alertCol).Value = "SO Alert / Remark"
+
+    With wsView.Range(wsView.Cells(3, 1), wsView.Cells(3, alertCol))
+        .Font.Name = "Calibri"
+        .Font.Size = 10
+        .Font.Bold = True
+        .Interior.Color = rowFill
+        .Font.Color = rowFont
+        .HorizontalAlignment = xlCenter
+    End With
+    With wsView.Range(wsView.Cells(4, 1), wsView.Cells(4, alertCol))
+        .Font.Name = "Calibri"
+        .Font.Size = 10
+        .Font.Bold = True
+        .Interior.Color = hdrFill
+        .Font.Color = RGB(255, 255, 255)
+        .WrapText = True
+        .VerticalAlignment = xlCenter
+        .HorizontalAlignment = xlCenter
+    End With
+    wsView.Rows(4).RowHeight = 32
+
+    firstRow = 5
+    curRow = firstRow
+    srNo = 1
+    multiCount = 0
+
+    For Each rItem In orderedRows
+        Set pMap = rowProdQty(rItem(1))
+        wsView.Cells(curRow, 1).Value = srNo
+        wsView.Cells(curRow, 2).Value = rItem(2)
+        wsView.Cells(curRow, 3).Value = rItem(3)
+        wsView.Cells(curRow, 4).Value = rItem(4)
+        wsView.Cells(curRow, 5).Value = rItem(5)
+        wsView.Cells(curRow, 6).Value = rItem(6)
+        wsView.Cells(curRow, 7).Value = rItem(7)
+
+        For pIdx = 0 To pCount - 1
+            If pMap.Exists(pKeys(pIdx)) Then
+                wsView.Cells(curRow, 8 + pIdx).Value = pMap(pKeys(pIdx))
+            End If
+        Next pIdx
+
+        Call ApplyArraySumFormulaV16( _
+            wsView.Cells(curRow, totalCol), _
+            wsView.Range(wsView.Cells(curRow, 8), wsView.Cells(curRow, 8 + pCount - 1)) _
+        )
+        wsView.Cells(curRow, totalCol).Font.Bold = True
+
+        With wsView.Range(wsView.Cells(curRow, 1), wsView.Cells(curRow, alertCol))
+            .Font.Name = "Calibri"
+            .Font.Size = 10
+            .Font.Color = rowFont
+            .Interior.Color = rowFill
+        End With
+
+        pKeyChk = Trim(CStr(rItem(5)))
+        If Trim(CStr(rItem(4))) <> "" Then pKeyChk = Trim(CStr(rItem(4))) & "|" & pKeyChk
+        soTotalForParty = partySoMap(pKeyChk).Count
+
+        If soTotalForParty >= 2 Then
+            multiCount = multiCount + 1
+            soListStr = ""
+            For Each sKey In partySoMap(pKeyChk).Keys
+                If soListStr <> "" Then soListStr = soListStr & ", "
+                soListStr = soListStr & CStr(sKey)
+            Next sKey
+
+            wsView.Cells(curRow, alertCol).Value = soTotalForParty & " SALES ORDERS (Check SO!)"
+            wsView.Cells(curRow, alertCol).Font.Bold = True
+
+            With wsView.Range(wsView.Cells(curRow, 1), wsView.Cells(curRow, alertCol))
+                .Interior.Color = RGB(255, 242, 204)
+                .Font.Color = RGB(120, 53, 15)
+            End With
+
+            On Error Resume Next
+            wsView.Cells(curRow, 6).ClearComments
+            wsView.Cells(curRow, 6).AddComment "Is Party/Agency ke " & soTotalForParty & " Sales Orders hain: " & soListStr
+            On Error GoTo 0
+        End If
+
+        srNo = srNo + 1
+        curRow = curRow + 1
+    Next rItem
+
+    lastRow = curRow - 1
+    sumRow = curRow
+
+    wsView.Cells(sumRow, 1).Value = "TOTAL"
+    wsView.Range(wsView.Cells(sumRow, 1), wsView.Cells(sumRow, 7)).Merge
+    wsView.Cells(sumRow, 1).HorizontalAlignment = xlRight
+
+    For pIdx = 0 To pCount - 1
+        Call ApplyArraySumFormulaV16( _
+            wsView.Cells(sumRow, 8 + pIdx), _
+            wsView.Range(wsView.Cells(firstRow, 8 + pIdx), wsView.Cells(lastRow, 8 + pIdx)) _
+        )
+    Next pIdx
+    Call ApplyArraySumFormulaV16( _
+        wsView.Cells(sumRow, totalCol), _
+        wsView.Range(wsView.Cells(firstRow, totalCol), wsView.Cells(lastRow, totalCol)) _
+    )
+
+    With wsView.Range(wsView.Cells(sumRow, 1), wsView.Cells(sumRow, totalCol))
+        .Font.Name = "Calibri"
+        .Font.Size = 10
+        .Font.Bold = True
+        .Interior.Color = rowFill
+        .Font.Color = rowFont
+    End With
+    With wsView.Range(wsView.Cells(3, 1), wsView.Cells(sumRow, alertCol))
+        .Borders.LineStyle = xlContinuous
+        .Borders.Weight = xlThin
+    End With
+    wsView.Range(wsView.Cells(firstRow, 8), wsView.Cells(sumRow, totalCol)).NumberFormat = "0"
+    ApplySheetLayoutAndPrintV16 wsView, "Demand_View", 2, 20
+    If wsView.Rows(4).RowHeight < 32 Then wsView.Rows(4).RowHeight = 32
+
+    RenderDemandMatrixV16 = multiCount
+End Function
+
+Private Function RenderDemandBlockAtRowV16( _
+    ByVal wsTarget As Worksheet, _
+    ByVal startRow As Long, _
+    ByVal demandId As String, _
+    ByVal colorCode As String, _
+    ByVal vehNo As String, _
+    ByVal routeDisp As String, _
+    ByVal dtVal As Variant, _
+    ByVal orderedRows As Collection, _
+    ByVal rowProdQty As Object, _
+    ByVal dictProds As Object, _
+    ByVal blockSlotNum As Long _
+) As Long
+    Dim partySoMap As Object
+    Dim soDict As Object
+    Dim rChk As Variant
+    Dim pKeyChk As String
+    Dim soChk As String
+    Dim pKeys As Variant
+    Dim pCount As Long
+    Dim pIdx As Long
+    Dim pInfo As Variant
+    Dim totalCol As Long
+    Dim alertCol As Long
+    Dim hdrMatRow As Long
+    Dim hdrProdRow As Long
+    Dim firstDataRow As Long
+    Dim curRow As Long
+    Dim lastDataRow As Long
+    Dim sumRow As Long
+    Dim srNo As Long
+    Dim rItem As Variant
+    Dim pMap As Object
+    Dim soTotalForParty As Long
+    Dim soListStr As String
+    Dim sKey As Variant
+    Dim rowFill As Long
+    Dim rowFont As Long
+    Dim hdrFill As Long
+
+    RenderDemandBlockAtRowV16 = startRow
+    If orderedRows Is Nothing Or dictProds Is Nothing Then Exit Function
+    If orderedRows.Count = 0 Or dictProds.Count = 0 Then Exit Function
+
+    rowFill = GetDemandRowFillColorBySlotV16(blockSlotNum)
+    rowFont = GetDemandFontColorBySlotV16(blockSlotNum)
+    hdrFill = GetDemandHeaderColorBySlotV16(blockSlotNum)
+
+    wsTarget.Cells(startRow, 1).Value = "VEHICLE NO:"
+    wsTarget.Cells(startRow, 2).Value = vehNo
+    wsTarget.Cells(startRow, 4).Value = "ROUTE:"
+    wsTarget.Cells(startRow, 5).Value = IIf(routeDisp = "", "ALL", routeDisp)
+    wsTarget.Cells(startRow, 7).Value = "DATE:"
+    wsTarget.Cells(startRow, 8).Value = dtVal
+    wsTarget.Cells(startRow, 8).NumberFormat = "dd.mm.yyyy"
+
+    wsTarget.Cells(startRow + 1, 1).Value = "COLOUR CODE"
+    wsTarget.Cells(startRow + 1, 2).Value = colorCode
+    wsTarget.Cells(startRow + 1, 6).Value = "DEMAND ID"
+    wsTarget.Cells(startRow + 1, 7).Value = demandId
+
+    With wsTarget.Range(wsTarget.Cells(startRow, 1), wsTarget.Cells(startRow + 1, 8))
+        .Font.Name = "Calibri"
+        .Font.Size = 10
+        .Font.Bold = True
+    End With
+    With wsTarget.Range(wsTarget.Cells(startRow + 1, 1), wsTarget.Cells(startRow + 1, 2))
+        .Interior.Color = rowFill
+        .Font.Color = rowFont
+    End With
+    With wsTarget.Range(wsTarget.Cells(startRow + 1, 6), wsTarget.Cells(startRow + 1, 7))
+        .Interior.Color = rowFill
+        .Font.Color = rowFont
+    End With
+
+    Set partySoMap = CreateObject("Scripting.Dictionary")
+    For Each rChk In orderedRows
+        pKeyChk = Trim(CStr(rChk(5)))
+        If Trim(CStr(rChk(4))) <> "" Then pKeyChk = Trim(CStr(rChk(4))) & "|" & pKeyChk
+        soChk = Trim(CStr(rChk(6)))
+
+        If Not partySoMap.Exists(pKeyChk) Then
+            Set soDict = CreateObject("Scripting.Dictionary")
+            partySoMap.Add pKeyChk, soDict
+        End If
+        If soChk <> "" Then partySoMap(pKeyChk)(soChk) = 1
+    Next rChk
+
+    hdrMatRow = startRow + 2
+    hdrProdRow = startRow + 3
+
+    wsTarget.Cells(hdrMatRow, 7).Value = "MATERIAL CODE ->"
+    wsTarget.Range(wsTarget.Cells(hdrProdRow, 1), wsTarget.Cells(hdrProdRow, 7)).Value = _
+        Array("SR", "Vehicle No", "Route", "AG No", "DR Code", "Sales Order", "Farmer / Party Name")
+
+    pKeys = dictProds.Keys
+    pCount = UBound(pKeys) - LBound(pKeys) + 1
+
+    For pIdx = 0 To pCount - 1
+        pInfo = dictProds(pKeys(pIdx))
+        wsTarget.Cells(hdrMatRow, 8 + pIdx).Value = pInfo(0)
+        wsTarget.Cells(hdrProdRow, 8 + pIdx).Value = pInfo(1)
+    Next pIdx
+
+    totalCol = 8 + pCount
+    alertCol = totalCol + 1
+
+    wsTarget.Cells(hdrProdRow, totalCol).Value = "TOTAL"
+    wsTarget.Cells(hdrProdRow, alertCol).Value = "SO Alert / Remark"
+
+    With wsTarget.Range(wsTarget.Cells(hdrMatRow, 1), wsTarget.Cells(hdrMatRow, alertCol))
+        .Font.Name = "Calibri"
+        .Font.Size = 10
+        .Font.Bold = True
+        .Interior.Color = rowFill
+        .Font.Color = rowFont
+        .HorizontalAlignment = xlCenter
+    End With
+    With wsTarget.Range(wsTarget.Cells(hdrProdRow, 1), wsTarget.Cells(hdrProdRow, alertCol))
+        .Font.Name = "Calibri"
+        .Font.Size = 10
+        .Font.Bold = True
+        .Interior.Color = hdrFill
+        .Font.Color = RGB(255, 255, 255)
+        .WrapText = True
+        .VerticalAlignment = xlCenter
+        .HorizontalAlignment = xlCenter
+    End With
+    wsTarget.Rows(hdrProdRow).RowHeight = 32
+
+    firstDataRow = startRow + 4
+    curRow = firstDataRow
+    srNo = 1
+
+    For Each rItem In orderedRows
+        Set pMap = rowProdQty(rItem(1))
+        wsTarget.Cells(curRow, 1).Value = srNo
+        wsTarget.Cells(curRow, 2).Value = rItem(2)
+        wsTarget.Cells(curRow, 3).Value = rItem(3)
+        wsTarget.Cells(curRow, 4).Value = rItem(4)
+        wsTarget.Cells(curRow, 5).Value = rItem(5)
+        wsTarget.Cells(curRow, 6).Value = rItem(6)
+        wsTarget.Cells(curRow, 7).Value = rItem(7)
+
+        For pIdx = 0 To pCount - 1
+            If pMap.Exists(pKeys(pIdx)) Then
+                wsTarget.Cells(curRow, 8 + pIdx).Value = pMap(pKeys(pIdx))
+            End If
+        Next pIdx
+
+        Call ApplyArraySumFormulaV16( _
+            wsTarget.Cells(curRow, totalCol), _
+            wsTarget.Range(wsTarget.Cells(curRow, 8), wsTarget.Cells(curRow, 8 + pCount - 1)) _
+        )
+        wsTarget.Cells(curRow, totalCol).Font.Bold = True
+
+        With wsTarget.Range(wsTarget.Cells(curRow, 1), wsTarget.Cells(curRow, alertCol))
+            .Font.Name = "Calibri"
+            .Font.Size = 10
+            .Font.Color = rowFont
+            .Interior.Color = rowFill
+        End With
+
+        pKeyChk = Trim(CStr(rItem(5)))
+        If Trim(CStr(rItem(4))) <> "" Then pKeyChk = Trim(CStr(rItem(4))) & "|" & pKeyChk
+        soTotalForParty = partySoMap(pKeyChk).Count
+
+        If soTotalForParty >= 2 Then
+            soListStr = ""
+            For Each sKey In partySoMap(pKeyChk).Keys
+                If soListStr <> "" Then soListStr = soListStr & ", "
+                soListStr = soListStr & CStr(sKey)
+            Next sKey
+
+            wsTarget.Cells(curRow, alertCol).Value = soTotalForParty & " SALES ORDERS (Check SO!)"
+            wsTarget.Cells(curRow, alertCol).Font.Bold = True
+
+            With wsTarget.Range(wsTarget.Cells(curRow, 1), wsTarget.Cells(curRow, alertCol))
+                .Interior.Color = RGB(255, 242, 204)
+                .Font.Color = RGB(120, 53, 15)
+            End With
+
+            On Error Resume Next
+            wsTarget.Cells(curRow, 6).ClearComments
+            wsTarget.Cells(curRow, 6).AddComment "Is Party/Agency ke " & soTotalForParty & " Sales Orders hain: " & soListStr
+            On Error GoTo 0
+        End If
+
+        srNo = srNo + 1
+        curRow = curRow + 1
+    Next rItem
+
+    lastDataRow = curRow - 1
+    sumRow = curRow
+
+    wsTarget.Cells(sumRow, 1).Value = "TOTAL"
+    wsTarget.Range(wsTarget.Cells(sumRow, 1), wsTarget.Cells(sumRow, 7)).Merge
+    wsTarget.Cells(sumRow, 1).HorizontalAlignment = xlRight
+
+    For pIdx = 0 To pCount - 1
+        Call ApplyArraySumFormulaV16( _
+            wsTarget.Cells(sumRow, 8 + pIdx), _
+            wsTarget.Range(wsTarget.Cells(firstDataRow, 8 + pIdx), wsTarget.Cells(lastDataRow, 8 + pIdx)) _
+        )
+    Next pIdx
+    Call ApplyArraySumFormulaV16( _
+        wsTarget.Cells(sumRow, totalCol), _
+        wsTarget.Range(wsTarget.Cells(firstDataRow, totalCol), wsTarget.Cells(lastDataRow, totalCol)) _
+    )
+
+    With wsTarget.Range(wsTarget.Cells(sumRow, 1), wsTarget.Cells(sumRow, totalCol))
+        .Font.Name = "Calibri"
+        .Font.Size = 10
+        .Font.Bold = True
+        .Interior.Color = rowFill
+        .Font.Color = rowFont
+    End With
+    With wsTarget.Range(wsTarget.Cells(hdrMatRow, 1), wsTarget.Cells(sumRow, alertCol))
+        .Borders.LineStyle = xlContinuous
+        .Borders.Weight = xlThin
+    End With
+    wsTarget.Range(wsTarget.Cells(firstDataRow, 8), wsTarget.Cells(sumRow, totalCol)).NumberFormat = "0"
+
+    On Error Resume Next
+    wsTarget.Rows(startRow & ":" & sumRow).AutoFit
+    If wsTarget.Rows(hdrProdRow).RowHeight < 32 Then wsTarget.Rows(hdrProdRow).RowHeight = 32
+    On Error GoTo 0
+
+    RenderDemandBlockAtRowV16 = sumRow
+End Function
+
+Private Sub AppendDemandToArchiveV16( _
+    ByVal wsArch As Worksheet, _
+    ByVal demandId As String, _
+    ByVal colorCode As String, _
+    ByVal dtVal As Variant, _
+    ByVal orderedRows As Collection, _
+    ByVal rowProdQty As Object, _
+    ByVal dictProds As Object _
+)
+    Dim nextRow As Long
+    Dim rItem As Variant
+    Dim pMap As Object
+    Dim pKeys As Variant
+    Dim pIdx As Long
+    Dim pInfo As Variant
+    Dim qVal As Double
+    Dim rowList As Collection
+    Dim outArr() As Variant
+    Dim idxOut As Long
+
+    Set rowList = New Collection
+    pKeys = dictProds.Keys
+
+    For Each rItem In orderedRows
+        Set pMap = rowProdQty(rItem(1))
+        For pIdx = LBound(pKeys) To UBound(pKeys)
+            If pMap.Exists(pKeys(pIdx)) Then
+                qVal = Val(pMap(pKeys(pIdx)))
+                If qVal <> 0 Then
+                    pInfo = dictProds(pKeys(pIdx))
+                    rowList.Add Array( _
+                        demandId, CDate(dtVal), rItem(2), rItem(3), rItem(4), _
+                        rItem(5), rItem(6), rItem(7), pInfo(0), pInfo(1), _
+                        qVal, "Planned", "", colorCode _
+                    )
+                End If
+            End If
+        Next pIdx
+    Next rItem
+
+    If rowList.Count > 0 Then
+        nextRow = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row + 1
+        ReDim outArr(1 To rowList.Count, 1 To 14)
+        idxOut = 1
+        For Each rItem In rowList
+            Dim cIdx As Long
+            For cIdx = 1 To 14
+                outArr(idxOut, cIdx) = rItem(cIdx - 1)
+            Next cIdx
+            idxOut = idxOut + 1
+        Next rItem
+
+        wsArch.Range(wsArch.Cells(nextRow, 1), wsArch.Cells(nextRow + rowList.Count - 1, 14)).Value = outArr
+        wsArch.Range(wsArch.Cells(nextRow, 2), wsArch.Cells(nextRow + rowList.Count - 1, 2)).NumberFormat = "dd.mm.yyyy hh:mm"
+    End If
+
+    ApplySheetLayoutAndPrintV16 wsArch, "Demand_Archive", 3, 18
+End Sub
+
+Private Sub DeleteArchiveByIdV16(ByVal wsArch As Worksheet, ByVal demandId As String)
+    Dim lastR As Long
+    Dim r As Long
+    Dim targetId As String
+    targetId = UCase(Trim(demandId))
+    lastR = wsArch.Cells(wsArch.Rows.Count, 1).End(xlUp).Row
+    For r = lastR To 2 Step -1
+        If UCase(Trim(CStr(wsArch.Cells(r, 1).Value))) = targetId Then
+            wsArch.Rows(r).Delete
+        End If
+    Next r
+End Sub
+
+Private Function EnsureArchiveSheetV16(ByVal wb As Workbook) As Worksheet
+    Dim ws As Worksheet
+    Set ws = GetOrCreateSheetV16(wb, "Demand_Archive")
+    If Trim(CStr(ws.Cells(1, 1).Value)) = "" Then
+        ws.Range("A1:N1").Value = Array( _
+            "Demand ID", "Date Time", "Vehicle No", "Route", "AG No", _
+            "DR Code", "Sales Order", "Farmer / Party Name", "Material Code", _
+            "Product Description", "Qty", "Status", "SAP OBD / Billing No", "Colour Code" _
+        )
+        ws.Range("A1:N1").Font.Name = "Calibri"
+        ws.Range("A1:N1").Font.Size = 11
+        ws.Range("A1:N1").Font.Bold = True
+        ws.Range("A1:N1").Interior.Color = RGB(31, 78, 120)
+        ws.Range("A1:N1").Font.Color = RGB(255, 255, 255)
+    End If
+    ApplyUniqueSheetTabColorV16 ws, "Demand_Archive"
+    Set EnsureArchiveSheetV16 = ws
+End Function
+
+Private Function FindTotalColV16(ByVal wsView As Worksheet) As Long
+    Dim c As Long
+    Dim lastCol As Long
+    lastCol = wsView.Cells(4, wsView.Columns.Count).End(xlToLeft).Column
+    For c = 8 To lastCol
+        If UCase(Trim(CStr(wsView.Cells(4, c).Value))) = "TOTAL" Then
+            FindTotalColV16 = c
+            Exit Function
+        End If
+    Next c
+    FindTotalColV16 = 0
+End Function
+
+Private Function RouteMatchesV16(ByVal rowRoute As String, ByVal routeFilter As String) As Boolean
+    Dim rf As String
+    Dim rr As String
+    rf = UCase(Trim(routeFilter))
+    If rf = "" Or rf = "ALL" Then
+        RouteMatchesV16 = True
+        Exit Function
+    End If
+    rr = UCase(Trim(rowRoute))
+    rf = Replace(Replace(rf, "R-", ""), "R ", "")
+    rr = Replace(Replace(rr, "R-", ""), "R ", "")
+    RouteMatchesV16 = (rr = rf)
+End Function
+
+Private Function MatchesPartyTokenV16( _
+    ByVal drVal As String, _
+    ByVal agencyVal As String, _
+    ByVal soVal As String, _
+    ByVal partyVal As String, _
+    ByVal kRaw As String, _
+    ByVal kClean As String, _
+    ByVal kDigits As String _
+) As Boolean
+    Dim cleanAgencyCol As String
+    Dim extractedPartyAg As String
+
+    ' 1. Exact DR Code match
+    If drVal = kRaw Or Replace(drVal, " ", "") = kClean Then
+        MatchesPartyTokenV16 = True
+        Exit Function
+    End If
+
+    ' 2. Exact Agency Number match (81 ONLY matches 81, never 8150 or 181)
+    If kDigits <> "" Then
+        cleanAgencyCol = ExtractDigitsV16(agencyVal)
+        extractedPartyAg = ExtractAgencyV16(agencyVal, partyVal)
+
+        If (cleanAgencyCol <> "" And cleanAgencyCol = kDigits) Or _
+           (extractedPartyAg <> "" And extractedPartyAg = kDigits) Then
+            MatchesPartyTokenV16 = True
+            Exit Function
+        End If
+    End If
+
+    ' 3. Exact Sales Order match
+    If soVal = kRaw Then
+        MatchesPartyTokenV16 = True
+        Exit Function
+    End If
+
+    MatchesPartyTokenV16 = False
+End Function
+
+Private Function TokenizeInSequenceV16(ByVal rawText As String) As Collection
+    Dim col As New Collection
+    Dim s As String
+    Dim i As Long
+    Dim ch As String
+    Dim buf As String
+
+    s = Replace(rawText, vbCrLf, " ")
+    s = Replace(s, vbLf, " ")
+    s = Replace(s, vbTab, " ")
+    s = Replace(s, ",", " ")
+    s = Replace(s, ";", " ")
+
+    buf = ""
+    For i = 1 To Len(s)
+        ch = Mid(s, i, 1)
+        If ch = " " Then
+            If Trim(buf) <> "" Then
+                col.Add Trim(buf)
+                buf = ""
+            End If
+        Else
+            buf = buf & ch
+        End If
+    Next i
+    If Trim(buf) <> "" Then col.Add Trim(buf)
+
+    Set TokenizeInSequenceV16 = col
+End Function
+
+Private Sub AddSheetButtonV16(ByVal ws As Worksheet, ByVal macroName As String, ByVal captionText As String, _
+    ByVal leftPos As Double, ByVal topPos As Double, ByVal btnWidth As Double, ByVal btnHeight As Double)
+    Dim btn As Button
+    Set btn = ws.Buttons.Add(leftPos, topPos, btnWidth, btnHeight)
+    btn.OnAction = macroName
+    btn.Caption = captionText
+End Sub
+
+Private Sub DeleteAllButtonsV16(ByVal ws As Worksheet)
+    Dim i As Long
+    For i = ws.Buttons.Count To 1 Step -1
+        ws.Buttons(i).Delete
+    Next i
+End Sub
+
+Private Function GetOrCreateSheetV16(ByVal wb As Workbook, ByVal shName As String) As Worksheet
+    If SheetExistsV16(wb, shName) Then
+        Set GetOrCreateSheetV16 = wb.Worksheets(shName)
+    Else
+        Set GetOrCreateSheetV16 = wb.Worksheets.Add(After:=wb.Sheets(wb.Sheets.Count))
+        GetOrCreateSheetV16.Name = shName
+    End If
+End Function
+
+Private Function ExtractDigitsV16(ByVal s As String) As String
+    Dim i As Long
+    Dim ch As String
+    Dim res As String
+    For i = 1 To Len(s)
+        ch = Mid(s, i, 1)
+        If ch >= "0" And ch <= "9" Then res = res & ch
+    Next i
+    ExtractDigitsV16 = res
+End Function
+
+Private Function ExtractAgencyV16(ByVal agencyVal As String, ByVal partyVal As String) As String
+    Dim d As String
+    Dim pos As Long
+    Dim i As Long
+    Dim ch As String
+    Dim numStr As String
+
+    d = ExtractDigitsV16(agencyVal)
+    If d <> "" And agencyVal <> "#" Then
+        ExtractAgencyV16 = d
+        Exit Function
+    End If
+
+    pos = InStr(1, UCase(partyVal), "AG")
+    If pos > 0 Then
+        For i = pos + 2 To Len(partyVal)
+            ch = Mid(partyVal, i, 1)
+            If ch >= "0" And ch <= "9" Then
+                numStr = numStr & ch
+            ElseIf numStr <> "" Then
+                Exit For
+            End If
+        Next i
+    End If
+    ExtractAgencyV16 = numStr
+End Function
+
+Private Function FindColV16(ws As Worksheet, ByVal hdr As String, ByVal fallback As Long) As Long
+    Dim f As Range
+    Set f = ws.Rows(1).Find(What:=hdr, LookAt:=xlWhole, MatchCase:=False)
+    If Not f Is Nothing Then
+        FindColV16 = f.Column
+    Else
+        FindColV16 = fallback
+    End If
+End Function
+
+Private Function SheetExistsV16(wb As Workbook, ByVal shName As String) As Boolean
+    Dim sh As Worksheet
+    On Error Resume Next
+    Set sh = wb.Worksheets(shName)
+    On Error GoTo 0
+    SheetExistsV16 = Not sh Is Nothing
+End Function

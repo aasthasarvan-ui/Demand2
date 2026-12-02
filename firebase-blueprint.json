@@ -1,0 +1,175 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private operator profile storing Google identity and active GaadiDispatch workspace pointer.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Operator display name."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified Google account email."
+        },
+        "activeWorkspaceId": {
+          "type": "string",
+          "description": "Currently active dispatch workspace ID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["operator", "admin"],
+          "description": "Application role."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of profile creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last update."
+        }
+      },
+      "required": ["uid", "displayName", "email", "activeWorkspaceId", "role", "createdAt", "updatedAt"]
+    },
+    "DispatchWorkspace": {
+      "title": "DispatchWorkspace",
+      "description": "Shared multi-PC dispatch desk workspace with unique color counter, weight settings, and shard counts.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "UID of the workspace creator."
+        },
+        "name": {
+          "type": "string",
+          "description": "Human-readable workspace name."
+        },
+        "joinCode": {
+          "type": "string",
+          "description": "Team invite code used to link additional PCs."
+        },
+        "colorCounter": {
+          "type": "integer",
+          "description": "Monotonic never-repeating demand colour sequence counter."
+        },
+        "defaultBagWeightKg": {
+          "type": "number",
+          "description": "Fallback bag weight in kg when pack size is not in product description."
+        },
+        "pendingShardCount": {
+          "type": "integer",
+          "description": "Number of active pending order data shards."
+        },
+        "archiveShardCount": {
+          "type": "integer",
+          "description": "Number of active archive record data shards."
+        },
+        "memberUids": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "Bounded list (max 20) of authorized member UIDs."
+        },
+        "lastSyncedBy": {
+          "type": "string",
+          "description": "Display name or UID of last syncing operator."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "joinCode",
+        "colorCounter",
+        "defaultBagWeightKg",
+        "pendingShardCount",
+        "archiveShardCount",
+        "memberUids",
+        "lastSyncedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Authorized operator membership record inside a dispatch workspace.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "workspaceOwnerId": { "type": "string" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["owner", "operator"] },
+        "joinCode": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "workspaceOwnerId", "displayName", "role", "joinCode", "createdAt", "updatedAt"]
+    },
+    "WorkspaceInvite": {
+      "title": "WorkspaceInvite",
+      "description": "Non-PII lookup record mapping a secret joinCode to a workspaceId for multi-PC linking.",
+      "type": "object",
+      "properties": {
+        "joinCode": { "type": "string" },
+        "workspaceId": { "type": "string" },
+        "workspaceName": { "type": "string" },
+        "ownerId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["joinCode", "workspaceId", "workspaceName", "ownerId", "createdAt", "updatedAt"]
+    },
+    "WorkspaceShard": {
+      "title": "WorkspaceShard",
+      "description": "Deterministic sharded payload storing Cleaned_Data, Demand_Archive, or Demand Logistics Metadata.",
+      "type": "object",
+      "properties": {
+        "shardType": { "type": "string", "enum": ["pending", "archive", "meta"] },
+        "shardIndex": { "type": "integer" },
+        "itemCount": { "type": "integer" },
+        "payloadJson": { "type": "string" },
+        "updatedBy": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["shardType", "shardIndex", "itemCount", "payloadJson", "updatedBy", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private operator profile storing active workspace selection."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/DispatchWorkspace" },
+      "description": "Shared multi-PC GaadiDispatch workspace metadata and sync revision."
+    },
+    "/workspaces/{workspaceId}/members/{memberUid}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Master Gate membership subcollection authorizing operators in a workspace."
+    },
+    "/workspaces/{workspaceId}/shards/{shardId}": {
+      "schema": { "$ref": "#/entities/WorkspaceShard" },
+      "description": "Deterministic sharded sync documents (pending_0..N, archive_0..N, meta_0)."
+    },
+    "/workspaceInvites/{joinCode}": {
+      "schema": { "$ref": "#/entities/WorkspaceInvite" },
+      "description": "Secret join-code lookup (get-only, zero PII, list disabled) to link multiple PCs."
+    }
+  }
+}

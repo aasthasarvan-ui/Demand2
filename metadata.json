@@ -1,0 +1,6 @@
+{
+  "name": "GaadiDispatch — Vehicle Demand & SAP OBD Desk",
+  "description": "Vehicle dispatch demand planning, typed-sequence allocation, SAP OBD punch list generation, and open order balance reconciliation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
