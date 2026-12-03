@@ -11,6 +11,7 @@ import {
   DispatchRegisterSummaryRow,
   FgDeductionMode,
   FgStockItem,
+  FreightSettlementRow,
   ManualExcelParsedRow,
   ManualExcelProductCol,
   ManualExcelSheetParseResult,
@@ -23,6 +24,7 @@ import {
   RouteOverviewSummary,
   RoutePlanLine,
   RowWiseDemandLine,
+  SapBillingExcelLine,
   SapPunchLine,
   SheetTabId,
   VehicleSummaryRow,
@@ -158,27 +160,32 @@ function applySheetLayoutAndPrint(
     },
   };
 
-  // Auto-fit column widths generously so headers & long party/product names never hide
+  // Auto-fit column widths in a single pass across all rows
   const colCount = ws.columnCount;
-  const computedWidths: number[] = [];
-  for (let c = 1; c <= colCount; c++) {
-    let maxLen = 9;
-    ws.eachRow({ includeEmpty: false }, (row) => {
+  const maxLens = new Array<number>(colCount + 1).fill(9);
+  ws.eachRow({ includeEmpty: false }, (row) => {
+    for (let c = 1; c <= colCount; c++) {
       const cell = row.getCell(c);
-      if (cell.isMerged && cell.master !== cell) return;
+      if (cell.isMerged && cell.master !== cell) continue;
       const text = getCellDisplayText(cell);
-      if (!text) return;
+      if (!text) continue;
       const isBold = Boolean(cell.font?.bold);
       const isDate = cell.value instanceof Date;
-      const longestLine = text
-        .split(/\r?\n/)
-        .reduce((mx, part) => Math.max(mx, part.length), 0);
-      const weightedLen = isDate
-        ? 18
-        : Math.ceil(longestLine * (isBold ? 1.16 : 1.04));
-      if (weightedLen > maxLen) maxLen = weightedLen;
-    });
-    const width = Math.min(72, Math.max(11, maxLen + 4));
+      let weightedLen = 18;
+      if (!isDate) {
+        let longestLine = 0;
+        const parts = text.split(/\r?\n/);
+        for (let i = 0; i < parts.length; i++) {
+          if (parts[i].length > longestLine) longestLine = parts[i].length;
+        }
+        weightedLen = Math.ceil(longestLine * (isBold ? 1.16 : 1.04));
+      }
+      if (weightedLen > maxLens[c]) maxLens[c] = weightedLen;
+    }
+  });
+  const computedWidths: number[] = [];
+  for (let c = 1; c <= colCount; c++) {
+    const width = Math.min(72, Math.max(11, maxLens[c] + 4));
     ws.getColumn(c).width = width;
     computedWidths[c] = width;
   }
@@ -3698,6 +3705,286 @@ export async function exportDispatchRegisterExcel(
   const stamp = new Date().toISOString().slice(0, 10);
   await triggerWorkbookDownload(wb, `Daily_Dispatch_Register_${stamp}.xlsx`);
 }
+
+export async function parseSapBillingReportFile(file: File): Promise<{
+  lines: SapBillingExcelLine[];
+  fileName: string;
+}> {
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
+  const firstSheet = workbook.SheetNames[0];
+  if (!firstSheet) {
+    throw new Error('Selected SAP file has no worksheets.');
+  }
+  const sheet = workbook.Sheets[firstSheet];
+  const rawGrid = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
+  if (rawGrid.length < 2) {
+    throw new Error('No SAP OBD / Billing rows found in the uploaded file.');
+  }
+
+  let headerRowIdx = 0;
+  for (let i = 0; i < Math.min(10, rawGrid.length); i++) {
+    const rowText = (rawGrid[i] as unknown[]).map((c) => String(c || '').toLowerCase()).join(' ');
+    if (
+      (rowText.includes('delivery') ||
+        rowText.includes('obd') ||
+        rowText.includes('billing') ||
+        rowText.includes('invoice')) &&
+      (rowText.includes('sales') ||
+        rowText.includes('reference') ||
+        rowText.includes('material') ||
+        rowText.includes('order'))
+    ) {
+      headerRowIdx = i;
+      break;
+    }
+  }
+
+  const headers = (rawGrid[headerRowIdx] as unknown[]).map((h) => String(h || '').trim());
+  const colObd = findHeaderIndex(
+    headers,
+    [
+      'Delivery',
+      'Outbound Delivery',
+      'SAP OBD',
+      'OBD No',
+      'OBD',
+      'Billing Document',
+      'Billing Doc',
+      'Invoice No',
+      'Invoice Number',
+    ],
+    9999
+  );
+  const colSo = findHeaderIndex(
+    headers,
+    ['Sales Order', 'Sales Document', 'Reference Document', 'Ref. Doc.', 'SO No', 'SO', 'Order No'],
+    9999
+  );
+  const colDr = findHeaderIndex(
+    headers,
+    ['Sold-to Party', 'Sold-to', 'Ship-to Party', 'DR Code', 'Customer'],
+    9999
+  );
+  const colMat = findHeaderIndex(
+    headers,
+    ['Material', 'Material Code', 'Product', 'Product Code', 'SKU'],
+    9999
+  );
+  const colDesc = findHeaderIndex(
+    headers,
+    ['Material Description', 'Product Description', 'Description'],
+    9999
+  );
+  const colQty = findHeaderIndex(
+    headers,
+    ['Delivery Quantity', 'Actual Delivery Qty', 'Billed Quantity', 'Billed Qty', 'Delivery Qty', 'Quantity', 'Qty'],
+    9999
+  );
+  const colVeh = findHeaderIndex(
+    headers,
+    ['Vehicle No', 'Vehicle', 'Truck No', 'Transport ID', 'Trailer'],
+    9999
+  );
+
+  if (colObd === -1 || (colSo === -1 && colDr === -1)) {
+    throw new Error(
+      'Required SAP columns ("Delivery / Billing Document / OBD" and "Sales Order / Reference Document") could not be detected.'
+    );
+  }
+
+  const lines: SapBillingExcelLine[] = [];
+  for (let r = headerRowIdx + 1; r < rawGrid.length; r++) {
+    const row = rawGrid[r] as unknown[];
+    if (!row || row.length === 0) continue;
+    const obdNo = cleanImportTokenCell(row[colObd]).toUpperCase();
+    const salesOrder = colSo >= 0 ? cleanImportTokenCell(row[colSo]).toUpperCase() : '';
+    const drCode = colDr >= 0 ? cleanImportTokenCell(row[colDr]).toUpperCase() : '';
+    const materialCode = colMat >= 0 ? cleanImportTokenCell(row[colMat]).toUpperCase() : '';
+    const productDescription = colDesc >= 0 ? String(row[colDesc] ?? '').trim() : materialCode;
+    const billedQty =
+      colQty >= 0 ? Math.max(0, Number(String(row[colQty] ?? '0').replace(/,/g, '')) || 0) : 0;
+    const vehicleNo = colVeh >= 0 ? cleanImportTokenCell(row[colVeh]).toUpperCase() : '';
+
+    if (!obdNo && !salesOrder) continue;
+    lines.push({
+      rowNum: r + 1,
+      obdNo,
+      salesOrder,
+      drCode,
+      materialCode,
+      productDescription,
+      billedQty,
+      vehicleNo,
+    });
+  }
+
+  if (lines.length === 0) {
+    throw new Error('No valid SAP delivery / billing lines found.');
+  }
+
+  return { lines, fileName: file.name };
+}
+
+export async function exportFreightSettlementExcel(
+  rows: FreightSettlementRow[],
+  filterLabel?: string
+): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'GaadiDispatch';
+  wb.created = new Date();
+  const ws = wb.addWorksheet('Freight_Settlement_Ledger');
+
+  const title = `TRANSPORTER FREIGHT & KANTA SETTLEMENT LEDGER${
+    filterLabel ? ` — ${filterLabel}` : ''
+  }`;
+  ws.mergeCells('A1:U1');
+  const titleCell = ws.getCell('A1');
+  titleCell.value = title;
+  titleCell.fill = solidFill('FF312E81');
+  titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  titleCell.alignment = { horizontal: 'left', vertical: 'middle' };
+  ws.getRow(1).height = 26;
+
+  const headers = [
+    'SR',
+    'Date / Time',
+    'Demand ID',
+    'Colour',
+    'Vehicle No',
+    'Route',
+    'Transporter',
+    'Driver',
+    'LR / Gate Pass',
+    'Kanta Slip',
+    'SAP OBD',
+    'Bags',
+    'Planned MT',
+    'Kanta Net MT',
+    'Variance Kg',
+    'Base Freight (Rs)',
+    'Detention (Rs)',
+    'Extra / Adj (Rs)',
+    'Net Payable (Rs)',
+    'Status',
+    'Bill No',
+  ];
+
+  const hdrRow = ws.getRow(2);
+  headers.forEach((h, idx) => {
+    const cell = hdrRow.getCell(idx + 1);
+    cell.value = h;
+    cell.fill = NAVY_HEADER_FILL;
+    cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    cell.border = THIN_BORDER;
+  });
+  hdrRow.height = 24;
+
+  let sumBags = 0;
+  let sumPlanMt = 0;
+  let sumKantaMt = 0;
+  let sumBase = 0;
+  let sumDet = 0;
+  let sumAdj = 0;
+  let sumNet = 0;
+
+  rows.forEach((r, idx) => {
+    const excelRowIdx = idx + 3;
+    sumBags += r.totalBags;
+    sumPlanMt += r.plannedMt;
+    sumKantaMt += r.kantaNetMt;
+    sumBase += r.baseFreight;
+    sumDet += r.detentionCharge;
+    sumAdj += r.freightAdjustment;
+    sumNet += r.netPayable;
+
+    const row = ws.getRow(excelRowIdx);
+    const vals = [
+      idx + 1,
+      formatDisplayDateTime(r.dateTime),
+      r.demandId,
+      r.colorCode,
+      r.vehicleNo,
+      r.route || 'ALL',
+      r.transporterName || '-',
+      r.driverName ? `${r.driverName}${r.driverMobile ? ` (${r.driverMobile})` : ''}` : '-',
+      r.lrChallanNo || '-',
+      r.kantaSlipNo || '-',
+      r.sapObdNo || '-',
+      r.totalBags,
+      r.plannedMt,
+      r.kantaNetMt || 0,
+      r.kantaNetMt > 0 ? r.varianceKg : 0,
+      r.baseFreight,
+      r.detentionCharge,
+      r.freightAdjustment,
+      { formula: `P${excelRowIdx}+Q${excelRowIdx}+R${excelRowIdx}`, result: r.netPayable },
+      r.settlementStatus,
+      r.freightBillNo || '-',
+    ];
+
+    vals.forEach((v, cIdx) => {
+      const colNum = cIdx + 1;
+      const cell = row.getCell(colNum);
+      cell.value = v;
+      cell.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: colNum === 19 || colNum === 5,
+        color: {
+          argb:
+            colNum === 20 && r.settlementStatus === 'SETTLED'
+              ? 'FF166534'
+              : colNum === 20 && r.settlementStatus === 'APPROVED'
+              ? 'FF1D4ED8'
+              : 'FF0F172A',
+        },
+      };
+      cell.border = THIN_BORDER;
+      if (colNum === 12 || (colNum >= 15 && colNum <= 19)) {
+        cell.numFmt = '#,##0';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      } else if (colNum === 13 || colNum === 14) {
+        cell.numFmt = '0.00';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      } else if (colNum === 1 || colNum === 4 || colNum === 20) {
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      }
+    });
+  });
+
+  if (rows.length > 0) {
+    const sumRowIdx = rows.length + 3;
+    const sumRow = ws.getRow(sumRowIdx);
+    sumRow.getCell(11).value = 'GRAND TOTAL';
+    sumRow.getCell(12).value = { formula: `SUM(L3:L${sumRowIdx - 1})`, result: sumBags };
+    sumRow.getCell(13).value = { formula: `SUM(M3:M${sumRowIdx - 1})`, result: Math.round(sumPlanMt * 100) / 100 };
+    sumRow.getCell(14).value = { formula: `SUM(N3:N${sumRowIdx - 1})`, result: Math.round(sumKantaMt * 100) / 100 };
+    sumRow.getCell(16).value = { formula: `SUM(P3:P${sumRowIdx - 1})`, result: sumBase };
+    sumRow.getCell(17).value = { formula: `SUM(Q3:Q${sumRowIdx - 1})`, result: sumDet };
+    sumRow.getCell(18).value = { formula: `SUM(R3:R${sumRowIdx - 1})`, result: sumAdj };
+    sumRow.getCell(19).value = { formula: `SUM(S3:S${sumRowIdx - 1})`, result: sumNet };
+    for (let c = 1; c <= 21; c++) {
+      const cell = sumRow.getCell(c);
+      cell.fill = solidFill('FFE0E7FF');
+      cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF1E1B4B' } };
+      cell.border = THIN_BORDER;
+      if (c === 12 || (c >= 16 && c <= 19)) {
+        cell.numFmt = '#,##0';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      } else if (c === 13 || c === 14) {
+        cell.numFmt = '0.00';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      }
+    }
+  }
+
+  applySheetLayoutAndPrint(ws, 'freight_ledger', 5, 18);
+  const stamp = new Date().toISOString().slice(0, 10);
+  await triggerWorkbookDownload(wb, `Freight_Settlement_Ledger_${stamp}.xlsx`);
+}
+
 
 
 

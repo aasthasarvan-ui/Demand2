@@ -10,6 +10,7 @@ import {
   FileSpreadsheet,
   FolderSearch,
   ListPlus,
+  MessageSquare,
   MinusCircle,
   Package,
   Play,
@@ -23,7 +24,9 @@ import {
   Truck,
   Upload,
 } from 'lucide-react';
+import { TruckCostOptimizerCard } from './TruckCostOptimizerCard';
 import {
+  AdjacentRoutePair,
   AgencyRule,
   ArchiveRecord,
   CleanedOrderRow,
@@ -50,6 +53,7 @@ import {
   enrichVariantShortagesWithPipeline,
   findSmallBagMergers,
   findStockSubstitutes,
+  suggestUnderLoadTopupParties,
 } from '../utils/opsEngine';
 
 interface QuickInputViewProps {
@@ -87,12 +91,14 @@ interface QuickInputViewProps {
   onOpenExcelMacroModal: () => void;
   onOpenRoutePlanner?: () => void;
   onOpenPipelineHub?: () => void;
+  onOpenWhatsAppParser?: () => void;
   fgStock?: FgStockItem[];
   openingFgStock?: FgStockItem[];
   productionReceipts?: FgProductionReceipt[];
   millPipeline?: MillPipelineBatch[];
   agencyRules?: Record<string, AgencyRule>;
   vehicleDirectory?: VehicleDirectoryEntry[];
+  adjacentRoutePairs?: AdjacentRoutePair[];
   skuSubstitutes?: SkuSubstituteRule[];
   materialSlocs?: Record<string, string>;
   fgDeductionMode?: FgDeductionMode;
@@ -136,12 +142,14 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
   onOpenExcelMacroModal,
   onOpenRoutePlanner,
   onOpenPipelineHub,
+  onOpenWhatsAppParser,
   fgStock = [],
   openingFgStock,
   productionReceipts = [],
   millPipeline = [],
   agencyRules = {},
   vehicleDirectory = [],
+  adjacentRoutePairs = [],
   skuSubstitutes = [],
   materialSlocs = {},
   fgDeductionMode = 'UNPUNCHED',
@@ -309,6 +317,38 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       maxBagsThreshold: 20,
     }).slice(0, 5);
   }, [routeFilter, typedTokens.length, typedSet, cleanedData, archive]);
+
+  const underLoadTopups = useMemo(() => {
+    if (quickCapMt <= 0 || livePreview.totalMt <= 0) return [];
+    return suggestUnderLoadTopupParties({
+      cleanedData,
+      archive,
+      excludedDrTokens: [
+        ...typedTokens,
+        ...queuedDrCodes,
+        posCode.trim(),
+      ].filter(Boolean),
+      capacityMt: quickCapMt,
+      currentMt: livePreview.totalMt,
+      routeFilter,
+      adjacentRoutePairs,
+      defaultBagWeightKg,
+      agencyRules,
+      maxResults: 5,
+    });
+  }, [
+    quickCapMt,
+    livePreview.totalMt,
+    cleanedData,
+    archive,
+    typedTokens,
+    queuedDrCodes,
+    posCode,
+    routeFilter,
+    adjacentRoutePairs,
+    defaultBagWeightKg,
+    agencyRules,
+  ]);
 
   const liveFgBalances = useMemo(() => {
     if (livePreview.shortVariantCount === 0) return [];
@@ -609,14 +649,26 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                   planned orders are automatically excluded to prevent double dispatch.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={onClearQuickInput}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                Clear
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                {onOpenWhatsAppParser && (
+                  <button
+                    type="button"
+                    onClick={onOpenWhatsAppParser}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-md transition-colors whitespace-nowrap"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    Paste WhatsApp Msg
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onClearQuickInput}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-200 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Clear
+                </button>
+              </div>
             </div>
 
             {/* Live Quick Input Running Total & Uploaded FG Stock Variant Shortage Check */}
@@ -733,6 +785,15 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                 )}
               </div>
 
+              {livePreview.totalMt > 0 && (
+                <TruckCostOptimizerCard
+                  totalMt={livePreview.totalMt}
+                  totalBags={livePreview.totalQty}
+                  vehicleDirectory={vehicleDirectory}
+                  compact
+                />
+              )}
+
               {holdHits.length > 0 && (
                 <div className="p-2 rounded bg-red-100 border border-red-300 text-[11px] text-red-900 font-medium">
                   <strong>HOLD PARTY ALERT:</strong>{' '}
@@ -763,6 +824,26 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                       className="px-2 py-0.5 rounded bg-white border border-blue-200 text-blue-800 hover:bg-blue-50 font-mono-num"
                     >
                       + {m.token} ({m.availQty})
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {underLoadTopups.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 text-[11px] p-2 rounded bg-emerald-50/80 border border-emerald-200">
+                  <span className="font-semibold text-emerald-900">
+                    Under-Load Top-up ({(quickCapMt - livePreview.totalMt).toFixed(2)} MT free):
+                  </span>
+                  {underLoadTopups.map((c) => (
+                    <button
+                      key={`${c.drCode}_${c.token}`}
+                      type="button"
+                      onClick={() => handleAppendToken(c.token)}
+                      title={`${c.partyName} · Route ${c.route || '—'} · ${c.availBags} bags (${c.availMt.toFixed(2)} MT)`}
+                      className="px-2 py-0.5 rounded bg-white border border-emerald-300 text-emerald-900 hover:bg-emerald-100 font-mono-num"
+                    >
+                      + {c.token} · {c.availMt.toFixed(2)}T ({c.availBags}b
+                      {c.isAdjacentRoute ? ` · Adj ${c.route}` : c.route ? ` · ${c.route}` : ''})
                     </button>
                   ))}
                 </div>

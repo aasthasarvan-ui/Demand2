@@ -1166,6 +1166,22 @@ export function buildDemandMatrixFromArchiveIds(
   };
 }
 
+function demandStatusPriority(status?: string): number {
+  const s = (status || '').trim().toUpperCase();
+  if (s === 'SAP PUNCHED (DEDUCTED)') return 5;
+  if (s === 'SAP PUNCHED') return 4;
+  if (s === 'DEDUCTED') return 3;
+  if (s === 'SAP PUNCH READY') return 2;
+  if (s === 'PLANNED') return 1;
+  return s ? 1 : 0;
+}
+
+export function pickHigherDemandStatus(current: string, incoming?: string): string {
+  const next = (incoming || '').trim();
+  if (!next) return current;
+  return demandStatusPriority(next) >= demandStatusPriority(current) ? next : current;
+}
+
 export function getDistinctDemandSummaries(archive: ArchiveRecord[]): DemandSummaryItem[] {
   const order: string[] = [];
   const map = new Map<string, DemandSummaryItem>();
@@ -1197,8 +1213,8 @@ export function getDistinctDemandSummaries(archive: ArchiveRecord[]): DemandSumm
       } else if (rec.route && !existing.route) {
         existing.route = rec.route;
       }
-      if (rec.sapObdNo) existing.sapObdNo = rec.sapObdNo;
-      if (rec.status) existing.status = rec.status;
+      if (rec.sapObdNo && !existing.sapObdNo) existing.sapObdNo = rec.sapObdNo;
+      if (rec.status) existing.status = pickHigherDemandStatus(existing.status, rec.status);
       if (!existing.planChannel && rec.channel) existing.planChannel = rec.channel;
       if (!existing.posCode && rec.posCode) existing.posCode = rec.posCode;
     }
@@ -1208,10 +1224,25 @@ export function getDistinctDemandSummaries(archive: ArchiveRecord[]): DemandSumm
 }
 
 export function buildAllIndividualMatrices(archive: ArchiveRecord[]): DemandMatrixData[] {
-  const summaries = getDistinctDemandSummaries(archive);
+  const order: string[] = [];
+  const grouped = new Map<string, ArchiveRecord[]>();
+  for (const rec of archive) {
+    const key = (rec.demandId || '').trim().toUpperCase();
+    if (!key) continue;
+    let bucket = grouped.get(key);
+    if (!bucket) {
+      bucket = [];
+      grouped.set(key, bucket);
+      order.push(key);
+    }
+    bucket.push(rec);
+  }
+
   const blocks: DemandMatrixData[] = [];
-  for (const s of summaries) {
-    const mat = buildDemandMatrixFromArchiveIds(archive, [s.demandId]);
+  for (const idUp of order) {
+    const bucket = grouped.get(idUp);
+    if (!bucket || bucket.length === 0) continue;
+    const mat = buildDemandMatrixFromArchiveIds(bucket, [bucket[0].demandId]);
     if (mat) blocks.push(mat);
   }
   return blocks;
@@ -1260,11 +1291,19 @@ export function buildSapPunchList(matrix: DemandMatrixData | null): SapPunchLine
   return lines;
 }
 
+const UNIT_WEIGHT_CACHE = new Map<string, { kg: number; detected: boolean }>();
+
 export function parseUnitWeightKg(
   productDescription: string,
   fallbackKg = 50
 ): { kg: number; detected: boolean } {
+  const safeFallback = Number(fallbackKg) > 0 ? Number(fallbackKg) : 50;
   const text = (productDescription || '').toUpperCase();
+  const cacheKey = `${text}||${safeFallback}`;
+  const cached = UNIT_WEIGHT_CACHE.get(cacheKey);
+  if (cached) return cached;
+
+  let res: { kg: number; detected: boolean } = { kg: safeFallback, detected: false };
   // Match common pack sizes like 50KG, 25 KG, 40.5 KGS, 500GM, 500G, 1000ML, 20LTR, 1L, 1QTL
   const match = text.match(
     /(?:^|[\s\-_/(*x])(\d+(?:\.\d+)?)\s*(KGS?|GMS?|GRAMS?|G|ML|LTRS?|LITRES?|L|MT|TONS?|QTLS?|QUINTAL)(?=$|[\s\-_/,)x*])/i
@@ -1273,24 +1312,22 @@ export function parseUnitWeightKg(
     const val = parseFloat(match[1]);
     const unit = match[2].toUpperCase();
     if (!Number.isNaN(val) && val > 0) {
-      if (unit.startsWith('KG')) return { kg: val, detected: true };
-      if (unit === 'G' || unit.startsWith('GM') || unit.startsWith('GRAM')) {
-        return { kg: val / 1000, detected: true };
-      }
-      if (unit === 'ML') return { kg: val / 1000, detected: true };
-      if (unit === 'L' || unit.startsWith('LT') || unit.startsWith('LIT')) {
-        return { kg: val, detected: true };
-      }
-      if (unit === 'MT' || unit.startsWith('TON')) {
-        return { kg: val * 1000, detected: true };
-      }
-      if (unit.startsWith('QTL') || unit.startsWith('QUINTAL')) {
-        return { kg: val * 100, detected: true };
+      if (unit.startsWith('KG')) res = { kg: val, detected: true };
+      else if (unit === 'G' || unit.startsWith('GM') || unit.startsWith('GRAM')) {
+        res = { kg: val / 1000, detected: true };
+      } else if (unit === 'ML') res = { kg: val / 1000, detected: true };
+      else if (unit === 'L' || unit.startsWith('LT') || unit.startsWith('LIT')) {
+        res = { kg: val, detected: true };
+      } else if (unit === 'MT' || unit.startsWith('TON')) {
+        res = { kg: val * 1000, detected: true };
+      } else if (unit.startsWith('QTL') || unit.startsWith('QUINTAL')) {
+        res = { kg: val * 100, detected: true };
       }
     }
   }
-  const safeFallback = Number(fallbackKg) > 0 ? Number(fallbackKg) : 50;
-  return { kg: safeFallback, detected: false };
+  if (UNIT_WEIGHT_CACHE.size > 2500) UNIT_WEIGHT_CACHE.clear();
+  UNIT_WEIGHT_CACHE.set(cacheKey, res);
+  return res;
 }
 
 export function computeMatrixWeightSummary(
@@ -1454,8 +1491,8 @@ export function buildDailyVehicleSummary(
     entry.totalQty += q;
     const { kg } = parseUnitWeightKg(rec.productDescription || rec.materialCode, defaultBagWeightKg);
     entry.totalKg += q * kg;
-    if (rec.status) entry.status = rec.status;
-    if (rec.sapObdNo) entry.sapObdNo = rec.sapObdNo;
+    if (rec.status) entry.status = pickHigherDemandStatus(entry.status, rec.status);
+    if (rec.sapObdNo && !entry.sapObdNo) entry.sapObdNo = rec.sapObdNo;
   }
 
   const rows: VehicleSummaryRow[] = [];
@@ -2512,49 +2549,103 @@ export function computeAllRoutesOverview(params: {
   fgDeductionMode?: FgDeductionMode;
   defaultBagWeightKg?: number;
 }): RouteOverviewSummary[] {
-  const routesSet = new Set<string>();
+  const bagWeightKg = params.defaultBagWeightKg && params.defaultBagWeightKg > 0 ? params.defaultBagWeightKg : 50;
+  const fgDeductionMode = params.fgDeductionMode || 'UNPUNCHED';
+  const plannedMap = buildPlannedQtyMap(params.archive);
+  const { byNormalizedCode, byExactCode, hasFgMaster } = buildFgStockMaps(params.fgStock);
+  const committedBySku = buildCommittedFgBySku(params.archive, fgDeductionMode);
+
+  interface RouteBucket {
+    route: string;
+    orderLineCount: number;
+    parties: Set<string>;
+    totalPending: number;
+    allocQty: number;
+    shortQty: number;
+    allocKg: number;
+    fgPool: Map<string, number>;
+  }
+  const byRoute = new Map<string, RouteBucket>();
+
   for (const row of params.cleanedData) {
-    if ((Number(row.openQuantity) || 0) > 0) {
-      routesSet.add((row.route || '').trim() || 'UNASSIGNED');
+    const sapOpen = Number(row.openQuantity) || 0;
+    if (sapOpen <= 0) continue;
+
+    const dr = (row.drCode || '').trim().toUpperCase();
+    const so = (row.salesOrder || '').trim().toUpperCase();
+    const matCode = (row.productCode || '').trim();
+    const matUp = matCode.toUpperCase();
+    const pos = (row.posCode || '').trim().toUpperCase();
+    const planKey = buildOrderPlanKey(dr, so, matUp, row.agency, pos, row.partyName);
+
+    const already = planKey ? plannedMap.get(planKey) || 0 : 0;
+    let netPending = 0;
+    if (already >= sapOpen) {
+      if (planKey) plannedMap.set(planKey, already - sapOpen);
+    } else {
+      netPending = sapOpen - already;
+      if (planKey) plannedMap.set(planKey, 0);
     }
+    if (netPending <= 0) continue;
+
+    const rt = (row.route || '').trim() || 'UNASSIGNED';
+    let bucket = byRoute.get(rt);
+    if (!bucket) {
+      const fgPool = new Map<string, number>();
+      if (hasFgMaster) {
+        for (const item of params.fgStock) {
+          const norm = normalizeSkuKey(item.materialCode);
+          if (!norm) continue;
+          const cur = fgPool.get(norm);
+          if (cur === undefined) {
+            const gross = byNormalizedCode.get(norm) ?? (Number(item.stockQty) || 0);
+            const committed = committedBySku.get(norm) || 0;
+            fgPool.set(norm, Math.max(0, gross - committed));
+          }
+        }
+      }
+      bucket = {
+        route: rt,
+        orderLineCount: 0,
+        parties: new Set<string>(),
+        totalPending: 0,
+        allocQty: 0,
+        shortQty: 0,
+        allocKg: 0,
+        fgPool,
+      };
+      byRoute.set(rt, bucket);
+    }
+
+    const normSku = normalizeSkuKey(matUp);
+    const skuFoundInFg = hasFgMaster && (byExactCode.has(matUp) || byNormalizedCode.has(normSku));
+    const avail = hasFgMaster ? (skuFoundInFg ? bucket.fgPool.get(normSku) ?? 0 : 0) : null;
+    const alloc = avail === null ? netPending : Math.min(netPending, avail);
+    if (avail !== null) {
+      bucket.fgPool.set(normSku, Math.max(0, avail - alloc));
+    }
+
+    const { kg } = parseUnitWeightKg((row.productDescription || '').trim() || matCode, bagWeightKg);
+    bucket.orderLineCount += 1;
+    bucket.parties.add(extractAgency(row.agency, row.partyName) || dr || row.partyName);
+    bucket.totalPending += netPending;
+    bucket.allocQty += alloc;
+    bucket.shortQty += Math.max(0, netPending - alloc);
+    bucket.allocKg += alloc * kg;
   }
-  const routes = Array.from(routesSet).sort((a, b) => a.localeCompare(b));
-  const list: RouteOverviewSummary[] = [];
 
-  for (const rt of routes) {
-    const res = computeRoutePlanAllocation({
-      cleanedData: params.cleanedData,
-      archive: params.archive,
-      fgStock: params.fgStock,
-      selectedRoute: rt,
-      fgDeductionMode: params.fgDeductionMode,
-      defaultBagWeightKg: params.defaultBagWeightKg,
-    });
-    const scopedLines = res.lines;
-
-    if (scopedLines.length === 0) continue;
-
-    const parties = new Set(
-      scopedLines.map((l) => l.agNo || l.drCode || l.partyName)
-    );
-    const totalPending = scopedLines.reduce((s, l) => s + l.netPendingQty, 0);
-    const allocQty = scopedLines.reduce((s, l) => s + l.allocatedQty, 0);
-    const shortQty = scopedLines.reduce((s, l) => s + l.shortageQty, 0);
-    const allocMt = scopedLines.reduce((s, l) => s + l.allocatedMt, 0);
-
-    list.push({
-      route: rt,
-      orderLineCount: scopedLines.length,
-      partyCount: parties.size,
-      totalPendingQty: totalPending,
-      allocatedQty: allocQty,
-      shortageQty: shortQty,
-      allocatedMt: Math.round(allocMt * 1000) / 1000,
-      coveragePct: totalPending > 0 ? Math.round((allocQty / totalPending) * 100) : 0,
-    });
-  }
-
-  return list;
+  return Array.from(byRoute.values())
+    .sort((a, b) => a.route.localeCompare(b.route))
+    .map((b) => ({
+      route: b.route,
+      orderLineCount: b.orderLineCount,
+      partyCount: b.parties.size,
+      totalPendingQty: b.totalPending,
+      allocatedQty: b.allocQty,
+      shortageQty: b.shortQty,
+      allocatedMt: Math.round((b.allocKg / 1000) * 1000) / 1000,
+      coveragePct: b.totalPending > 0 ? Math.round((b.allocQty / b.totalPending) * 100) : 0,
+    }));
 }
 
 export function computeRouteTruckSplitPlan(

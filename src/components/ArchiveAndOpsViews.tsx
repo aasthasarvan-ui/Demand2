@@ -45,6 +45,7 @@ interface SapPunchViewProps {
   currentMatrix: DemandMatrixData | null;
   materialSlocs?: Record<string, string>;
   onOpenBulkObdModal?: () => void;
+  onOpenSapBillingReconciler?: () => void;
   onExportExcel: () => void;
   onGoToDemandView: () => void;
 }
@@ -54,6 +55,7 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
   currentMatrix,
   materialSlocs = {},
   onOpenBulkObdModal,
+  onOpenSapBillingReconciler,
   onExportExcel,
   onGoToDemandView,
 }) => {
@@ -358,6 +360,17 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
               Bulk Paste OBDs
             </button>
           )}
+          {onOpenSapBillingReconciler && (
+            <button
+              type="button"
+              onClick={onOpenSapBillingReconciler}
+              title="Upload SAP VL06O / Billing Excel to auto-match OBDs & detect short-billed qty"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Reconcile SAP VL06O
+            </button>
+          )}
           <button
             type="button"
             onClick={handleCopyTsv}
@@ -554,6 +567,8 @@ interface DemandArchiveViewProps {
   onMarkObdForId: (demandId: string) => void;
   onBulkMarkObd?: (demandIds: string[], obdNo: string) => void;
   onOpenBulkObdModal?: () => void;
+  onOpenSapBillingReconciler?: () => void;
+  onOpenBatchChallan?: () => void;
   onDeleteDemandId: (demandId: string) => void;
   onOpenBackupModal: () => void;
   onGoToQuickInput: () => void;
@@ -565,6 +580,8 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
   onMarkObdForId,
   onBulkMarkObd,
   onOpenBulkObdModal,
+  onOpenSapBillingReconciler,
+  onOpenBatchChallan,
   onDeleteDemandId,
   onOpenBackupModal,
   onGoToQuickInput,
@@ -789,6 +806,27 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
             >
               <ClipboardCheck className="w-3.5 h-3.5" />
               Paste Bulk OBDs
+            </button>
+          )}
+          {onOpenSapBillingReconciler && (
+            <button
+              type="button"
+              onClick={onOpenSapBillingReconciler}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Reconcile SAP VL06O
+            </button>
+          )}
+
+          {onOpenBatchChallan && demandSummaries.length > 0 && (
+            <button
+              type="button"
+              onClick={onOpenBatchChallan}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Batch A5 Challans
             </button>
           )}
 

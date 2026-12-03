@@ -729,6 +729,26 @@ export function subscribeToCloudWorkspace(
         }
       );
 
+      for (const [sid, unsubFn] of Array.from(shardUnsubs.entries())) {
+        if (sid.startsWith('pending_')) {
+          const idx = Number(sid.slice(8));
+          if (!Number.isNaN(idx) && idx >= pendingCount) {
+            unsubFn();
+            shardUnsubs.delete(sid);
+            pendingBuffers.delete(idx);
+            loadedPendingIdx.delete(idx);
+          }
+        } else if (sid.startsWith('archive_')) {
+          const idx = Number(sid.slice(8));
+          if (!Number.isNaN(idx) && idx >= archiveCount) {
+            unsubFn();
+            shardUnsubs.delete(sid);
+            archiveBuffers.delete(idx);
+            loadedArchiveIdx.delete(idx);
+          }
+        }
+      }
+
       if (pendingCount === 0) {
         pendingBuffers.clear();
         const hydrated = !hydrationSignaled && isHydratedNow();

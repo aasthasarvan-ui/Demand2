@@ -12,11 +12,13 @@ import {
   DatabaseBackup,
   Factory,
   FileSpreadsheet,
+  IndianRupee,
   Layers,
   LayoutGrid,
   List,
   Menu,
   Package,
+  PackageCheck,
   Palette,
   Printer,
   QrCode,
@@ -24,6 +26,7 @@ import {
   RotateCcw,
   Route as RouteIcon,
   Scale,
+  ScanLine,
   Search,
   Table2,
   Trash2,
@@ -94,6 +97,7 @@ import {
   matchesPartyToken,
   normalizeArchiveRecords,
   normalizeSkuKey,
+  pickHigherDemandStatus,
   reconcileCleanedDataForDeductedChange,
   routeMatches,
   tokenizeInSequence,
@@ -149,6 +153,7 @@ import {
 } from './components/ActionModals';
 import {
   A5DriverChallanModal,
+  BatchA5ChallanModal,
   BorrowStockModal,
   EodClosingWizardModal,
   PendingDiffModal,
@@ -157,6 +162,7 @@ import {
   TruckDowngradeModal,
 } from './components/OpsFeatureModals';
 import { DemandQrDownloadModal, QrScannedLandingModal } from './components/DemandQrModal';
+import { QrScannerModal } from './components/QrScannerModal';
 import { DecodedQrDemand, decodeQrDemandToken } from './utils/demandQr';
 import { ManualDemandModal } from './components/ManualDemandModal';
 import {
@@ -165,6 +171,8 @@ import {
 } from './components/ManualExcelUploadModal';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { QuickCopyButton } from './components/CopyableValue';
+import { LoadingFloorView, FreightSettlementView } from './components/LoadingFloorAndFreightViews';
+import { WhatsAppOrderParserModal, SapBillingReconcilerModal } from './components/SmartOpsModals';
 import { ThemeSettingsModal } from './components/ThemeSettingsModal';
 import {
   applyThemeToDocument,
@@ -233,6 +241,8 @@ const SHEET_NAV_ITEMS: Array<{
   { id: 'product_tally', label: 'Product Tally', sheetCode: 'Product_Tally', icon: Package },
   { id: 'partial_materials', label: 'Partial Materials', sheetCode: 'Partial_Reduced_Materials', icon: AlertTriangle },
   { id: 'dispatch_register', label: 'Dispatch Register', sheetCode: 'Dispatch_Register', icon: BarChart3 },
+  { id: 'loading_floor', label: 'Loading Floor', sheetCode: 'Loading_Floor_Guard', icon: PackageCheck },
+  { id: 'freight_ledger', label: 'Freight & Billing', sheetCode: 'Freight_Settlement', icon: IndianRupee },
   { id: 'demand_archive', label: 'Demand Archive', sheetCode: 'Demand_Archive', icon: Archive },
   { id: 'daily_summary', label: 'Daily Summary', sheetCode: 'Daily_Vehicle_Summary', icon: Truck },
   { id: 'remaining_balance', label: 'Remaining Balance', sheetCode: 'Remaining_Open_Balance', icon: Scale },
@@ -387,12 +397,16 @@ export function App() {
   const [opsHubInitialSubTab, setOpsHubInitialSubTab] = useState<OpsHubSubTab>('fg_pipeline');
   const [showReverseLoadingModal, setShowReverseLoadingModal] = useState(false);
   const [showA5ChallanModal, setShowA5ChallanModal] = useState(false);
+  const [showBatchChallanModal, setShowBatchChallanModal] = useState(false);
   const [showDowngradeModal, setShowDowngradeModal] = useState(false);
   const [showBorrowModal, setShowBorrowModal] = useState(false);
   const [showBulkObdModal, setShowBulkObdModal] = useState(false);
+  const [showWhatsAppParserModal, setShowWhatsAppParserModal] = useState(false);
+  const [showSapBillingModal, setShowSapBillingModal] = useState(false);
   const [showEodWizard, setShowEodWizard] = useState(false);
   const [showPendingDiffModal, setShowPendingDiffModal] = useState(false);
   const [showDemandQrModal, setShowDemandQrModal] = useState(false);
+  const [showQrScannerModal, setShowQrScannerModal] = useState(false);
   const [qrModalMatrix, setQrModalMatrix] = useState<DemandMatrixData | null>(null);
   const [qrScannedDemand, setQrScannedDemand] = useState<DecodedQrDemand | null>(null);
   const [qrAutoDownloaded, setQrAutoDownloaded] = useState(false);
@@ -971,9 +985,45 @@ export function App() {
     []
   );
 
+  const seedDemandMetaFromVehicle = useCallback((demandId: string, vehNo: string) => {
+    const cleanVeh = vehNo.trim().toUpperCase();
+    if (!demandId || !cleanVeh) return;
+    const hit = opsConfigRef.current.vehicleDirectory.find(
+      (v) => v.vehicleNo.trim().toUpperCase() === cleanVeh
+    );
+    if (!hit) return;
+    setDemandMeta((prev) => {
+      if (prev[demandId]) return prev;
+      return {
+        ...prev,
+        [demandId]: {
+          driverName: hit.driverName || '',
+          driverMobile: hit.driverMobile || '',
+          transporterName: hit.transporterName || '',
+          lrChallanNo: '',
+          truckCapacityMt: hit.defaultCapacityMt || 0,
+          maxBags: hit.maxBags || 0,
+          freightAmount: hit.freightMode === 'FIXED' && hit.freightRate > 0 ? hit.freightRate : 0,
+        },
+      };
+    });
+  }, []);
+
   const handleUpdateLogisticsMeta = useCallback(
     (demandId: string, patch: Partial<DemandLogisticsMeta>) => {
       if (!demandId) return;
+      const prevMeta = demandMetaRef.current[demandId] || {
+        driverName: '',
+        driverMobile: '',
+        transporterName: '',
+        lrChallanNo: '',
+        truckCapacityMt: 0,
+      };
+      const mergedMeta: DemandLogisticsMeta = {
+        ...prevMeta,
+        ...patch,
+      };
+
       setDemandMeta((prev) => {
         const existing = prev[demandId] || {
           driverName: '',
@@ -990,6 +1040,74 @@ export function App() {
           },
         };
       });
+
+      const shouldRememberVehicle =
+        patch.driverName !== undefined ||
+        patch.driverMobile !== undefined ||
+        patch.transporterName !== undefined ||
+        patch.truckCapacityMt !== undefined ||
+        patch.maxBags !== undefined;
+
+      if (shouldRememberVehicle) {
+        const resolvedVeh = (
+          archiveRef.current.find(
+            (r) => r.demandId.trim().toUpperCase() === demandId.trim().toUpperCase()
+          )?.vehicleNo || ''
+        )
+          .trim()
+          .toUpperCase();
+
+        if (
+          resolvedVeh &&
+          (mergedMeta.driverName.trim() ||
+            mergedMeta.driverMobile.trim() ||
+            mergedMeta.transporterName.trim() ||
+            (Number(mergedMeta.truckCapacityMt) || 0) > 0)
+        ) {
+          setOpsConfig((prev) => {
+            const idx = prev.vehicleDirectory.findIndex(
+              (v) => v.vehicleNo.trim().toUpperCase() === resolvedVeh
+            );
+            const existingEntry = idx >= 0 ? prev.vehicleDirectory[idx] : null;
+            const nextEntry = {
+              id:
+                existingEntry?.id ||
+                `veh_${resolvedVeh.replace(/[^A-Z0-9]/g, '')}_${Date.now().toString(36).slice(-4)}`,
+              vehicleNo: resolvedVeh,
+              transporterName:
+                patch.transporterName !== undefined
+                  ? patch.transporterName
+                  : existingEntry?.transporterName || '',
+              driverName:
+                patch.driverName !== undefined
+                  ? patch.driverName
+                  : existingEntry?.driverName || '',
+              driverMobile:
+                patch.driverMobile !== undefined
+                  ? patch.driverMobile
+                  : existingEntry?.driverMobile || '',
+              defaultCapacityMt:
+                patch.truckCapacityMt !== undefined
+                  ? Number(patch.truckCapacityMt) || 0
+                  : existingEntry?.defaultCapacityMt || 0,
+              maxBags:
+                patch.maxBags !== undefined
+                  ? Number(patch.maxBags) || 0
+                  : existingEntry?.maxBags || 0,
+              freightRate: existingEntry?.freightRate || 0,
+              freightMode: existingEntry?.freightMode || ('FIXED' as const),
+            };
+            const nextDir = [...prev.vehicleDirectory];
+            if (idx >= 0) nextDir[idx] = nextEntry;
+            else nextDir.unshift(nextEntry);
+            return {
+              ...prev,
+              vehicleDirectory: nextDir,
+            };
+          });
+        }
+      }
+
       if (patch.dockStage) {
         appendActivityLog(
           'STAGE_UPDATED',
@@ -1041,6 +1159,12 @@ export function App() {
         (b) => b.status === 'SCHEDULED' || b.status === 'MILLING'
       ).length + opsConfig.productionReceipts.length;
 
+    let activeYardCount = 0;
+    demandIds.forEach((did) => {
+      const stage = demandMeta[did]?.dockStage || 'PLANNED';
+      if (stage !== 'OUT') activeYardCount += 1;
+    });
+
     return {
       routeCount: routeSet.size,
       positiveOpenCount: positiveOpen,
@@ -1050,8 +1174,9 @@ export function App() {
       partialCount,
       sapLineCount,
       activePipelineCount,
+      activeYardCount,
     };
-  }, [cleanedData, archive, currentMatrix, opsConfig.millPipeline, opsConfig.productionReceipts]);
+  }, [cleanedData, archive, currentMatrix, opsConfig.millPipeline, opsConfig.productionReceipts, demandMeta]);
 
   const distinctDemandCount = navCounts.distinctDemands;
 
@@ -1061,8 +1186,11 @@ export function App() {
     [activeTab, archive]
   );
   const individualMatrices = useMemo(
-    () => (activeTab === 'all_individual' ? buildAllIndividualMatrices(archive) : []),
-    [activeTab, archive]
+    () =>
+      activeTab === 'all_individual' || showBatchChallanModal
+        ? buildAllIndividualMatrices(archive)
+        : [],
+    [activeTab, showBatchChallanModal, archive]
   );
   const sapPunchLines = useMemo(
     () => (activeTab === 'sap_punch' ? buildSapPunchList(currentMatrix) : []),
@@ -1211,6 +1339,8 @@ export function App() {
         setShowDowngradeModal(false);
         setShowBorrowModal(false);
         setShowBulkObdModal(false);
+        setShowWhatsAppParserModal(false);
+        setShowSapBillingModal(false);
         setShowEodWizard(false);
         setShowPendingDiffModal(false);
         setManualModalState(null);
@@ -1332,6 +1462,7 @@ export function App() {
     setLastUnmatchedTokens(result.unmatchedTokens);
     setArchive((prev) => [...prev, ...result.archiveRecords]);
     setColorCounter(result.nextColorCounter);
+    seedDemandMetaFromVehicle(result.matrix.demandId, result.matrix.vehicleNo);
     setCurrentMatrix(result.matrix);
     setUndoStack([]);
     setHasUnsavedEdits(false);
@@ -1416,6 +1547,7 @@ export function App() {
 
     setArchive((prev) => [...prev, ...created.archiveRecords]);
     setColorCounter(created.nextColorCounter);
+    seedDemandMetaFromVehicle(created.matrix.demandId, created.matrix.vehicleNo);
     setCurrentMatrix(created.matrix);
     setUndoStack([]);
     setHasUnsavedEdits(false);
@@ -1526,6 +1658,7 @@ export function App() {
 
     setArchive((prev) => [...prev, ...created.archiveRecords]);
     setColorCounter(created.nextColorCounter);
+    seedDemandMetaFromVehicle(created.matrix.demandId, created.matrix.vehicleNo);
     setCurrentMatrix(created.matrix);
     setUndoStack([]);
     setHasUnsavedEdits(false);
@@ -2110,6 +2243,7 @@ export function App() {
     }
     setArchive((prev) => [...prev, ...res.archiveRecords]);
     setColorCounter(res.nextColorCounter);
+    seedDemandMetaFromVehicle(res.matrix.demandId, res.matrix.vehicleNo);
     setCurrentMatrix(res.matrix);
     setUndoStack([]);
     setHasUnsavedEdits(false);
@@ -2211,8 +2345,11 @@ export function App() {
       const existingForId = currentArchive.filter(
         (r) => r.demandId.trim().toUpperCase() === targetIdUp
       );
-      const prevObdNo = existingForId.find((r) => r.sapObdNo)?.sapObdNo || '';
-      const prevStatus = existingForId.find((r) => r.status)?.status || 'Planned';
+      const prevObdNo = existingForId.find((r) => r.sapObdNo?.trim())?.sapObdNo || '';
+      const prevStatus = existingForId.reduce(
+        (best, r) => pickHigherDemandStatus(best, r.status),
+        'Planned'
+      );
       const preservedColor =
         existingForId.find((r) => r.colorCode)?.colorCode || matrix.colorCode;
       const prevDeducted = existingForId.some(isArchiveDeducted);
@@ -3008,12 +3145,16 @@ export function App() {
       runningCounter = res.nextColorCounter;
       lastMatrix = res.matrix;
       createdCount += 1;
+      const matchedDir = opsConfigRef.current.vehicleDirectory.find(
+        (v) => v.vehicleNo.trim().toUpperCase() === res.matrix.vehicleNo.trim().toUpperCase()
+      );
       newMetaEntries[res.matrix.demandId] = {
-        driverName: '',
-        driverMobile: '',
-        transporterName: '',
+        driverName: matchedDir?.driverName || '',
+        driverMobile: matchedDir?.driverMobile || '',
+        transporterName: matchedDir?.transporterName || '',
         lrChallanNo: '',
-        truckCapacityMt: plan.targetCapacityMt,
+        truckCapacityMt: plan.targetCapacityMt || matchedDir?.defaultCapacityMt || 0,
+        maxBags: matchedDir?.maxBags || 0,
       };
     }
 
@@ -3077,10 +3218,14 @@ export function App() {
     tokensText: string;
     vehicleNo?: string;
     routeFilter?: string;
+    planMode?: QuickPlanMode;
+    posCode?: string;
   }) => {
     setRawParties(draft.tokensText);
     if (draft.vehicleNo) setVehicleNo(draft.vehicleNo);
     if (draft.routeFilter) setRouteFilter(draft.routeFilter);
+    if (draft.planMode) setPlanMode(draft.planMode);
+    if (draft.posCode) setQuickPosCode(draft.posCode);
     setActiveTab('quick_input');
     pushToast(
       'info',
@@ -3171,6 +3316,9 @@ export function App() {
         return navCounts.distinctDemands > 0 || navCounts.positiveOpenCount > 0
           ? String(navCounts.distinctDemands + navCounts.positiveOpenCount)
           : null;
+      case 'loading_floor':
+        return navCounts.activeYardCount > 0 ? String(navCounts.activeYardCount) : null;
+      case 'freight_ledger':
       case 'demand_archive':
         return navCounts.distinctDemands > 0 ? String(navCounts.distinctDemands) : null;
       case 'sap_punch':
@@ -3478,8 +3626,17 @@ export function App() {
             ))}
           </nav>
 
-          {/* Zone 3: Theme selector & primary Import action CTA */}
+          {/* Zone 3: QR Scanner, Theme selector & primary Import action CTA */}
           <div className="shrink-0 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowQrScannerModal(true)}
+              title="Scan Demand QR via Camera or Image"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <ScanLine className="w-3.5 h-3.5 text-sky-700" />
+              <span className="hidden sm:inline">Scan QR</span>
+            </button>
             <button
               type="button"
               onClick={() => setShowThemeModal(true)}
@@ -3530,6 +3687,7 @@ export function App() {
               millPipeline={opsConfig.millPipeline}
               agencyRules={opsConfig.agencyRules}
               vehicleDirectory={opsConfig.vehicleDirectory}
+              adjacentRoutePairs={opsConfig.adjacentRoutePairs}
               skuSubstitutes={opsConfig.skuSubstitutes}
               materialSlocs={opsConfig.materialSlocs}
               fgDeductionMode={fgDeductionMode}
@@ -3564,6 +3722,7 @@ export function App() {
                 setOpsHubInitialSubTab('fg_pipeline');
                 setActiveTab('fg_pipeline');
               }}
+              onOpenWhatsAppParser={() => setShowWhatsAppParserModal(true)}
               isDemoData={isDemoData}
               onRemoveDemoData={handleRemoveDemoOrResetData}
             />
@@ -3593,6 +3752,7 @@ export function App() {
               onGoToQuickInput={() => setActiveTab('quick_input')}
               onTriggerImportPending={() => fileInputRef.current?.click()}
               onOpenManualExcelUpload={() => setShowManualExcelModal(true)}
+              vehicleDirectory={opsConfig.vehicleDirectory}
             />
           )}
 
@@ -3619,6 +3779,7 @@ export function App() {
               }}
               onOpenEodWizard={() => setShowEodWizard(true)}
               onOpenBulkObdModal={() => setShowBulkObdModal(true)}
+              onOpenSapBillingReconciler={() => setShowSapBillingModal(true)}
             />
           )}
 
@@ -3632,6 +3793,8 @@ export function App() {
               productionReceipts={opsConfig.productionReceipts}
               millPipeline={opsConfig.millPipeline}
               vehicleDirectory={opsConfig.vehicleDirectory}
+              adjacentRoutePairs={opsConfig.adjacentRoutePairs}
+              agencyRules={opsConfig.agencyRules}
               materialSlocs={opsConfig.materialSlocs}
               fgDeductionMode={fgDeductionMode}
               logisticsMeta={currentMatrix ? demandMeta[currentMatrix.demandId] : undefined}
@@ -3680,10 +3843,12 @@ export function App() {
               onExportWorkbook={handleExportWorkbookSafe}
               onOpenReverseLoading={() => setShowReverseLoadingModal(true)}
               onOpenA5Challan={() => setShowA5ChallanModal(true)}
+              onOpenBatchChallan={() => setShowBatchChallanModal(true)}
               onOpenQrDownload={() => {
                 setQrModalMatrix(null);
                 setShowDemandQrModal(true);
               }}
+              onOpenQrScanner={() => setShowQrScannerModal(true)}
               showQrOnDemands={showQrOnDemands}
               onToggleShowQrOnDemands={toggleShowQrOnDemands}
               onOpenDowngradeModal={() => setShowDowngradeModal(true)}
@@ -3910,6 +4075,7 @@ export function App() {
               currentMatrix={currentMatrix}
               materialSlocs={opsConfig.materialSlocs}
               onOpenBulkObdModal={() => setShowBulkObdModal(true)}
+              onOpenSapBillingReconciler={() => setShowSapBillingModal(true)}
               onExportExcel={() => {
                 void exportSapPunchExcel(sapPunchLines, currentMatrix?.demandId || 'Current');
               }}
@@ -3960,6 +4126,30 @@ export function App() {
             />
           )}
 
+          {activeTab === 'loading_floor' && (
+            <LoadingFloorView
+              archive={archive}
+              demandMeta={demandMeta}
+              materialSlocs={opsConfig.materialSlocs}
+              defaultBagWeightKg={defaultBagWeightKg}
+              onUpdateLogisticsMeta={handleUpdateLogisticsMeta}
+              onLoadDemand={handleLoadSingleDemand}
+              onGoToQuickInput={() => setActiveTab('quick_input')}
+            />
+          )}
+
+          {activeTab === 'freight_ledger' && (
+            <FreightSettlementView
+              archive={archive}
+              demandMeta={demandMeta}
+              vehicleDirectory={opsConfig.vehicleDirectory}
+              defaultBagWeightKg={defaultBagWeightKg}
+              onUpdateLogisticsMeta={handleUpdateLogisticsMeta}
+              onLoadDemand={handleLoadSingleDemand}
+              onGoToQuickInput={() => setActiveTab('quick_input')}
+            />
+          )}
+
           {activeTab === 'demand_archive' && (
             <DemandArchiveView
               archive={archive}
@@ -3969,6 +4159,8 @@ export function App() {
               onDeleteDemandId={(id) => setDeleteDefaultId(id)}
               onOpenBackupModal={() => setShowBackupModal(true)}
               onOpenBulkObdModal={() => setShowBulkObdModal(true)}
+              onOpenSapBillingReconciler={() => setShowSapBillingModal(true)}
+              onOpenBatchChallan={() => setShowBatchChallanModal(true)}
               onGoToQuickInput={() => setActiveTab('quick_input')}
             />
           )}
@@ -4159,6 +4351,17 @@ export function App() {
         />
       )}
 
+      {showBatchChallanModal && (
+        <BatchA5ChallanModal
+          open={showBatchChallanModal}
+          onClose={() => setShowBatchChallanModal(false)}
+          matrices={individualMatrices}
+          demandMeta={demandMeta}
+          archive={archive}
+          defaultBagWeightKg={defaultBagWeightKg}
+        />
+      )}
+
       {showDowngradeModal && (
         <TruckDowngradeModal
           open={showDowngradeModal}
@@ -4186,6 +4389,28 @@ export function App() {
           onClose={() => setShowBulkObdModal(false)}
           archive={archive}
           onApplyBulkObdMatches={handleApplyBulkObdMatches}
+        />
+      )}
+
+      {showWhatsAppParserModal && (
+        <WhatsAppOrderParserModal
+          open={showWhatsAppParserModal}
+          onClose={() => setShowWhatsAppParserModal(false)}
+          cleanedData={cleanedData}
+          archive={archive}
+          vehicleDirectory={opsConfig.vehicleDirectory}
+          defaultBagWeightKg={defaultBagWeightKg}
+          onApplyDraft={handleLoadQuickInputWithDraft}
+        />
+      )}
+
+      {showSapBillingModal && (
+        <SapBillingReconcilerModal
+          open={showSapBillingModal}
+          onClose={() => setShowSapBillingModal(false)}
+          archive={archive}
+          onApplyMatchedObds={handleApplyBulkObdMatches}
+          onLoadDemand={handleLoadSingleDemand}
         />
       )}
 
@@ -4258,6 +4483,23 @@ export function App() {
             setQrAutoDownloaded(false);
             setQrScannedDemand(decoded);
           }}
+          onOpenCameraScanner={() => {
+            setShowDemandQrModal(false);
+            setQrModalMatrix(null);
+            setShowQrScannerModal(true);
+          }}
+        />
+      )}
+
+      {showQrScannerModal && (
+        <QrScannerModal
+          open={showQrScannerModal}
+          onClose={() => setShowQrScannerModal(false)}
+          onDecoded={(decoded) => {
+            setShowQrScannerModal(false);
+            setQrAutoDownloaded(false);
+            setQrScannedDemand(decoded);
+          }}
         />
       )}
 
@@ -4265,6 +4507,18 @@ export function App() {
         <QrScannedLandingModal
           decoded={qrScannedDemand}
           autoTriggered={qrAutoDownloaded}
+          currentDockStage={demandMeta[qrScannedDemand.matrix.demandId]?.dockStage}
+          onUpdateDockStage={(demandId, stage) => {
+            handleUpdateLogisticsMeta(demandId, {
+              dockStage: stage,
+              stageUpdatedAt: new Date().toISOString(),
+            });
+            pushToast(
+              'success',
+              `Dock Stage → ${stage}`,
+              `Demand ${demandId} updated to stage ${stage}.`
+            );
+          }}
           onDownloadAgain={() => {
             void exportSingleMatrixExcel(
               qrScannedDemand.matrix,

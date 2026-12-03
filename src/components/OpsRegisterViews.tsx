@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   ClipboardList,
   Clock,
+  ExternalLink,
   FileSpreadsheet,
   MessageSquareText,
   Printer,
@@ -31,7 +32,12 @@ import {
   buildPartialReducedMaterialRows,
   formatDisplayDateTime,
 } from '../utils/demandEngine';
-import { buildDealerPartialAlertText, computeRouteStarvationList } from '../utils/opsEngine';
+import {
+  buildBatchBackorderSummaryText,
+  buildDealerPartialAlertText,
+  buildWhatsAppShareUrl,
+  computeRouteStarvationList,
+} from '../utils/opsEngine';
 import { CopyableValue, QuickCopyButton } from './CopyableValue';
 
 /* =========================================================
@@ -200,6 +206,14 @@ export const PartialMaterialsView: React.FC<PartialMaterialsViewProps> = ({
               toastLabel="Partial Material Sales Orders"
               disabled={uniqueSalesOrders.length === 0}
               tone="amber"
+            />
+            <QuickCopyButton
+              getText={() => buildBatchBackorderSummaryText(filteredRows)}
+              label="Copy All Backorder Notices"
+              copiedLabel="Notices Copied"
+              toastLabel="All Dealer Backorder Notices"
+              disabled={filteredRows.length === 0}
+              tone="blue"
             />
             <QuickCopyButton
               getText={() => {
@@ -555,30 +569,45 @@ export const PartialMaterialsView: React.FC<PartialMaterialsViewProps> = ({
                     {r.reason}
                   </td>
                   <td className="no-print px-2.5 py-1.5 text-center whitespace-nowrap">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void copyTextToClipboard(
-                          buildDealerPartialAlertText({
-                            partyName: r.partyName,
-                            drCode: r.drCode,
-                            salesOrder: r.salesOrder,
-                            vehicleNo: r.vehicleNo,
-                            materialDescription: r.productDescription,
-                            plannedQty: r.plannedQty,
-                            originalQty: r.originalPendingQty,
-                            reducedQty: r.reducedQty,
-                            reason: r.reason,
-                          }),
-                          'Dealer Partial Alert'
-                        )
-                      }
-                      title="Copy WhatsApp partial dispatch alert for this dealer"
-                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded"
-                    >
-                      <MessageSquareText className="w-3 h-3" />
-                      Copy Alert
-                    </button>
+                    {(() => {
+                      const alertText = buildDealerPartialAlertText({
+                        partyName: r.partyName,
+                        drCode: r.drCode,
+                        salesOrder: r.salesOrder,
+                        vehicleNo: r.vehicleNo,
+                        materialDescription: r.productDescription,
+                        plannedQty: r.plannedQty,
+                        originalQty: r.originalPendingQty,
+                        reducedQty: r.reducedQty,
+                        reason: r.reason,
+                      });
+                      const waUrl = buildWhatsAppShareUrl('', alertText);
+                      return (
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void copyTextToClipboard(alertText, 'Dealer Partial Alert')
+                            }
+                            title="Copy WhatsApp partial dispatch alert for this dealer"
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 rounded"
+                          >
+                            <MessageSquareText className="w-3 h-3" />
+                            Copy
+                          </button>
+                          <a
+                            href={waUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            title="Open WhatsApp with backorder notice pre-filled"
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded"
+                          >
+                            <ExternalLink className="w-3 h-3" />
+                            WA
+                          </a>
+                        </div>
+                      );
+                    })()}
                   </td>
                 </tr>
               );

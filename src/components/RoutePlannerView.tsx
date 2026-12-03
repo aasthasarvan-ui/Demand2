@@ -26,6 +26,7 @@ import {
   FgDeductionMode,
   FgStockItem,
   RoutePlanLine,
+  VehicleDirectoryEntry,
 } from '../types/demand';
 import { copyTextToClipboard } from '../utils/clipboard';
 import {
@@ -36,6 +37,7 @@ import {
   ComputeRoutePlanResult,
 } from '../utils/demandEngine';
 import { CopyableValue } from './CopyableValue';
+import { TruckCostOptimizerCard } from './TruckCostOptimizerCard';
 
 interface RoutePlannerViewProps {
   cleanedData: CleanedOrderRow[];
@@ -61,6 +63,7 @@ interface RoutePlannerViewProps {
   onGoToQuickInput: () => void;
   onTriggerImportPending: () => void;
   onOpenManualExcelUpload?: () => void;
+  vehicleDirectory?: VehicleDirectoryEntry[];
 }
 
 type RoutePlannerSubTab = 'route_sheet' | 'fg_master' | 'truck_split';
@@ -82,6 +85,7 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
   onGoToQuickInput,
   onTriggerImportPending,
   onOpenManualExcelUpload,
+  vehicleDirectory = [],
 }) => {
   const [subTab, setSubTab] = useState<RoutePlannerSubTab>('route_sheet');
   const [searchQuery, setSearchQuery] = useState('');
@@ -808,6 +812,14 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
               </div>
             </div>
           </div>
+
+          {currentPlan.totalAllocatedMt > 0 && (
+            <TruckCostOptimizerCard
+              totalMt={currentPlan.totalAllocatedMt}
+              totalBags={currentPlan.totalAllocatedQty}
+              vehicleDirectory={vehicleDirectory}
+            />
+          )}
 
           {/* Order-Wise Route Demand Table */}
           <div className="print-bw bg-white border border-slate-200 rounded-lg overflow-hidden">

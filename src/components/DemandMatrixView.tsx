@@ -11,6 +11,7 @@ import {
   Clock,
   Copy,
   Download,
+  ExternalLink,
   Factory,
   FileSpreadsheet,
   GitFork,
@@ -23,12 +24,15 @@ import {
   QrCode,
   Save,
   Scale,
+  ScanLine,
   Trash2,
   Truck,
   Undo2,
   X,
 } from 'lucide-react';
 import {
+  AdjacentRoutePair,
+  AgencyRule,
   ArchiveRecord,
   CleanedOrderRow,
   DemandLogisticsMeta,
@@ -59,8 +63,10 @@ import {
 } from '../utils/demandEngine';
 import {
   buildWhatsAppDispatchSlip,
+  buildWhatsAppShareUrl,
   computeElapsedLabel,
   enrichVariantShortagesWithPipeline,
+  suggestUnderLoadTopupParties,
 } from '../utils/opsEngine';
 import {
   computeDemandQrFingerprint,
@@ -862,6 +868,8 @@ interface DemandViewPageProps {
   productionReceipts?: FgProductionReceipt[];
   millPipeline?: MillPipelineBatch[];
   vehicleDirectory?: VehicleDirectoryEntry[];
+  adjacentRoutePairs?: AdjacentRoutePair[];
+  agencyRules?: Record<string, AgencyRule>;
   materialSlocs?: Record<string, string>;
   fgDeductionMode?: FgDeductionMode;
   logisticsMeta?: DemandLogisticsMeta;
@@ -892,7 +900,9 @@ interface DemandViewPageProps {
   onExportWorkbook: () => void;
   onOpenReverseLoading?: () => void;
   onOpenA5Challan?: () => void;
+  onOpenBatchChallan?: () => void;
   onOpenQrDownload?: () => void;
+  onOpenQrScanner?: () => void;
   showQrOnDemands?: boolean;
   onToggleShowQrOnDemands?: () => void;
   onOpenDowngradeModal?: () => void;
@@ -910,6 +920,8 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   productionReceipts = [],
   millPipeline = [],
   vehicleDirectory = [],
+  adjacentRoutePairs = [],
+  agencyRules = {},
   fgDeductionMode = 'UNPUNCHED',
   logisticsMeta,
   defaultBagWeightKg,
@@ -939,7 +951,9 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   onExportWorkbook,
   onOpenReverseLoading,
   onOpenA5Challan,
+  onOpenBatchChallan,
   onOpenQrDownload,
+  onOpenQrScanner,
   showQrOnDemands = true,
   onToggleShowQrOnDemands,
   onOpenDowngradeModal,
@@ -959,6 +973,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   const [copiedSlip, setCopiedSlip] = useState(false);
   const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
   const [splitVehicleDraft, setSplitVehicleDraft] = useState('');
+  const [kantaGuardWarning, setKantaGuardWarning] = useState('');
   const printAreaRef = useRef<HTMLDivElement | null>(null);
 
   const weightSummary = useMemo(
@@ -1202,6 +1217,54 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
     return [matCodeRow, headerRow, ...bodyRows].join('\n');
   };
 
+  const matrixUnderLoadTopups = useMemo(() => {
+    if (!matrix || matrix.isMultiDemand) return [];
+    const capMt = Number(logisticsMeta?.truckCapacityMt) || 0;
+    if (capMt <= 0 || weightSummary.totalMt <= 0 || weightSummary.utilizationPct >= 90) return [];
+    const excludedTokens: string[] = [];
+    for (const row of matrix.rows) {
+      if (row.drCode) excludedTokens.push(row.drCode);
+      if (row.agNo) excludedTokens.push(row.agNo);
+      if (row.posCode) excludedTokens.push(row.posCode);
+    }
+    return suggestUnderLoadTopupParties({
+      cleanedData,
+      archive,
+      excludedDrTokens: excludedTokens,
+      capacityMt: capMt,
+      currentMt: weightSummary.totalMt,
+      routeFilter: matrix.route === 'ALL' || matrix.route === 'MULTI' ? '' : matrix.route,
+      adjacentRoutePairs,
+      defaultBagWeightKg,
+      agencyRules,
+      maxResults: 5,
+    });
+  }, [
+    matrix,
+    logisticsMeta?.truckCapacityMt,
+    weightSummary.totalMt,
+    weightSummary.utilizationPct,
+    cleanedData,
+    archive,
+    adjacentRoutePairs,
+    defaultBagWeightKg,
+    agencyRules,
+  ]);
+
+  const whatsAppDispatchUrl = useMemo(() => {
+    if (!matrix) return '';
+    const archStatus =
+      archive.find((r) => r.demandId.trim().toUpperCase() === matrix.demandId.trim().toUpperCase())
+        ?.status || 'Planned';
+    const text = buildWhatsAppDispatchSlip({
+      matrix,
+      meta: logisticsMeta,
+      defaultBagWeightKg,
+      statusLabel: archStatus,
+    });
+    return buildWhatsAppShareUrl(logisticsMeta?.driverMobile || '', text);
+  }, [matrix, archive, logisticsMeta, defaultBagWeightKg]);
+
   const handleCopySlip = async () => {
     if (!matrix) return;
     const archStatus =
@@ -1366,6 +1429,22 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               )}
               {copiedSlip ? 'Slip Copied' : 'WhatsApp Slip'}
             </button>
+            {whatsAppDispatchUrl && (
+              <a
+                href={whatsAppDispatchUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                title={
+                  logisticsMeta?.driverMobile
+                    ? `Send Dispatch Slip directly on WhatsApp to ${logisticsMeta.driverMobile}`
+                    : 'Open WhatsApp with Dispatch Slip pre-filled'
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5" />
+                Send WhatsApp
+              </a>
+            )}
             {onOpenReverseLoading && (
               <button
                 type="button"
@@ -1403,6 +1482,17 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 Demand QR (Scan &amp; Download)
               </button>
             )}
+            {onOpenQrScanner && (
+              <button
+                type="button"
+                onClick={onOpenQrScanner}
+                title="Scan Demand QR via Camera or Image for Gate Stage / Excel Download"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <ScanLine className="w-3.5 h-3.5 text-sky-700" />
+                Scan QR
+              </button>
+            )}
             {onOpenA5Challan && (
               <button
                 type="button"
@@ -1412,6 +1502,17 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               >
                 <QrCode className="w-3.5 h-3.5 text-blue-700" />
                 A5 Challan (QR)
+              </button>
+            )}
+            {onOpenBatchChallan && (
+              <button
+                type="button"
+                onClick={onOpenBatchChallan}
+                title="Print Batch A5 Driver Gate Challans for all trucks"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <Printer className="w-3.5 h-3.5 text-slate-700" />
+                Batch A5
               </button>
             )}
             {!matrix.isMultiDemand && onOpenDowngradeModal && (
@@ -1661,12 +1762,27 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                   <button
                     key={st.id}
                     type="button"
-                    onClick={() =>
+                    onClick={() => {
+                      if (
+                        st.id === 'OUT' &&
+                        kantaNetMt > 0 &&
+                        Math.abs(kantaVarianceKg) > 250 &&
+                        !(logisticsMeta?.kantaOverrideReason || '').trim()
+                      ) {
+                        setKantaGuardWarning(
+                          `Kanta Gate Lock: Net Weight variance ${
+                            kantaVarianceKg > 0 ? `+${kantaVarianceKg}` : kantaVarianceKg
+                          } kg (> ±250 kg). Override Reason likhkar hi Gaadi OUT karein!`
+                        );
+                        setShowGatePassBar(true);
+                        return;
+                      }
+                      setKantaGuardWarning('');
                       onUpdateLogisticsMeta(matrix.demandId, {
                         dockStage: st.id,
                         stageUpdatedAt: new Date().toISOString(),
-                      })
-                    }
+                      });
+                    }}
                     className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
                       active
                         ? st.id === 'OUT'
@@ -1713,6 +1829,29 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 />
               )}
             </div>
+          </div>
+        )}
+
+        {!matrix.isMultiDemand && (kantaGuardWarning || (kantaNetMt > 0 && Math.abs(kantaVarianceKg) > 250)) && (
+          <div className="p-2.5 rounded-md bg-red-50 border border-red-300 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="text-red-900 font-medium">
+              <strong>Kanta Misload Guard Alert:</strong>{' '}
+              {kantaGuardWarning ||
+                `Planned (${weightSummary.totalMt.toFixed(2)} MT) vs Kanta (${kantaNetMt.toFixed(
+                  2
+                )} MT) variance ${kantaVarianceKg > 0 ? `+${kantaVarianceKg}` : kantaVarianceKg} kg.`}
+            </div>
+            <input
+              type="text"
+              maxLength={120}
+              value={logisticsMeta?.kantaOverrideReason || ''}
+              onChange={(e) => {
+                onUpdateLogisticsMeta(matrix.demandId, { kantaOverrideReason: e.target.value });
+                if (e.target.value.trim()) setKantaGuardWarning('');
+              }}
+              placeholder="Override reason for Kanta variance (e.g. Bag moisture/recheck OK)"
+              className="px-2.5 py-1 border border-red-300 rounded bg-white text-xs min-w-[260px] flex-1 max-w-sm"
+            />
           </div>
         )}
 
@@ -1828,6 +1967,27 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 ? ' · tick checkboxes to split rows onto another truck'
                 : ''}
             </div>
+          </div>
+        )}
+
+        {!matrix.isMultiDemand && matrixUnderLoadTopups.length > 0 && (
+          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5 text-[11px] bg-emerald-50/70 -mx-4 px-4 py-2">
+            <span className="font-semibold text-emerald-900">
+              Under-Load Top-up ({(weightSummary.capacityMt - weightSummary.totalMt).toFixed(2)} MT free on {weightSummary.capacityMt}T):
+            </span>
+            {matrixUnderLoadTopups.map((c) => (
+              <button
+                key={`${c.drCode}_${c.token}`}
+                type="button"
+                onClick={() => onAppendParties(c.token)}
+                title={`Add ${c.partyName} (${c.route || '—'}) to ${matrix.vehicleNo}`}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-emerald-300 text-emerald-900 hover:bg-emerald-100 font-mono-num font-medium"
+              >
+                <Plus className="w-3 h-3" />
+                {c.token} · {c.availMt.toFixed(2)}T ({c.availBags}b
+                {c.isAdjacentRoute ? ` · Adj ${c.route}` : c.route ? ` · ${c.route}` : ''})
+              </button>
+            ))}
           </div>
         )}
 

@@ -7,6 +7,7 @@ import {
   ClipboardCheck,
   Copy,
   Factory,
+  FileSpreadsheet,
   Layers,
   MessageSquare,
   Package,
@@ -30,6 +31,7 @@ import {
   MillPipelineBatch,
   MultiTruckPackPlan,
   PendingDiffSummary,
+  QuickPlanMode,
   WorkspaceOpsConfig,
 } from '../types/demand';
 import { copyTextToClipboard } from '../utils/clipboard';
@@ -70,11 +72,14 @@ interface FgPipelineAndOpsHubProps {
     tokensText: string;
     vehicleNo?: string;
     routeFilter?: string;
+    planMode?: QuickPlanMode;
+    posCode?: string;
   }) => void;
   onCreateMultiplePackTrucks: (plans: MultiTruckPackPlan[], vehicleNames: Record<number, string>) => void;
   onOpenRouteForPlanner: (route: string) => void;
   onOpenEodWizard: () => void;
   onOpenBulkObdModal: () => void;
+  onOpenSapBillingReconciler?: () => void;
 }
 
 export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
@@ -94,6 +99,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
   onOpenRouteForPlanner,
   onOpenEodWizard,
   onOpenBulkObdModal,
+  onOpenSapBillingReconciler,
 }) => {
   const [subTab, setSubTab] = useState<OpsHubSubTab>(initialSubTab);
   const fgUploadRef = useRef<HTMLInputElement | null>(null);
@@ -218,8 +224,11 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
   // Smart Dispatch computations (computed lazily only when smart_dispatch or radars_diff active)
   const waParsed = useMemo(() => {
     if (subTab !== 'smart_dispatch' || !waRawText.trim()) return null;
-    return parseWhatsAppOrderMessage(waRawText, cleanedData, archive);
-  }, [subTab, waRawText, cleanedData, archive]);
+    return parseWhatsAppOrderMessage(waRawText, cleanedData, archive, {
+      vehicleDirectory: opsConfig.vehicleDirectory,
+      defaultBagWeightKg,
+    });
+  }, [subTab, waRawText, cleanedData, archive, opsConfig.vehicleDirectory, defaultBagWeightKg]);
 
   const multiTruckPacks = useMemo(() => {
     if (subTab !== 'smart_dispatch') return [];
@@ -428,6 +437,16 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
               <ClipboardCheck className="w-3.5 h-3.5" />
               SAP Bulk OBD Paste
             </button>
+            {onOpenSapBillingReconciler && (
+              <button
+                type="button"
+                onClick={onOpenSapBillingReconciler}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Reconcile SAP VL06O
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenEodWizard}
@@ -905,11 +924,13 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                       tokensText: waParsed.extractedTokens.join(' '),
                       vehicleNo: waParsed.detectedVehicleNo || undefined,
                       routeFilter: waParsed.detectedRoute || undefined,
+                      planMode: waParsed.detectedChannel || undefined,
+                      posCode: waParsed.detectedPosCode || undefined,
                     })
                   }
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded disabled:opacity-45"
                 >
-                  Load {waParsed.extractedTokens.length} Parties into Quick Input
+                  Load {waParsed.extractedTokens.length} Parties ({waParsed.estimatedBags}b · {waParsed.estimatedMt.toFixed(1)} MT) into Quick Input
                 </button>
               </div>
             )}

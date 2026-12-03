@@ -1339,3 +1339,266 @@ export const PendingDiffModal: React.FC<PendingDiffModalProps> = ({
     </div>
   );
 };
+
+/* =========================================================
+   8. BATCH A5 DRIVER CHALLAN PRINT MODAL (MULTI-TRUCK)
+   ========================================================= */
+interface BatchA5ChallanModalProps {
+  open: boolean;
+  onClose: () => void;
+  matrices: DemandMatrixData[];
+  demandMeta: Record<string, DemandLogisticsMeta>;
+  archive: ArchiveRecord[];
+  defaultBagWeightKg: number;
+}
+
+export const BatchA5ChallanModal: React.FC<BatchA5ChallanModalProps> = ({
+  open,
+  onClose,
+  matrices,
+  demandMeta,
+  archive,
+  defaultBagWeightKg,
+}) => {
+  const [filterMode, setFilterMode] = useState<'TODAY' | 'ALL'>('TODAY');
+  const [qrMap, setQrMap] = useState<Record<string, string>>({});
+
+  const visibleMatrices = useMemo(() => {
+    if (!open) return [];
+    const todayKey = new Date().toISOString().slice(0, 10);
+    const list =
+      filterMode === 'TODAY'
+        ? matrices.filter((m) => (m.dateTime || '').slice(0, 10) === todayKey)
+        : matrices;
+    return list.length > 0 || filterMode === 'ALL' ? list : matrices;
+  }, [open, matrices, filterMode]);
+
+  useEffect(() => {
+    if (!open || visibleMatrices.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      visibleMatrices.map(async (m) => {
+        const obd =
+          archive.find((r) => r.demandId === m.demandId && r.sapObdNo?.trim())?.sapObdNo || '';
+        const res = await generateDemandDownloadQr({
+          matrix: m,
+          obdNo: obd,
+          logisticsMeta: demandMeta[m.demandId],
+        });
+        const url =
+          res.dataUrl ||
+          (res.modules.length > 0 ? renderModulesToSvgDataUrl(res.modules, 2) : '');
+        return [m.demandId, url] as const;
+      })
+    ).then((pairs) => {
+      if (cancelled) return;
+      const next: Record<string, string> = {};
+      for (const [id, url] of pairs) {
+        if (url) next[id] = url;
+      }
+      setQrMap(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, visibleMatrices, archive, demandMeta]);
+
+  if (!open) return null;
+
+  return (
+    <div className="gd-print-modal-root fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="gd-print-modal-dialog bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
+        <div className="no-print px-5 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <QrCode className="w-4 h-4 text-blue-700" />
+            <h2 className="text-sm font-semibold text-slate-900">
+              Batch A5 Driver Gate Challans ({visibleMatrices.length} Trucks)
+            </h2>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setFilterMode('TODAY')}
+                className={`px-2.5 py-1 rounded font-medium ${
+                  filterMode === 'TODAY' ? 'bg-slate-900 text-white' : 'text-slate-700'
+                }`}
+              >
+                Today
+              </button>
+              <button
+                type="button"
+                onClick={() => setFilterMode('ALL')}
+                className={`px-2.5 py-1 rounded font-medium ${
+                  filterMode === 'ALL' ? 'bg-slate-900 text-white' : 'text-slate-700'
+                }`}
+              >
+                All ({matrices.length})
+              </button>
+            </div>
+            <button
+              type="button"
+              disabled={visibleMatrices.length === 0}
+              onClick={triggerIsolatedModalPrint}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-45"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Print All ({visibleMatrices.length}) Challans
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+              aria-label="Close Batch Challans"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="gd-print-modal-scroll p-5 overflow-y-auto space-y-6">
+          {visibleMatrices.length === 0 ? (
+            <div className="text-center py-10 text-xs text-slate-500">
+              No archived demands available to print.
+            </div>
+          ) : (
+            visibleMatrices.map((matrix) => {
+              const meta = demandMeta[matrix.demandId];
+              const obd =
+                archive.find((r) => r.demandId === matrix.demandId && r.sapObdNo?.trim())
+                  ?.sapObdNo || '';
+              const bars = encodeCode39Bars(`${matrix.vehicleNo}-${matrix.colorCode}`);
+              const maxBarX = bars.length > 0 ? bars[bars.length - 1].x + 2 : 100;
+              let totalBags = 0;
+              let totalKg = 0;
+              const stopLines = matrix.rows.map((row, idx) => {
+                let q = 0;
+                let kg = 0;
+                for (const p of matrix.products) {
+                  const v = Number(row.quantities[p.key]) || 0;
+                  if (v > 0) {
+                    q += v;
+                    const { kg: uKg } = parseUnitWeightKg(p.productDescription, defaultBagWeightKg);
+                    kg += v * uKg;
+                  }
+                }
+                totalBags += q;
+                totalKg += kg;
+                return {
+                  stopNo: idx + 1,
+                  agNo: row.agNo,
+                  drCode: row.drCode,
+                  salesOrder: row.salesOrder,
+                  partyName: row.partyName,
+                  route: row.route,
+                  bags: q,
+                  mt: kg / 1000,
+                };
+              });
+              const qrSrc = qrMap[matrix.demandId] || '';
+
+              return (
+                <div
+                  key={matrix.demandId}
+                  className="print-demand-page-break border-2 border-slate-800 rounded-lg p-4 space-y-3 text-xs bg-white text-slate-900"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-300 pb-3">
+                    <div className="space-y-1">
+                      <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
+                        DISPATCH GATE CHALLAN / TRIP SHEET
+                      </div>
+                      <div className="text-base font-bold font-mono-num text-slate-900">
+                        {matrix.vehicleNo}{' '}
+                        <span className="text-xs font-semibold px-2 py-0.5 rounded border border-slate-300 ml-1">
+                          {matrix.colorCode}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-700 font-mono-num">
+                        Demand: <strong>{matrix.demandId}</strong> · Date:{' '}
+                        <strong>{formatDisplayDate(matrix.dateTime)}</strong> · Route:{' '}
+                        <strong>{matrix.route || 'ALL'}</strong>
+                      </div>
+                      <div className="text-[11px] text-slate-700 font-mono-num">
+                        SAP OBD: <strong>{obd || 'PENDING PUNCH'}</strong> · LR/Gate Pass:{' '}
+                        <strong>{meta?.lrChallanNo || '—'}</strong>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <div className="text-center border border-slate-200 rounded p-1.5 bg-white">
+                        <svg viewBox={`0 0 ${maxBarX} 32`} className="w-32 h-8">
+                          {bars.map((b, i) => (
+                            <rect key={i} x={b.x} y={0} width={b.w} height={32} fill="#0f172a" />
+                          ))}
+                        </svg>
+                        <div className="text-[8px] font-mono-num tracking-widest mt-0.5 text-slate-700">
+                          *{matrix.vehicleNo}-{matrix.colorCode}*
+                        </div>
+                      </div>
+                      <div className="border border-slate-200 rounded p-1 bg-white text-center">
+                        {qrSrc ? (
+                          <img
+                            src={qrSrc}
+                            alt={`QR ${matrix.demandId}`}
+                            className="w-14 h-14 object-contain mx-auto"
+                          />
+                        ) : (
+                          <div className="w-14 h-14 flex items-center justify-center text-[9px] text-slate-400">
+                            QR
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-slate-50 border border-slate-200 rounded p-2 text-[11px]">
+                    <div>
+                      Driver: <strong>{meta?.driverName || '—'}</strong>
+                    </div>
+                    <div className="font-mono-num">
+                      Mobile: <strong>{meta?.driverMobile || '—'}</strong>
+                    </div>
+                    <div>
+                      Transporter: <strong>{meta?.transporterName || '—'}</strong>
+                    </div>
+                    <div className="font-mono-num">
+                      Total: <strong>{totalBags} Bags</strong> ·{' '}
+                      <strong>{(totalKg / 1000).toFixed(2)} MT</strong>
+                    </div>
+                  </div>
+
+                  <table className="w-full border-collapse text-[11px]">
+                    <thead>
+                      <tr className="bg-slate-900 text-white">
+                        <th className="px-2 py-1 text-left">Stop</th>
+                        <th className="px-2 py-1 text-left">AG / DR</th>
+                        <th className="px-2 py-1 text-left">Party Name</th>
+                        <th className="px-2 py-1 text-left">SO</th>
+                        <th className="px-2 py-1 text-right">Bags</th>
+                        <th className="px-2 py-1 text-right">MT</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-200">
+                      {stopLines.map((s) => (
+                        <tr key={`${matrix.demandId}_${s.stopNo}`}>
+                          <td className="px-2 py-1 font-mono-num font-bold">#{s.stopNo}</td>
+                          <td className="px-2 py-1 font-mono-num">
+                            {s.agNo || '—'} / {s.drCode}
+                          </td>
+                          <td className="px-2 py-1 font-medium">{s.partyName}</td>
+                          <td className="px-2 py-1 font-mono-num">{s.salesOrder || '—'}</td>
+                          <td className="px-2 py-1 text-right font-mono-num font-bold">{s.bags}</td>
+                          <td className="px-2 py-1 text-right font-mono-num">{s.mt.toFixed(2)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

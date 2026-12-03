@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
+  Camera,
   Check,
   CheckCircle2,
   Copy,
@@ -14,7 +15,7 @@ import {
   Table2,
   X,
 } from 'lucide-react';
-import { ArchiveRecord, DemandLogisticsMeta, DemandMatrixData } from '../types/demand';
+import { ArchiveRecord, DemandLogisticsMeta, DemandMatrixData, DockStageId } from '../types/demand';
 import { copyTextToClipboard } from '../utils/clipboard';
 import { computeMatrixWeightSummary, formatDisplayDate } from '../utils/demandEngine';
 import {
@@ -40,6 +41,7 @@ interface DemandQrDownloadModalProps {
   onToggleIncludeQrInExcel?: () => void;
   onDownloadExcelNow: (targetMatrix?: DemandMatrixData) => void | Promise<void>;
   onOpenDecodedQrDemand?: (decoded: DecodedQrDemand) => void;
+  onOpenCameraScanner?: () => void;
 }
 
 function triggerIsolatedModalPrint(): void {
@@ -76,6 +78,7 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
   onToggleIncludeQrInExcel,
   onDownloadExcelNow,
   onOpenDecodedQrDemand,
+  onOpenCameraScanner,
 }) => {
   const [qrState, setQrState] = useState<GeneratedDemandQr | null>(null);
   const [loading, setLoading] = useState(false);
@@ -432,23 +435,37 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
           </div>
 
           {/* Scan / Open Any QR Link Inside App */}
-          {onOpenDecodedQrDemand && (
-            <div className="no-print border-t border-slate-200 pt-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowScannerBox((v) => !v);
-                  setScanError(null);
-                }}
-                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 hover:text-blue-900"
-              >
-                <ScanLine className="w-3.5 h-3.5" />
-                {showScannerBox
-                  ? 'Hide QR Link / Scanner Decoder'
-                  : 'Scan / Paste QR Link to Open or Download Another Demand'}
-              </button>
+          {(onOpenDecodedQrDemand || onOpenCameraScanner) && (
+            <div className="no-print border-t border-slate-200 pt-3 flex flex-wrap items-center justify-between gap-2">
+              {onOpenCameraScanner && (
+                <button
+                  type="button"
+                  onClick={onOpenCameraScanner}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md"
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  Open Camera / Image QR Scanner
+                </button>
+              )}
+              {onOpenDecodedQrDemand && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowScannerBox((v) => !v);
+                    setScanError(null);
+                  }}
+                  className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 hover:text-blue-900"
+                >
+                  <ScanLine className="w-3.5 h-3.5" />
+                  {showScannerBox
+                    ? 'Hide Paste Link Box'
+                    : 'Paste QR Link / Token'}
+                </button>
+              )}
+            </div>
+          )}
 
-              {showScannerBox && (
+          {onOpenDecodedQrDemand && showScannerBox && (
                 <div className="mt-2 bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2">
                   <div className="text-[11px] text-slate-600">
                     2D QR Scanner se scan karein ya copied Demand QR link / token (`?qrd=...` ya `z_...`) paste karein:
@@ -477,8 +494,6 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
                     <div className="text-[11px] text-rose-700 font-medium">{scanError}</div>
                   )}
                 </div>
-              )}
-            </div>
           )}
         </div>
       </div>
@@ -489,9 +504,18 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
 /* =========================================================
    QR SCANNED LANDING MODAL (AUTO-TRIGGERS DOWNLOAD + FALLBACK TAP)
    ========================================================= */
+const QR_DOCK_STAGES: Array<{ id: DockStageId; label: string }> = [
+  { id: 'GATE_IN', label: 'Gate In' },
+  { id: 'LOADING', label: 'Loading' },
+  { id: 'KANTA', label: 'Kanta' },
+  { id: 'OUT', label: 'Out' },
+];
+
 interface QrScannedLandingModalProps {
   decoded: DecodedQrDemand | null;
   autoTriggered: boolean;
+  currentDockStage?: DockStageId;
+  onUpdateDockStage?: (demandId: string, stage: DockStageId) => void;
   onDownloadAgain: () => void;
   onLoadIntoDemandView: () => void;
   onDismiss: () => void;
@@ -500,6 +524,8 @@ interface QrScannedLandingModalProps {
 export const QrScannedLandingModal: React.FC<QrScannedLandingModalProps> = ({
   decoded,
   autoTriggered,
+  currentDockStage,
+  onUpdateDockStage,
   onDownloadAgain,
   onLoadIntoDemandView,
   onDismiss,
@@ -518,7 +544,7 @@ export const QrScannedLandingModal: React.FC<QrScannedLandingModalProps> = ({
               <div className="text-[11px] text-emerald-100">
                 {autoTriggered
                   ? 'Excel download automatic start ho gayi hai'
-                  : 'Demand download ke liye ready hai'}
+                  : 'Demand download & Gate update ke liye ready hai'}
               </div>
             </div>
           </div>
@@ -552,6 +578,38 @@ export const QrScannedLandingModal: React.FC<QrScannedLandingModalProps> = ({
               {obdNo ? ` · SAP OBD: ${obdNo}` : ''}
             </div>
           </div>
+
+          {onUpdateDockStage && (
+            <div className="bg-blue-50/70 border border-blue-200 rounded-lg p-3 space-y-2">
+              <div className="flex items-center justify-between text-[11px] font-semibold text-blue-950">
+                <span>1-Tap Gate / Dock Stage Update</span>
+                {currentDockStage && (
+                  <span className="px-1.5 py-0.5 bg-white border border-blue-200 rounded font-mono-num text-[10px]">
+                    Current: {currentDockStage}
+                  </span>
+                )}
+              </div>
+              <div className="grid grid-cols-4 gap-1.5">
+                {QR_DOCK_STAGES.map((st) => {
+                  const active = currentDockStage === st.id;
+                  return (
+                    <button
+                      key={st.id}
+                      type="button"
+                      onClick={() => onUpdateDockStage(matrix.demandId, st.id)}
+                      className={`px-2 py-1.5 rounded text-[11px] font-semibold border transition-colors ${
+                        active
+                          ? 'bg-emerald-700 text-white border-emerald-700'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-blue-100'
+                      }`}
+                    >
+                      {st.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           <div className="space-y-2">
             <button

@@ -7,21 +7,30 @@ import {
   DemandLogisticsMeta,
   DemandMatrixData,
   DispatchActivityEntry,
+  DispatchChannel,
+  DockStageId,
   FgDeductionMode,
   FgProductionReceipt,
   FgStockItem,
+  FreightSettlementRow,
   LiveFgBalanceRow,
   MillPipelineBatch,
   MultiTruckPackPlan,
+  PartialMaterialRow,
   PendingDiffChangeItem,
   PendingDiffSummary,
   PendingOrderBaselineItem,
   ReverseLoadingStop,
   RoutePlanLine,
   RouteStarvationRow,
+  SapBillingDemandMatch,
+  SapBillingExcelLine,
+  SapBillingQtyMismatch,
+  SapBillingReconcileResult,
   SapPunchLine,
   SkuSubstituteRule,
   TruckDowngradePreview,
+  TruckSplitCostComparison,
   VariantShortageInfo,
   VehicleDirectoryEntry,
   WorkspaceOpsConfig,
@@ -495,7 +504,11 @@ export function computePendingDiff(
 export interface WhatsAppParseResult {
   detectedRoute: string;
   detectedVehicleNo: string;
+  detectedChannel?: DispatchChannel;
+  detectedPosCode: string;
   extractedTokens: string[];
+  estimatedBags: number;
+  estimatedMt: number;
   matchedParties: Array<{
     token: string;
     drCode: string;
@@ -503,6 +516,7 @@ export interface WhatsAppParseResult {
     partyName: string;
     route: string;
     availQty: number;
+    availMt: number;
     hintQty: number | null;
   }>;
   unmatchedTokens: string[];
@@ -511,28 +525,54 @@ export interface WhatsAppParseResult {
 export function parseWhatsAppOrderMessage(
   rawText: string,
   cleanedData: CleanedOrderRow[],
-  archive: ArchiveRecord[]
+  archive: ArchiveRecord[],
+  options?: {
+    vehicleDirectory?: VehicleDirectoryEntry[];
+    defaultBagWeightKg?: number;
+  }
 ): WhatsAppParseResult {
   const txt = (rawText || '').trim();
+  const bagKg = options?.defaultBagWeightKg && options.defaultBagWeightKg > 0 ? options.defaultBagWeightKg : 50;
   if (!txt) {
     return {
       detectedRoute: '',
       detectedVehicleNo: '',
+      detectedPosCode: '',
       extractedTokens: [],
+      estimatedBags: 0,
+      estimatedMt: 0,
       matchedParties: [],
       unmatchedTokens: [],
     };
   }
 
-  // Detect optional vehicle number pattern (e.g. PB10AB1234, HR38X2211)
-  const vehMatch = txt.toUpperCase().match(/\b[A-Z]{2}\s*[- ]?\d{1,2}\s*[- ]?[A-Z]{1,3}\s*[- ]?\d{3,4}\b/);
-  const detectedVehicleNo = vehMatch ? vehMatch[0].replace(/[\s-]+/g, '') : '';
+  const upperTxt = txt.toUpperCase();
+
+  // Detect optional vehicle number pattern (e.g. PB10AB1234, HR38X2211) or 4-digit match in Vehicle Master
+  const vehMatch = upperTxt.match(/\b[A-Z]{2}\s*[- ]?\d{1,2}\s*[- ]?[A-Z]{1,3}\s*[- ]?\d{3,4}\b/);
+  let detectedVehicleNo = vehMatch ? vehMatch[0].replace(/[\s-]+/g, '') : '';
+  if (!detectedVehicleNo && options?.vehicleDirectory && options.vehicleDirectory.length > 0) {
+    const shortVeh = upperTxt.match(/\b(?:GAADI|TRUCK|VEH|TPT)\s*[:#-]?\s*(\d{4})\b/);
+    if (shortVeh) {
+      const tail = shortVeh[1];
+      const hit = options.vehicleDirectory.find((v) => v.vehicleNo.toUpperCase().endsWith(tail));
+      if (hit) detectedVehicleNo = hit.vehicleNo.toUpperCase();
+    }
+  }
 
   // Detect optional route mention (e.g. "Route R04" or "R-04")
-  const routeMatch = txt.toUpperCase().match(/\b(?:ROUTE\s*[:#-]?\s*)?(R[- ]?\d{1,3})\b/);
+  const routeMatch = upperTxt.match(/\b(?:ROUTE\s*[:#-]?\s*)?(R[- ]?\d{1,3})\b/);
   const detectedRoute = routeMatch ? routeMatch[1].replace(/\s+/g, '') : '';
 
-  // Index unplanned pending orders by DR, AG, SO
+  // Detect POS & Dispatch Channel hints
+  const posMatch = upperTxt.match(/\bPOS[- _]?(\d{2,6})\b/);
+  const detectedPosCode = posMatch ? `POS-${posMatch[1]}` : '';
+  let detectedChannel: DispatchChannel | undefined;
+  if (detectedPosCode || /\bPOS\b/.test(upperTxt)) detectedChannel = 'POS';
+  else if (/\bOPEN\s*MARKET\b|\bMARKET\b/.test(upperTxt)) detectedChannel = 'OPEN_MARKET';
+  else if (/\bSELF\s*PICKUP\b|\bTEMPO\b|\bEX[- ]?FACTORY\b/.test(upperTxt)) detectedChannel = 'SELF_PICKUP';
+
+  // Index unplanned pending orders by DR, AG, POS, SO
   const plannedMap = buildPlannedQtyMap(archive);
   interface PartyAvail {
     token: string;
@@ -541,6 +581,7 @@ export function parseWhatsAppOrderMessage(
     partyName: string;
     route: string;
     availQty: number;
+    availKg: number;
     sos: Set<string>;
   }
   const byToken = new Map<string, PartyAvail>();
@@ -566,26 +607,32 @@ export function parseWhatsAppOrderMessage(
     if (avail <= 0) continue;
 
     const ag = extractAgency(row.agency, row.partyName);
-    const pKey = dr || ag || row.partyName;
+    const pKey = dr || pos || ag || row.partyName;
+    const { kg } = parseUnitWeightKg(row.productDescription || row.productCode, bagKg);
     let entry = partyByKey.get(pKey);
     if (!entry) {
       entry = {
-        token: ag || dr,
+        token: ag || pos || dr,
         drCode: dr,
         agNo: ag,
         partyName: row.partyName,
         route: row.route,
         availQty: 0,
+        availKg: 0,
         sos: new Set<string>(),
       };
       partyByKey.set(pKey, entry);
       allParties.push(entry);
       if (dr) byToken.set(dr, entry);
-      if (ag) byToken.set(ag, entry);
+      if (ag) byToken.set(ag.toUpperCase(), entry);
+      if (pos) byToken.set(pos, entry);
     }
     entry.availQty += avail;
-    if (so) entry.sos.add(so);
-    if (so) byToken.set(so, entry);
+    entry.availKg += avail * kg;
+    if (so) {
+      entry.sos.add(so);
+      byToken.set(so, entry);
+    }
   }
 
   // Scan segments split by lines/commas/semicolons
@@ -594,20 +641,23 @@ export function parseWhatsAppOrderMessage(
   const matchedParties: WhatsAppParseResult['matchedParties'] = [];
   const unmatchedTokens: string[] = [];
   const seenKeys = new Set<string>();
+  const NOISE_WORDS = new Set(['GAADI', 'TRUCK', 'ROUTE', 'BAG', 'BAGS', 'UNIT', 'UNITS', 'QTY', 'OPEN', 'MARKET', 'SELF', 'PICKUP', 'URGENT', 'TODAY', 'MORNING', 'LOADING']);
 
   for (const seg of segments) {
-    const nums = seg.toUpperCase().match(/\b(?:DR|AG|SO)?[- ]?[A-Z0-9]{2,14}\b/g) || [];
-    // Check for explicit qty hint like "80 bag" or "- 80"
+    const nums = seg.toUpperCase().match(/\b(?:DR|AG|SO|POS)?[- ]?[A-Z0-9]{2,14}\b/g) || [];
     const qtyMatch = seg.match(/(?:[-:=]|ko|qty)\s*(\d{1,4})\s*(?:bag|bags|unit|b)?\b/i);
     const hintQty = qtyMatch ? Number(qtyMatch[1]) : null;
 
     let segMatched = false;
     for (const rawTok of nums) {
-      const cleanTok = rawTok.replace(/^(DR|AG|SO)[- ]?/i, '').trim().toUpperCase();
-      if (detectedVehicleNo && cleanTok === detectedVehicleNo) continue;
+      const upRaw = rawTok.trim().toUpperCase();
+      if (NOISE_WORDS.has(upRaw)) continue;
+      const cleanTok = upRaw.replace(/^(DR|AG|SO)[- ]?/i, '').trim();
+      if (detectedVehicleNo && cleanTok.replace(/[\s-]+/g, '') === detectedVehicleNo) continue;
+      if (detectedRoute && upRaw.replace(/\s+/g, '') === detectedRoute) continue;
       if (detectedRoute && cleanTok === detectedRoute.replace(/^R-?/, '')) continue;
 
-      const cand = byToken.get(rawTok.toUpperCase()) || byToken.get(cleanTok);
+      const cand = byToken.get(upRaw) || byToken.get(cleanTok);
       if (cand) {
         const uk = cand.drCode || cand.agNo || cand.partyName;
         if (!seenKeys.has(uk)) {
@@ -620,19 +670,19 @@ export function parseWhatsAppOrderMessage(
             partyName: cand.partyName,
             route: cand.route,
             availQty: cand.availQty,
+            availMt: Math.round((cand.availKg / 1000) * 100) / 100,
             hintQty,
           });
         }
         segMatched = true;
-        break;
       }
     }
 
     if (!segMatched) {
-      // Try space-separated multi-token line e.g. "801 804 815"
       const plainCodes = seg.match(/\b\d{2,10}\b/g) || [];
       let anyHit = false;
       for (const code of plainCodes) {
+        if (detectedVehicleNo && detectedVehicleNo.endsWith(code)) continue;
         const cand = byToken.get(code.toUpperCase());
         if (cand) {
           const uk = cand.drCode || cand.agNo || cand.partyName;
@@ -646,20 +696,20 @@ export function parseWhatsAppOrderMessage(
               partyName: cand.partyName,
               route: cand.route,
               availQty: cand.availQty,
+              availMt: Math.round((cand.availKg / 1000) * 100) / 100,
               hintQty: null,
             });
           }
           anyHit = true;
         } else if (!hintQty || Number(code) !== hintQty) {
-          if (code.length >= 3 && !unmatchedTokens.includes(code)) {
+          if (code.length >= 2 && !unmatchedTokens.includes(code)) {
             unmatchedTokens.push(code);
           }
         }
       }
-      if (!anyHit && plainCodes.length === 0 && !detectedRoute && !detectedVehicleNo) {
-        // Fallback: partial party name match
+      if (!anyHit && plainCodes.length === 0) {
         const low = seg.toLowerCase();
-        if (low.length >= 4) {
+        if (low.length >= 4 && !NOISE_WORDS.has(seg.toUpperCase())) {
           const byName = allParties.find((p) => p.partyName.toLowerCase().includes(low));
           if (byName) {
             const uk = byName.drCode || byName.agNo || byName.partyName;
@@ -673,6 +723,7 @@ export function parseWhatsAppOrderMessage(
                 partyName: byName.partyName,
                 route: byName.route,
                 availQty: byName.availQty,
+                availMt: Math.round((byName.availKg / 1000) * 100) / 100,
                 hintQty,
               });
             }
@@ -682,10 +733,18 @@ export function parseWhatsAppOrderMessage(
     }
   }
 
+  const estimatedBags = matchedParties.reduce((s, m) => s + m.availQty, 0);
+  const estimatedMt =
+    Math.round(matchedParties.reduce((s, m) => s + m.availMt, 0) * 100) / 100;
+
   return {
     detectedRoute,
     detectedVehicleNo,
+    detectedChannel,
+    detectedPosCode,
     extractedTokens,
+    estimatedBags,
+    estimatedMt,
     matchedParties,
     unmatchedTokens,
   };
@@ -1877,3 +1936,678 @@ export function computeElapsedLabel(iso?: string): string {
   const mins = diffMin % 60;
   return `${hrs}h ${mins}m`;
 }
+
+/* =========================================================
+   12. 1-CLICK WHATSAPP SHARE, UNDER-LOAD TOPUP & BACKORDER SLIP
+   ========================================================= */
+
+export function normalizeIndianPhoneForWhatsApp(rawPhone: string): string {
+  const digits = (rawPhone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10) return `91${digits}`;
+  if (digits.length === 11 && digits.startsWith('0')) return `91${digits.slice(1)}`;
+  if (digits.length >= 11 && digits.length <= 15) return digits;
+  return '';
+}
+
+export function buildWhatsAppShareUrl(rawPhone: string, message: string): string {
+  const normalized = normalizeIndianPhoneForWhatsApp(rawPhone);
+  const encoded = encodeURIComponent(message);
+  return normalized ? `https://wa.me/${normalized}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+}
+
+export interface UnderLoadTopupCandidate {
+  token: string;
+  agNo: string;
+  drCode: string;
+  partyName: string;
+  route: string;
+  isSameRoute: boolean;
+  isAdjacentRoute: boolean;
+  availBags: number;
+  availMt: number;
+  fitScore: number;
+}
+
+export function suggestUnderLoadTopupParties(params: {
+  cleanedData: CleanedOrderRow[];
+  archive: ArchiveRecord[];
+  excludedDrTokens: string[];
+  capacityMt: number;
+  currentMt: number;
+  routeFilter?: string;
+  adjacentRoutePairs?: AdjacentRoutePair[];
+  defaultBagWeightKg?: number;
+  agencyRules?: Record<string, AgencyRule>;
+  maxResults?: number;
+}): UnderLoadTopupCandidate[] {
+  const {
+    cleanedData,
+    archive,
+    excludedDrTokens,
+    capacityMt,
+    currentMt,
+    routeFilter = '',
+    adjacentRoutePairs = [],
+    defaultBagWeightKg = 50,
+    agencyRules = {},
+    maxResults = 6,
+  } = params;
+
+  const freeMt = capacityMt - currentMt;
+  if (capacityMt <= 0 || freeMt < 0.35 || currentMt / capacityMt >= 0.9) return [];
+
+  const excludedSet = new Set(excludedDrTokens.map((t) => t.trim().toUpperCase()).filter(Boolean));
+  const plannedMap = buildPlannedQtyMap(archive);
+
+  const routeUpper = routeFilter.trim().toUpperCase();
+  const adjacentRoutesSet = new Set<string>();
+  if (routeUpper && routeUpper !== 'ALL') {
+    for (const pair of adjacentRoutePairs) {
+      const a = pair.routeA.trim().toUpperCase();
+      const b = pair.routeB.trim().toUpperCase();
+      if (a === routeUpper && b) adjacentRoutesSet.add(b);
+      if (b === routeUpper && a) adjacentRoutesSet.add(a);
+    }
+  }
+
+  const byParty = new Map<
+    string,
+    {
+      token: string;
+      agNo: string;
+      drCode: string;
+      partyName: string;
+      route: string;
+      availBags: number;
+      availKg: number;
+    }
+  >();
+
+  for (const row of cleanedData) {
+    const open = Number(row.openQuantity) || 0;
+    if (open <= 0) continue;
+    const drUpper = (row.drCode || '').trim().toUpperCase();
+    const soUpper = (row.salesOrder || '').trim().toUpperCase();
+    const matUpper = (row.productCode || '').trim().toUpperCase();
+    const posUpper = (row.posCode || '').trim().toUpperCase();
+    const agNo = extractAgency(row.agency, row.partyName);
+    if (
+      (drUpper && excludedSet.has(drUpper)) ||
+      (posUpper && excludedSet.has(posUpper)) ||
+      (agNo && excludedSet.has(agNo.toUpperCase()))
+    ) {
+      continue;
+    }
+    if (drUpper && agencyRules[drUpper]?.status === 'HOLD') continue;
+
+    const key = buildOrderPlanKey(
+      drUpper,
+      soUpper,
+      matUpper,
+      row.agency,
+      posUpper,
+      row.partyName
+    );
+    const already = key ? plannedMap.get(key) || 0 : 0;
+    let avail = 0;
+    if (already >= open) {
+      if (key) plannedMap.set(key, already - open);
+    } else {
+      avail = open - already;
+      if (key) plannedMap.set(key, 0);
+    }
+    if (avail <= 0) continue;
+
+    const pKey = drUpper || posUpper || agNo.toUpperCase() || row.partyName.trim().toUpperCase();
+    if (!pKey) continue;
+    const { kg } = parseUnitWeightKg(row.productDescription, defaultBagWeightKg);
+    const existing = byParty.get(pKey);
+    if (existing) {
+      existing.availBags += avail;
+      existing.availKg += avail * kg;
+      if (!existing.agNo && agNo) existing.agNo = agNo;
+    } else {
+      byParty.set(pKey, {
+        token: agNo || posUpper || row.drCode.trim() || row.salesOrder.trim(),
+        agNo,
+        drCode: row.drCode.trim(),
+        partyName: row.partyName.trim(),
+        route: row.route.trim(),
+        availBags: avail,
+        availKg: avail * kg,
+      });
+    }
+  }
+
+  const candidates: UnderLoadTopupCandidate[] = [];
+  for (const item of byParty.values()) {
+    const availMt = item.availKg / 1000;
+    if (availMt <= 0.1 || availMt > freeMt * 1.12) continue;
+
+    const itemRouteUpper = item.route.trim().toUpperCase();
+    const isSameRoute =
+      !routeUpper ||
+      routeUpper === 'ALL' ||
+      routeMatches(item.route, routeFilter);
+    const isAdjacentRoute = !isSameRoute && adjacentRoutesSet.has(itemRouteUpper);
+    if (routeUpper && routeUpper !== 'ALL' && !isSameRoute && !isAdjacentRoute) {
+      continue;
+    }
+
+    const isPriority = agencyRules[item.drCode.toUpperCase()]?.status === 'PRIORITY';
+    // Prefer same-route parties that fill close to freeMt without exceeding it
+    const overshootPenalty = availMt > freeMt ? (availMt - freeMt) * 3 : 0;
+    const fitDiff = Math.abs(freeMt - availMt);
+    const fitScore =
+      (isSameRoute ? 100 : 45) +
+      (isPriority ? 25 : 0) +
+      Math.max(0, 30 - fitDiff * 6) -
+      overshootPenalty * 10;
+
+    candidates.push({
+      token: item.token,
+      agNo: item.agNo,
+      drCode: item.drCode,
+      partyName: item.partyName,
+      route: item.route,
+      isSameRoute,
+      isAdjacentRoute,
+      availBags: item.availBags,
+      availMt,
+      fitScore,
+    });
+  }
+
+  return candidates.sort((a, b) => b.fitScore - a.fitScore).slice(0, maxResults);
+}
+
+export function buildBatchBackorderSummaryText(rows: PartialMaterialRow[]): string {
+  if (rows.length === 0) return '';
+  const byParty = new Map<string, { partyName: string; drCode: string; lines: PartialMaterialRow[] }>();
+  for (const r of rows) {
+    const k = `${r.drCode}||${r.partyName}`;
+    const existing = byParty.get(k);
+    if (existing) {
+      existing.lines.push(r);
+    } else {
+      byParty.set(k, { partyName: r.partyName, drCode: r.drCode, lines: [r] });
+    }
+  }
+
+  const blocks: string[] = [
+    `*GAADIDISPATCH BACKORDER / SHORT MATERIAL NOTICE (${byParty.size} Parties)*`,
+    '----------------------------------------',
+  ];
+  for (const grp of byParty.values()) {
+    blocks.push(`*${grp.partyName}* (${grp.drCode || '-'})`);
+    for (const ln of grp.lines) {
+      blocks.push(
+        `  • SO ${ln.salesOrder || '-'} [${ln.vehicleNo}]: ${ln.productDescription} — Planned ${ln.plannedQty}/${ln.originalPendingQty} bags | *Balance: ${ln.reducedQty} bags*${ln.reason ? ` (${ln.reason})` : ''}`
+      );
+    }
+  }
+  return blocks.join('\n');
+}
+
+/* =========================================================
+   13. SAP VL06O / BILLING EXCEL AUTO-RECONCILER
+   ========================================================= */
+
+export function reconcileSapBillingAgainstArchive(
+  sapLines: SapBillingExcelLine[],
+  archive: ArchiveRecord[],
+  fileName: string
+): SapBillingReconcileResult {
+  const bySoMat = new Map<string, { obds: Set<string>; qty: number }>();
+  const bySo = new Map<string, { obds: Set<string>; qty: number }>();
+  const byDrMat = new Map<string, { obds: Set<string>; qty: number }>();
+
+  const matchedRowIndices = new Set<number>();
+
+  for (const s of sapLines) {
+    const so = (s.salesOrder || '').trim().toUpperCase();
+    const dr = (s.drCode || '').trim().toUpperCase();
+    const normMat = normalizeSkuKey(s.materialCode);
+    const obd = (s.obdNo || '').trim().toUpperCase();
+    const qty = Math.max(0, Number(s.billedQty) || 0);
+
+    if (so && normMat) {
+      const k = `${so}||${normMat}`;
+      const prev = bySoMat.get(k) || { obds: new Set<string>(), qty: 0 };
+      if (obd) prev.obds.add(obd);
+      prev.qty += qty;
+      bySoMat.set(k, prev);
+    }
+    if (so) {
+      const prev = bySo.get(so) || { obds: new Set<string>(), qty: 0 };
+      if (obd) prev.obds.add(obd);
+      prev.qty += qty;
+      bySo.set(so, prev);
+    }
+    if (dr && normMat) {
+      const k = `${dr}||${normMat}`;
+      const prev = byDrMat.get(k) || { obds: new Set<string>(), qty: 0 };
+      if (obd) prev.obds.add(obd);
+      prev.qty += qty;
+      byDrMat.set(k, prev);
+    }
+  }
+
+  // Group archive by demandId and also aggregate per SO+Material inside each demand
+  const demandBuckets = new Map<
+    string,
+    {
+      demandId: string;
+      vehicleNo: string;
+      colorCode: string;
+      route: string;
+      status: string;
+      existingObd: string;
+      records: ArchiveRecord[];
+    }
+  >();
+
+  for (const rec of archive) {
+    const did = (rec.demandId || '').trim();
+    if (!did) continue;
+    let b = demandBuckets.get(did);
+    if (!b) {
+      b = {
+        demandId: did,
+        vehicleNo: rec.vehicleNo,
+        colorCode: rec.colorCode,
+        route: rec.route,
+        status: rec.status || 'Planned',
+        existingObd: rec.sapObdNo || '',
+        records: [],
+      };
+      demandBuckets.set(did, b);
+    }
+    if (rec.sapObdNo && !b.existingObd) b.existingObd = rec.sapObdNo;
+    b.records.push(rec);
+  }
+
+  const matchedKeysUsed = new Set<string>();
+  const demandMatches: SapBillingDemandMatch[] = [];
+  const mismatches: SapBillingQtyMismatch[] = [];
+
+  demandBuckets.forEach((b) => {
+    const lineGroups = new Map<
+      string,
+      {
+        salesOrder: string;
+        drCode: string;
+        partyName: string;
+        materialCode: string;
+        productDescription: string;
+        normMat: string;
+        plannedQty: number;
+      }
+    >();
+
+    for (const r of b.records) {
+      const so = (r.salesOrder || '').trim().toUpperCase();
+      const dr = (r.drCode || '').trim().toUpperCase();
+      const normMat = normalizeSkuKey(r.materialCode);
+      const gk = `${so}||${dr}||${normMat}`;
+      const existing = lineGroups.get(gk);
+      if (!existing) {
+        lineGroups.set(gk, {
+          salesOrder: so,
+          drCode: dr,
+          partyName: r.partyName,
+          materialCode: r.materialCode,
+          productDescription: r.productDescription,
+          normMat,
+          plannedQty: Number(r.qty) || 0,
+        });
+      } else {
+        existing.plannedQty += Number(r.qty) || 0;
+      }
+    }
+
+    const obdsForDemand = new Set<string>();
+    let matchedLines = 0;
+    let totalPlanned = 0;
+    let totalBilled = 0;
+    let anyMismatch = false;
+
+    lineGroups.forEach((lg) => {
+      totalPlanned += lg.plannedQty;
+      const soMatKey = lg.salesOrder && lg.normMat ? `${lg.salesOrder}||${lg.normMat}` : '';
+      const drMatKey = lg.drCode && lg.normMat ? `${lg.drCode}||${lg.normMat}` : '';
+
+      let hit: { obds: Set<string>; qty: number } | undefined;
+      if (soMatKey && bySoMat.has(soMatKey)) {
+        hit = bySoMat.get(soMatKey);
+        matchedKeysUsed.add(`SOMAT:${soMatKey}`);
+      } else if (lg.salesOrder && bySo.has(lg.salesOrder)) {
+        hit = bySo.get(lg.salesOrder);
+        matchedKeysUsed.add(`SO:${lg.salesOrder}`);
+      } else if (drMatKey && byDrMat.has(drMatKey)) {
+        hit = byDrMat.get(drMatKey);
+        matchedKeysUsed.add(`DRMAT:${drMatKey}`);
+      }
+
+      if (hit) {
+        matchedLines += 1;
+        hit.obds.forEach((o) => obdsForDemand.add(o));
+        totalBilled += hit.qty;
+        if (hit.qty > 0 && hit.qty !== lg.plannedQty) {
+          anyMismatch = true;
+          mismatches.push({
+            demandId: b.demandId,
+            vehicleNo: b.vehicleNo,
+            colorCode: b.colorCode,
+            salesOrder: lg.salesOrder,
+            drCode: lg.drCode,
+            partyName: lg.partyName,
+            materialCode: lg.materialCode,
+            productDescription: lg.productDescription,
+            plannedQty: lg.plannedQty,
+            sapBilledQty: hit.qty,
+            diffQty: hit.qty - lg.plannedQty,
+            obdNo: Array.from(hit.obds).join(', '),
+          });
+        }
+      }
+    });
+
+    if (matchedLines > 0) {
+      demandMatches.push({
+        demandId: b.demandId,
+        vehicleNo: b.vehicleNo,
+        colorCode: b.colorCode,
+        route: b.route,
+        currentStatus: b.status,
+        existingObdNo: b.existingObd,
+        suggestedObdNos: Array.from(obdsForDemand),
+        matchedLines,
+        totalLines: lineGroups.size,
+        plannedQty: totalPlanned,
+        sapBilledQty: totalBilled,
+        hasMismatch: anyMismatch,
+      });
+    }
+  });
+
+  sapLines.forEach((s, i) => {
+    const so = (s.salesOrder || '').trim().toUpperCase();
+    const dr = (s.drCode || '').trim().toUpperCase();
+    const normMat = normalizeSkuKey(s.materialCode);
+    if (
+      matchedKeysUsed.has(`SOMAT:${so}||${normMat}`) ||
+      matchedKeysUsed.has(`SO:${so}`) ||
+      matchedKeysUsed.has(`DRMAT:${dr}||${normMat}`)
+    ) {
+      matchedRowIndices.add(i);
+    }
+  });
+
+  const unmatchedSapRows = sapLines.filter((_, i) => !matchedRowIndices.has(i));
+  const readyToPunchCount = demandMatches.filter(
+    (d) => d.suggestedObdNos.length > 0 && !d.existingObdNo
+  ).length;
+
+  return {
+    fileName,
+    totalSapRows: sapLines.length,
+    demandMatches,
+    readyToPunchCount,
+    mismatches,
+    unmatchedSapRows,
+  };
+}
+
+/* =========================================================
+   14. TRANSPORTER FREIGHT & KANTA SETTLEMENT LEDGER
+   ========================================================= */
+
+export function buildTransporterFreightLedger(params: {
+  archive: ArchiveRecord[];
+  demandMeta: Record<string, DemandLogisticsMeta>;
+  vehicleDirectory: VehicleDirectoryEntry[];
+  defaultBagWeightKg?: number;
+}): FreightSettlementRow[] {
+  const bagKg = params.defaultBagWeightKg && params.defaultBagWeightKg > 0 ? params.defaultBagWeightKg : 50;
+  const dirByVeh = new Map<string, VehicleDirectoryEntry>();
+  for (const v of params.vehicleDirectory) {
+    const k = v.vehicleNo.trim().toUpperCase();
+    if (k && !dirByVeh.has(k)) dirByVeh.set(k, v);
+  }
+
+  const byDemand = new Map<
+    string,
+    {
+      demandId: string;
+      dateTime: string;
+      vehicleNo: string;
+      colorCode: string;
+      route: string;
+      sapObdNo: string;
+      totalBags: number;
+      totalKg: number;
+    }
+  >();
+
+  for (const rec of params.archive) {
+    const did = (rec.demandId || '').trim();
+    if (!did) continue;
+    const q = Number(rec.qty) || 0;
+    const { kg } = parseUnitWeightKg(rec.productDescription || rec.materialCode, bagKg);
+    let b = byDemand.get(did);
+    if (!b) {
+      b = {
+        demandId: did,
+        dateTime: rec.dateTime,
+        vehicleNo: (rec.vehicleNo || '').trim().toUpperCase(),
+        colorCode: (rec.colorCode || '').trim().toUpperCase(),
+        route: (rec.route || '').trim(),
+        sapObdNo: rec.sapObdNo || '',
+        totalBags: 0,
+        totalKg: 0,
+      };
+      byDemand.set(did, b);
+    }
+    b.totalBags += q;
+    b.totalKg += q * kg;
+    if (rec.sapObdNo && !b.sapObdNo) b.sapObdNo = rec.sapObdNo;
+    if (rec.route && b.route && rec.route !== b.route && b.route !== 'MULTI') {
+      b.route = 'MULTI';
+    } else if (rec.route && !b.route) {
+      b.route = rec.route;
+    }
+  }
+
+  const rows: FreightSettlementRow[] = [];
+  byDemand.forEach((b) => {
+    const meta = params.demandMeta[b.demandId];
+    const dir = dirByVeh.get(b.vehicleNo);
+    const plannedMt = Math.round((b.totalKg / 1000) * 100) / 100;
+    const kantaNetMt = Math.max(0, Number(meta?.kantaNetMt) || 0);
+    const varianceKg = kantaNetMt > 0 ? Math.round((kantaNetMt - plannedMt) * 1000) : 0;
+
+    const masterSuggestedFreight = dir
+      ? dir.freightMode === 'PER_MT'
+        ? Math.round((Number(dir.freightRate) || 0) * (kantaNetMt > 0 ? kantaNetMt : plannedMt))
+        : Math.round(Number(dir.freightRate) || 0)
+      : 0;
+
+    const baseFreight =
+      meta?.freightAmount !== undefined && Number(meta.freightAmount) > 0
+        ? Math.round(Number(meta.freightAmount))
+        : masterSuggestedFreight;
+    const detentionHours = Math.max(0, Number(meta?.detentionHours) || 0);
+    const detentionCharge = Math.max(0, Math.round(Number(meta?.detentionCharge) || 0));
+    const freightAdjustment = Math.round(Number(meta?.freightAdjustment) || 0);
+    const netPayable = Math.max(0, baseFreight + detentionCharge + freightAdjustment);
+
+    rows.push({
+      demandId: b.demandId,
+      dateTime: b.dateTime,
+      vehicleNo: b.vehicleNo,
+      colorCode: b.colorCode,
+      route: b.route || 'ALL',
+      transporterName: meta?.transporterName || dir?.transporterName || '',
+      driverName: meta?.driverName || dir?.driverName || '',
+      driverMobile: meta?.driverMobile || dir?.driverMobile || '',
+      lrChallanNo: meta?.lrChallanNo || '',
+      kantaSlipNo: meta?.kantaSlipNo || '',
+      dockStage: meta?.dockStage || 'PLANNED',
+      sapObdNo: b.sapObdNo,
+      totalBags: b.totalBags,
+      plannedMt,
+      kantaNetMt,
+      varianceKg,
+      baseFreight,
+      masterSuggestedFreight,
+      detentionHours,
+      detentionCharge,
+      freightAdjustment,
+      netPayable,
+      settlementStatus: meta?.freightSettlementStatus || 'PENDING',
+      freightBillNo: meta?.freightBillNo || '',
+      remarks: meta?.remarks || '',
+    });
+  });
+
+  return rows.reverse();
+}
+
+/* =========================================================
+   15. 1 HEAVY TRUCK vs 2 MINI TRUCKS COST & SPLIT OPTIMIZER
+   ========================================================= */
+
+export function compareHeavyVsSplitTruckOptions(params: {
+  totalMt: number;
+  totalBags: number;
+  heavyCapMt?: number;
+  smallCapMt?: number;
+  heavyFreightInr?: number;
+  smallFreightEachInr?: number;
+}): TruckSplitCostComparison {
+  const totalMt = Math.max(0, Number(params.totalMt) || 0);
+  const totalBags = Math.max(0, Number(params.totalBags) || 0);
+  const heavyCapMt = Math.max(1, Number(params.heavyCapMt) || 16);
+  const smallCapMt = Math.max(1, Number(params.smallCapMt) || 9);
+  const heavyFreight = Math.max(0, Math.round(Number(params.heavyFreightInr) || 14500));
+  const smallFreightEach = Math.max(0, Math.round(Number(params.smallFreightEachInr) || 9200));
+
+  const heavyUtil = Math.round((totalMt / heavyCapMt) * 100);
+  const heavyOverload = Math.max(0, Math.round((totalMt - heavyCapMt) * 100) / 100);
+  const heavyCostPerMt = totalMt > 0 ? Math.round(heavyFreight / totalMt) : 0;
+  const heavyCostPerBag = totalBags > 0 ? Math.round((heavyFreight / totalBags) * 10) / 10 : 0;
+
+  const smallTrucksNeeded = Math.max(2, Math.ceil((totalMt || 0.01) / smallCapMt));
+  const totalSplitCap = smallTrucksNeeded * smallCapMt;
+  const splitUtil = totalSplitCap > 0 ? Math.round((totalMt / totalSplitCap) * 100) : 0;
+  const splitFreightTotal = smallTrucksNeeded * smallFreightEach;
+  const splitCostPerMt = totalMt > 0 ? Math.round(splitFreightTotal / totalMt) : 0;
+  const splitCostPerBag = totalBags > 0 ? Math.round((splitFreightTotal / totalBags) * 10) / 10 : 0;
+
+  const heavyIsOverloaded = heavyOverload > 0.05;
+  let recommended: TruckSplitCostComparison['recommended'] = 'HEAVY';
+  let savingsInr = Math.abs(splitFreightTotal - heavyFreight);
+  let reason = '';
+
+  if (heavyIsOverloaded) {
+    recommended = 'SPLIT';
+    reason = `1 Heavy (${heavyCapMt}T) +${heavyOverload.toFixed(2)} MT overload hai; ${smallTrucksNeeded} × ${smallCapMt}T trucks legal fit (${splitUtil}% util) denge.`;
+  } else if (splitFreightTotal < heavyFreight) {
+    recommended = 'SPLIT';
+    reason = `${smallTrucksNeeded} × ${smallCapMt}T trucks ₹${savingsInr.toLocaleString()} sasta pad raha hai (₹${splitCostPerBag}/bag vs ₹${heavyCostPerBag}/bag).`;
+  } else if (heavyFreight < splitFreightTotal) {
+    recommended = 'HEAVY';
+    reason = `1 Heavy (${heavyCapMt}T) ₹${savingsInr.toLocaleString()} bachat karta hai (₹${heavyCostPerBag}/bag vs ₹${splitCostPerBag}/bag, ${heavyUtil}% load).`;
+  } else {
+    recommended = 'TIE';
+    savingsInr = 0;
+    reason = `Dono options lagbhag barabar freight (₹${heavyFreight.toLocaleString()}) par hain.`;
+  }
+
+  return {
+    totalMt: Math.round(totalMt * 100) / 100,
+    totalBags,
+    heavyOption: {
+      label: `1 × ${heavyCapMt}T Truck`,
+      trucksCount: 1,
+      capacityMtEach: heavyCapMt,
+      utilizationPct: heavyUtil,
+      isOverloaded: heavyIsOverloaded,
+      overloadMt: heavyOverload,
+      estimatedFreightInr: heavyFreight,
+      costPerMtInr: heavyCostPerMt,
+      costPerBagInr: heavyCostPerBag,
+    },
+    splitOption: {
+      label: `${smallTrucksNeeded} × ${smallCapMt}T Chhoti Gaadi`,
+      trucksCount: smallTrucksNeeded,
+      capacityMtEach: smallCapMt,
+      utilizationPct: splitUtil,
+      isOverloaded: false,
+      overloadMt: 0,
+      estimatedFreightInr: splitFreightTotal,
+      costPerMtInr: splitCostPerMt,
+      costPerBagInr: splitCostPerBag,
+    },
+    recommended,
+    savingsInr,
+    reason,
+  };
+}
+
+export function buildLoadingChecklistItems(params: {
+  matrix: DemandMatrixData;
+  materialSlocs: Record<string, string>;
+}): Array<{
+  checkKey: string;
+  loadStep: number;
+  dropStopNo: number;
+  sloc: string;
+  partyName: string;
+  drCode: string;
+  agNo: string;
+  materialCode: string;
+  productDescription: string;
+  qty: number;
+}> {
+  const stops = buildReverseLoadingPlan({
+    matrix: params.matrix,
+    materialSlocs: params.materialSlocs,
+  });
+  const flat: Array<{
+    checkKey: string;
+    loadStep: number;
+    dropStopNo: number;
+    sloc: string;
+    partyName: string;
+    drCode: string;
+    agNo: string;
+    materialCode: string;
+    productDescription: string;
+    qty: number;
+  }> = [];
+
+  for (const st of stops) {
+    const stopTag = st.drCode || st.agNo || String(st.dropStopNo);
+    for (const grp of st.slocGroups) {
+      for (const item of grp.items) {
+        flat.push({
+          checkKey: `${stopTag}::${item.materialCode.trim().toUpperCase()}`,
+          loadStep: st.loadStep,
+          dropStopNo: st.dropStopNo,
+          sloc: grp.sloc,
+          partyName: st.partyName,
+          drCode: st.drCode,
+          agNo: st.agNo,
+          materialCode: item.materialCode,
+          productDescription: item.productDescription,
+          qty: item.qty,
+        });
+      }
+    }
+  }
+  return flat;
+}
+

@@ -13,6 +13,8 @@ export type SheetTabId =
   | 'remaining_balance'
   | 'partial_materials'
   | 'dispatch_register'
+  | 'loading_floor'
+  | 'freight_ledger'
   | 'cleaned_data';
 
 export type DispatchChannel = 'STANDARD' | 'POS' | 'OPEN_MARKET' | 'SELF_PICKUP';
@@ -176,6 +178,14 @@ export interface DemandLogisticsMeta {
   holdForMillBatch?: boolean;
   holdMillEta?: string;
   freightAmount?: number;
+  detentionHours?: number;
+  detentionCharge?: number;
+  freightAdjustment?: number;
+  freightSettlementStatus?: 'PENDING' | 'APPROVED' | 'SETTLED';
+  freightBillNo?: string;
+  loadedChecklist?: Record<string, boolean>;
+  loadingStartedAt?: string;
+  kantaOverrideReason?: string;
   remarks?: string;
 }
 
@@ -788,6 +798,108 @@ export interface TruckDowngradePreview {
     qty: number;
     mt: number;
   }>;
+}
+
+export interface SapBillingExcelLine {
+  rowNum: number;
+  obdNo: string;
+  salesOrder: string;
+  drCode: string;
+  materialCode: string;
+  productDescription: string;
+  billedQty: number;
+  vehicleNo: string;
+}
+
+export interface SapBillingDemandMatch {
+  demandId: string;
+  vehicleNo: string;
+  colorCode: string;
+  route: string;
+  currentStatus: string;
+  existingObdNo: string;
+  suggestedObdNos: string[];
+  matchedLines: number;
+  totalLines: number;
+  plannedQty: number;
+  sapBilledQty: number;
+  hasMismatch: boolean;
+}
+
+export interface SapBillingQtyMismatch {
+  demandId: string;
+  vehicleNo: string;
+  colorCode: string;
+  salesOrder: string;
+  drCode: string;
+  partyName: string;
+  materialCode: string;
+  productDescription: string;
+  plannedQty: number;
+  sapBilledQty: number;
+  diffQty: number;
+  obdNo: string;
+}
+
+export interface SapBillingReconcileResult {
+  fileName: string;
+  totalSapRows: number;
+  demandMatches: SapBillingDemandMatch[];
+  readyToPunchCount: number;
+  mismatches: SapBillingQtyMismatch[];
+  unmatchedSapRows: SapBillingExcelLine[];
+}
+
+export type FreightSettlementStatus = 'PENDING' | 'APPROVED' | 'SETTLED';
+
+export interface FreightSettlementRow {
+  demandId: string;
+  dateTime: string;
+  vehicleNo: string;
+  colorCode: string;
+  route: string;
+  transporterName: string;
+  driverName: string;
+  driverMobile: string;
+  lrChallanNo: string;
+  kantaSlipNo: string;
+  dockStage: DockStageId;
+  sapObdNo: string;
+  totalBags: number;
+  plannedMt: number;
+  kantaNetMt: number;
+  varianceKg: number;
+  baseFreight: number;
+  masterSuggestedFreight: number;
+  detentionHours: number;
+  detentionCharge: number;
+  freightAdjustment: number;
+  netPayable: number;
+  settlementStatus: FreightSettlementStatus;
+  freightBillNo: string;
+  remarks: string;
+}
+
+export interface TruckSplitCostOption {
+  label: string;
+  trucksCount: number;
+  capacityMtEach: number;
+  utilizationPct: number;
+  isOverloaded: boolean;
+  overloadMt: number;
+  estimatedFreightInr: number;
+  costPerMtInr: number;
+  costPerBagInr: number;
+}
+
+export interface TruckSplitCostComparison {
+  totalMt: number;
+  totalBags: number;
+  heavyOption: TruckSplitCostOption;
+  splitOption: TruckSplitCostOption;
+  recommended: 'HEAVY' | 'SPLIT' | 'TIE';
+  savingsInr: number;
+  reason: string;
 }
 
 
