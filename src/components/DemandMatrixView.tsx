@@ -62,7 +62,11 @@ import {
   computeElapsedLabel,
   enrichVariantShortagesWithPipeline,
 } from '../utils/opsEngine';
-import { computeDemandQrFingerprint, generateDemandDownloadQr } from '../utils/demandQr';
+import {
+  computeDemandQrFingerprint,
+  generateDemandDownloadQr,
+  renderModulesToSvgDataUrl,
+} from '../utils/demandQr';
 import { CopyableValue, QuickCopyButton } from './CopyableValue';
 
 const TRUCK_CAPACITY_PRESETS = [0, 9, 12, 16, 20, 25, 30];
@@ -119,6 +123,8 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
   const [editingSoDraft, setEditingSoDraft] = useState('');
   const [inlineQrUrl, setInlineQrUrl] = useState('');
 
+  const [inlineQrError, setInlineQrError] = useState(false);
+
   useEffect(() => {
     setEditingSoRowIdx(null);
     setEditingSoDraft('');
@@ -132,9 +138,11 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
   useEffect(() => {
     if (!showUniqueQr || matrix.isMultiDemand) {
       setInlineQrUrl('');
+      setInlineQrError(false);
       return;
     }
     let cancelled = false;
+    setInlineQrError(false);
     const obd =
       archive.find(
         (r) =>
@@ -145,9 +153,21 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
       matrix,
       obdNo: obd,
       logisticsMeta,
-    }).then((res) => {
-      if (!cancelled) setInlineQrUrl(res.dataUrl || '');
-    });
+    })
+      .then((res) => {
+        if (cancelled) return;
+        const url =
+          res.dataUrl ||
+          (res.modules.length > 0 ? renderModulesToSvgDataUrl(res.modules, 2) : '');
+        setInlineQrUrl(url);
+        setInlineQrError(!url && Boolean(res.errorMessage));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setInlineQrUrl('');
+          setInlineQrError(true);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -308,20 +328,32 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
               className="font-mono-num font-bold"
             />
           </span>
-          {showUniqueQr && !matrix.isMultiDemand && inlineQrUrl && (
+          {showUniqueQr && !matrix.isMultiDemand && (inlineQrUrl || inlineQrError) && (
             <button
               type="button"
               onClick={onOpenQrDownload}
-              title={`Unique QR #${qrFingerprint} — Scan karne par yeh exact Demand (.xlsx) turant download ho jayegi`}
+              title={
+                inlineQrError
+                  ? `QR Limit exceeded — click to open Demand QR options`
+                  : `Unique QR #${qrFingerprint} — Scan karne par yeh exact Demand (.xlsx) turant download ho jayegi`
+              }
               className="inline-flex items-center gap-1.5 bg-white border border-slate-300 rounded px-1.5 py-1 text-left shadow-xs hover:border-blue-500 transition-colors"
             >
-              <img
-                src={inlineQrUrl}
-                alt={`QR ${matrix.demandId}`}
-                className="w-12 h-12 object-contain shrink-0"
-              />
+              {inlineQrUrl ? (
+                <img
+                  src={inlineQrUrl}
+                  alt={`QR ${matrix.demandId}`}
+                  className="w-12 h-12 object-contain shrink-0"
+                />
+              ) : (
+                <span className="w-12 h-12 flex items-center justify-center text-[9px] font-bold text-amber-700 bg-amber-50 rounded border border-amber-200 text-center leading-tight px-1">
+                  QR Limit
+                </span>
+              )}
               <span className="leading-tight text-[9px] text-slate-700 font-mono-num">
-                <span className="block font-bold text-slate-900">Scan → .xlsx</span>
+                <span className="block font-bold text-slate-900">
+                  {inlineQrUrl ? 'Scan → .xlsx' : 'QR Options'}
+                </span>
                 <span className="block text-slate-500">#{qrFingerprint}</span>
               </span>
             </button>

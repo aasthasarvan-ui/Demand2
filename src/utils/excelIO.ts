@@ -1771,15 +1771,19 @@ export async function exportSingleMatrixExcel(
         obdNo,
         logisticsMeta,
       });
-      if (qr.dataUrl) {
+      if (qr.dataUrl && qr.dataUrl.startsWith('data:image/png')) {
         const imgId = wb.addImage({
           base64: qr.dataUrl,
           extension: 'png',
         });
-        const qrCol = Math.max(9, 8 + matrix.products.length + 1.2);
+        // Place QR inside the top-right header zone (Alert/Remark column) so it stays within A4 Landscape print width
+        const qrCol = Math.max(9, 8 + matrix.products.length);
+        ws.getRow(1).height = Math.max(ws.getRow(1).height || 20, 26);
+        ws.getRow(2).height = Math.max(ws.getRow(2).height || 20, 26);
+        ws.getColumn(qrCol + 1).width = Math.max(ws.getColumn(qrCol + 1).width || 12, 16);
         ws.addImage(imgId, {
           tl: { col: qrCol, row: 0 },
-          ext: { width: 96, height: 96 },
+          ext: { width: 88, height: 88 },
         });
       }
     } catch {

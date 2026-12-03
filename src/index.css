@@ -393,4 +393,37 @@ html.dark thead tr.bg-\[\#1F4E78\] {
     break-inside: avoid;
     page-break-inside: avoid;
   }
+
+  /* Clean modal print isolation (Print QR Card / Print A5 Driver Challan) */
+  body.gd-printing-modal #root > *:not(.gd-print-modal-root),
+  body.gd-printing-modal .gd-app-shell > *:not(.gd-print-modal-root) {
+    display: none !important;
+  }
+
+  body.gd-printing-modal .gd-print-modal-root {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    display: block !important;
+    backdrop-filter: none !important;
+  }
+
+  body.gd-printing-modal .gd-print-modal-dialog {
+    position: static !important;
+    max-width: none !important;
+    max-height: none !important;
+    width: 100% !important;
+    overflow: visible !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+  }
+
+  body.gd-printing-modal .gd-print-modal-scroll {
+    overflow: visible !important;
+    max-height: none !important;
+    padding: 0 !important;
+  }
 }

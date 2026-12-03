@@ -1,13 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import {
+  AlertCircle,
   Check,
   CheckCircle2,
   Copy,
   Download,
   FileSpreadsheet,
   Image as ImageIcon,
+  Link2,
   Printer,
   QrCode,
+  ScanLine,
   Table2,
   X,
 } from 'lucide-react';
@@ -17,9 +20,11 @@ import { computeMatrixWeightSummary, formatDisplayDate } from '../utils/demandEn
 import {
   computeDemandQrFingerprint,
   DecodedQrDemand,
+  decodeQrDemandToken,
   downloadDemandQrPngCard,
   generateDemandDownloadQr,
   GeneratedDemandQr,
+  renderModulesToSvgDataUrl,
 } from '../utils/demandQr';
 
 interface DemandQrDownloadModalProps {
@@ -33,7 +38,29 @@ interface DemandQrDownloadModalProps {
   onToggleShowQrOnDemands?: () => void;
   includeQrInExcel?: boolean;
   onToggleIncludeQrInExcel?: () => void;
-  onDownloadExcelNow: () => void;
+  onDownloadExcelNow: (targetMatrix?: DemandMatrixData) => void | Promise<void>;
+  onOpenDecodedQrDemand?: (decoded: DecodedQrDemand) => void;
+}
+
+function triggerIsolatedModalPrint(): void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  document.body.classList.add('gd-printing-modal');
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    document.body.classList.remove('gd-printing-modal');
+    window.removeEventListener('afterprint', cleanup);
+  };
+  window.addEventListener('afterprint', cleanup);
+  setTimeout(cleanup, 3000);
+  requestAnimationFrame(() => {
+    try {
+      window.print();
+    } catch {
+      cleanup();
+    }
+  });
 }
 
 export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
@@ -48,10 +75,22 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
   includeQrInExcel = true,
   onToggleIncludeQrInExcel,
   onDownloadExcelNow,
+  onOpenDecodedQrDemand,
 }) => {
   const [qrState, setQrState] = useState<GeneratedDemandQr | null>(null);
   const [loading, setLoading] = useState(false);
   const [copiedLink, setCopiedLink] = useState(false);
+  const [showRawLinkFallback, setShowRawLinkFallback] = useState(false);
+  const [pngBusy, setPngBusy] = useState(false);
+  const [pngDone, setPngDone] = useState(false);
+  const [excelBusy, setExcelBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  // In-app QR link/token scanner & decoder
+  const [showScannerBox, setShowScannerBox] = useState(false);
+  const [scanInput, setScanInput] = useState('');
+  const [scanBusy, setScanBusy] = useState(false);
+  const [scanError, setScanError] = useState<string | null>(null);
 
   const obdNo = React.useMemo(() => {
     if (!matrix) return '';
@@ -75,20 +114,41 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
   useEffect(() => {
     if (!open || !matrix) {
       setQrState(null);
+      setActionError(null);
+      setPngDone(false);
+      setShowRawLinkFallback(false);
       return;
     }
     let cancelled = false;
     setLoading(true);
+    setActionError(null);
     void generateDemandDownloadQr({
       matrix,
       obdNo,
       logisticsMeta,
-    }).then((res) => {
-      if (!cancelled) {
-        setQrState(res);
-        setLoading(false);
-      }
-    });
+    })
+      .then((res) => {
+        if (!cancelled) {
+          setQrState(res);
+          setLoading(false);
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setQrState({
+            url: '',
+            token: '',
+            compressed: false,
+            trimmedForSize: false,
+            byteLength: 0,
+            qrSize: 0,
+            modules: [],
+            dataUrl: '',
+            errorMessage: err instanceof Error ? err.message : 'Unable to generate QR code.',
+          });
+          setLoading(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -96,18 +156,88 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
 
   if (!open || !matrix || !weightSummary) return null;
 
+  const displayQrSrc =
+    qrState?.dataUrl ||
+    (qrState?.modules && qrState.modules.length > 0
+      ? renderModulesToSvgDataUrl(qrState.modules, 2)
+      : '');
+  const hasQrReady = Boolean(displayQrSrc && !qrState?.errorMessage);
+
   const handleCopyUrl = async () => {
     if (!qrState?.url) return;
+    setActionError(null);
     const ok = await copyTextToClipboard(qrState.url, 'Demand QR Download Link');
     if (ok) {
       setCopiedLink(true);
       setTimeout(() => setCopiedLink(false), 1800);
+    } else {
+      setShowRawLinkFallback(true);
+      setActionError('Clipboard blocked by browser — please copy the link shown below manually.');
+    }
+  };
+
+  const handleDownloadPng = async () => {
+    if (!hasQrReady || !qrState) return;
+    setActionError(null);
+    setPngBusy(true);
+    try {
+      await downloadDemandQrPngCard({
+        matrix,
+        qrDataUrl: displayQrSrc,
+        modules: qrState.modules,
+        obdNo,
+        defaultBagWeightKg,
+      });
+      setPngDone(true);
+      setTimeout(() => setPngDone(false), 2200);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'PNG QR card download failed.');
+    } finally {
+      setPngBusy(false);
+    }
+  };
+
+  const handleDownloadExcel = async () => {
+    setActionError(null);
+    setExcelBusy(true);
+    try {
+      await onDownloadExcelNow(matrix);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Excel export failed.');
+    } finally {
+      setExcelBusy(false);
+    }
+  };
+
+  const handleDecodeScannedInput = async () => {
+    const raw = scanInput.trim();
+    if (!raw) {
+      setScanError('Please scan or paste a Demand QR URL / token.');
+      return;
+    }
+    setScanError(null);
+    setScanBusy(true);
+    try {
+      const decoded = await decodeQrDemandToken(raw);
+      if (!decoded) {
+        setScanError('Invalid or corrupted Demand QR link/token.');
+        return;
+      }
+      setScanInput('');
+      setShowScannerBox(false);
+      if (onOpenDecodedQrDemand) {
+        onOpenDecodedQrDemand(decoded);
+      }
+    } catch {
+      setScanError('Unable to decode Demand QR link.');
+    } finally {
+      setScanBusy(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden">
+    <div className="gd-print-modal-root fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="gd-print-modal-dialog bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-lg max-h-[92vh] flex flex-col overflow-hidden">
         <div className="no-print px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <QrCode className="w-4 h-4 text-blue-700" />
@@ -125,7 +255,7 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 overflow-y-auto space-y-4 text-xs">
+        <div className="gd-print-modal-scroll p-5 overflow-y-auto space-y-4 text-xs">
           {/* Header summary */}
           <div className="bg-blue-50/70 border border-blue-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -156,14 +286,17 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
                 Generating scannable QR…
               </div>
             ) : qrState?.errorMessage ? (
-              <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 space-y-1">
+              <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 space-y-1.5">
                 <div className="font-semibold">Demand size exceeded single QR byte limit</div>
                 <div className="text-[11px]">{qrState.errorMessage}</div>
+                <div className="text-[10px] text-amber-700">
+                  Tip: Use &quot;Download Demand (.xlsx)&quot; or &quot;Copy Direct Link&quot; below.
+                </div>
               </div>
-            ) : qrState?.dataUrl ? (
+            ) : displayQrSrc ? (
               <>
                 <img
-                  src={qrState.dataUrl}
+                  src={displayQrSrc}
                   alt={`QR code for ${matrix.demandId}`}
                   className="w-60 h-60 object-contain border border-slate-200 rounded-lg p-1 bg-white"
                 />
@@ -172,18 +305,47 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
                 </div>
                 <div className="text-[10px] font-mono-num text-slate-500">
                   Unique ID: <strong className="text-slate-900">#{qrFingerprint}</strong> · Grid{' '}
-                  {qrState.qrSize}×{qrState.qrSize} · {qrState.byteLength} chars
-                  {qrState.compressed ? ' · Compressed' : ''} · Works Offline/No-Login
+                  {qrState?.qrSize}×{qrState?.qrSize} · {qrState?.byteLength} chars
+                  {qrState?.compressed ? ' · Compressed' : ''}
+                  {qrState?.trimmedForSize ? ' · Compacted' : ''} · Works Offline/No-Login
                 </div>
+                {obdNo && (
+                  <div className="text-[10px] font-mono-num text-emerald-700 font-semibold">
+                    SAP OBD: {obdNo}
+                  </div>
+                )}
               </>
             ) : null}
           </div>
+
+          {actionError && (
+            <div className="no-print flex items-start gap-2 px-3 py-2 bg-rose-50 border border-rose-200 rounded-md text-[11px] text-rose-800">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>{actionError}</span>
+            </div>
+          )}
+
+          {(showRawLinkFallback || (qrState?.url && qrState?.errorMessage)) && (
+            <div className="no-print bg-slate-50 border border-slate-200 rounded-lg p-2.5 space-y-1">
+              <div className="text-[10px] font-semibold text-slate-600 flex items-center gap-1">
+                <Link2 className="w-3 h-3" />
+                Direct Demand Link (Select &amp; Copy)
+              </div>
+              <input
+                type="text"
+                readOnly
+                value={qrState?.url || ''}
+                onFocus={(e) => e.currentTarget.select()}
+                className="w-full px-2 py-1 text-[10px] font-mono-num bg-white border border-slate-300 rounded text-slate-700"
+              />
+            </div>
+          )}
 
           {/* Optional Preference Toggles ("chahe to rakhe ya to nahi") */}
           {(onToggleShowQrOnDemands || onToggleIncludeQrInExcel) && (
             <div className="no-print bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2 text-[11px]">
               {onToggleShowQrOnDemands && (
-                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-slate-800">
                     Har Demand Sheet &amp; Print par Unique QR dikhayein
                   </span>
@@ -198,10 +360,10 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
                   >
                     {showQrOnDemands ? 'ON' : 'OFF'}
                   </button>
-                </label>
+                </div>
               )}
               {onToggleIncludeQrInExcel && (
-                <label className="flex items-center justify-between gap-2 cursor-pointer">
+                <div className="flex items-center justify-between gap-2">
                   <span className="font-medium text-slate-800">
                     Excel (.xlsx) download me bhi Unique QR embed karein
                   </span>
@@ -216,7 +378,7 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
                   >
                     {includeQrInExcel ? 'ON' : 'OFF'}
                   </button>
-                </label>
+                </div>
               )}
             </div>
           )}
@@ -225,25 +387,21 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
           <div className="no-print grid grid-cols-2 gap-2">
             <button
               type="button"
-              disabled={!qrState?.dataUrl}
-              onClick={() => {
-                if (!qrState?.dataUrl) return;
-                void downloadDemandQrPngCard({
-                  matrix,
-                  qrDataUrl: qrState.dataUrl,
-                  obdNo,
-                  defaultBagWeightKg,
-                });
-              }}
+              disabled={!hasQrReady || pngBusy}
+              onClick={() => void handleDownloadPng()}
               className="inline-flex items-center justify-center gap-1.5 px-3 py-2 font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-45"
             >
-              <ImageIcon className="w-3.5 h-3.5" />
-              Download QR Card (PNG)
+              {pngDone ? (
+                <Check className="w-3.5 h-3.5" />
+              ) : (
+                <ImageIcon className="w-3.5 h-3.5" />
+              )}
+              {pngBusy ? 'Generating PNG…' : pngDone ? 'PNG Downloaded' : 'Download QR Card (PNG)'}
             </button>
             <button
               type="button"
               disabled={!qrState?.url}
-              onClick={handleCopyUrl}
+              onClick={() => void handleCopyUrl()}
               className="inline-flex items-center justify-center gap-1.5 px-3 py-2 font-semibold text-slate-800 bg-slate-100 border border-slate-300 hover:bg-slate-200 rounded-md disabled:opacity-45"
             >
               {copiedLink ? (
@@ -255,21 +413,73 @@ export const DemandQrDownloadModal: React.FC<DemandQrDownloadModalProps> = ({
             </button>
             <button
               type="button"
-              onClick={onDownloadExcelNow}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-md"
+              disabled={excelBusy}
+              onClick={() => void handleDownloadExcel()}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-md disabled:opacity-45"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              Download Demand (.xlsx)
+              {excelBusy ? 'Exporting .xlsx…' : 'Download Demand (.xlsx)'}
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
-              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
+              disabled={!hasQrReady}
+              onClick={triggerIsolatedModalPrint}
+              className="inline-flex items-center justify-center gap-1.5 px-3 py-2 font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md disabled:opacity-45"
             >
               <Printer className="w-3.5 h-3.5" />
               Print QR Card
             </button>
           </div>
+
+          {/* Scan / Open Any QR Link Inside App */}
+          {onOpenDecodedQrDemand && (
+            <div className="no-print border-t border-slate-200 pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowScannerBox((v) => !v);
+                  setScanError(null);
+                }}
+                className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-blue-700 hover:text-blue-900"
+              >
+                <ScanLine className="w-3.5 h-3.5" />
+                {showScannerBox
+                  ? 'Hide QR Link / Scanner Decoder'
+                  : 'Scan / Paste QR Link to Open or Download Another Demand'}
+              </button>
+
+              {showScannerBox && (
+                <div className="mt-2 bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-2">
+                  <div className="text-[11px] text-slate-600">
+                    2D QR Scanner se scan karein ya copied Demand QR link / token (`?qrd=...` ya `z_...`) paste karein:
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={scanInput}
+                      onChange={(e) => setScanInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') void handleDecodeScannedInput();
+                      }}
+                      placeholder="https://...?qrd=z_... or z_..."
+                      className="flex-1 px-2.5 py-1.5 text-xs font-mono-num bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    <button
+                      type="button"
+                      disabled={scanBusy}
+                      onClick={() => void handleDecodeScannedInput()}
+                      className="px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded disabled:opacity-50"
+                    >
+                      {scanBusy ? 'Decoding…' : 'Open QR'}
+                    </button>
+                  </div>
+                  {scanError && (
+                    <div className="text-[11px] text-rose-700 font-medium">{scanError}</div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </div>

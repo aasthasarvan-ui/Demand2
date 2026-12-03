@@ -393,6 +393,7 @@ export function App() {
   const [showEodWizard, setShowEodWizard] = useState(false);
   const [showPendingDiffModal, setShowPendingDiffModal] = useState(false);
   const [showDemandQrModal, setShowDemandQrModal] = useState(false);
+  const [qrModalMatrix, setQrModalMatrix] = useState<DemandMatrixData | null>(null);
   const [qrScannedDemand, setQrScannedDemand] = useState<DecodedQrDemand | null>(null);
   const [qrAutoDownloaded, setQrAutoDownloaded] = useState(false);
   const [manualModalState, setManualModalState] = useState<{
@@ -590,7 +591,19 @@ export function App() {
 
     let cancelled = false;
     void decodeQrDemandToken(qrdToken).then(async (decoded) => {
-      if (cancelled || !decoded) return;
+      if (cancelled) return;
+      if (!decoded) {
+        setToasts((prev) => [
+          ...prev.slice(-3),
+          {
+            id: `qr_err_${Date.now()}`,
+            type: 'error',
+            title: 'Invalid Demand QR Link',
+            message: 'Scanned QR link could not be decoded. Please regenerate the Demand QR.',
+          },
+        ]);
+        return;
+      }
       setQrScannedDemand(decoded);
       try {
         await exportSingleMatrixExcel(
@@ -2109,22 +2122,23 @@ export function App() {
     return true;
   };
 
-  const handleExportCurrentSheetSafe = async () => {
-    if (!currentMatrix) return;
+  const handleExportCurrentSheetSafe = async (overrideMatrix?: DemandMatrixData) => {
+    const target = overrideMatrix || currentMatrix;
+    if (!target) return;
     try {
       await exportSingleMatrixExcel(
-        currentMatrix,
+        target,
         cleanedData,
         'demand_view',
         archive,
-        demandMeta[currentMatrix.demandId],
+        demandMeta[target.demandId],
         defaultBagWeightKg,
         includeQrInExcel
       );
       pushToast(
         'success',
         'Demand Sheet Exported',
-        `Downloaded ${currentMatrix.demandId} with live formulas, Driver/Gate Pass info, and MT weight.`
+        `Downloaded ${target.demandId} with live formulas, Driver/Gate Pass info, and MT weight.`
       );
     } catch (err) {
       pushToast(
@@ -3666,7 +3680,10 @@ export function App() {
               onExportWorkbook={handleExportWorkbookSafe}
               onOpenReverseLoading={() => setShowReverseLoadingModal(true)}
               onOpenA5Challan={() => setShowA5ChallanModal(true)}
-              onOpenQrDownload={() => setShowDemandQrModal(true)}
+              onOpenQrDownload={() => {
+                setQrModalMatrix(null);
+                setShowDemandQrModal(true);
+              }}
               showQrOnDemands={showQrOnDemands}
               onToggleShowQrOnDemands={toggleShowQrOnDemands}
               onOpenDowngradeModal={() => setShowDowngradeModal(true)}
@@ -3876,7 +3893,7 @@ export function App() {
                         compact
                         showUniqueQr={showQrOnDemands}
                         onOpenQrDownload={() => {
-                          setCurrentMatrix(blk);
+                          setQrModalMatrix(blk);
                           setShowDemandQrModal(true);
                         }}
                       />
@@ -4218,16 +4235,29 @@ export function App() {
       {showDemandQrModal && (
         <DemandQrDownloadModal
           open={showDemandQrModal}
-          onClose={() => setShowDemandQrModal(false)}
-          matrix={currentMatrix}
-          logisticsMeta={currentMatrix ? demandMeta[currentMatrix.demandId] : undefined}
+          onClose={() => {
+            setShowDemandQrModal(false);
+            setQrModalMatrix(null);
+          }}
+          matrix={qrModalMatrix || currentMatrix}
+          logisticsMeta={
+            (qrModalMatrix || currentMatrix)
+              ? demandMeta[(qrModalMatrix || currentMatrix)!.demandId]
+              : undefined
+          }
           archive={archive}
           defaultBagWeightKg={defaultBagWeightKg}
           showQrOnDemands={showQrOnDemands}
           onToggleShowQrOnDemands={toggleShowQrOnDemands}
           includeQrInExcel={includeQrInExcel}
           onToggleIncludeQrInExcel={toggleIncludeQrInExcel}
-          onDownloadExcelNow={handleExportCurrentSheetSafe}
+          onDownloadExcelNow={(target) => handleExportCurrentSheetSafe(target)}
+          onOpenDecodedQrDemand={(decoded) => {
+            setShowDemandQrModal(false);
+            setQrModalMatrix(null);
+            setQrAutoDownloaded(false);
+            setQrScannedDemand(decoded);
+          }}
         />
       )}
 
@@ -4242,7 +4272,8 @@ export function App() {
               'demand_view',
               [],
               qrScannedDemand.logisticsMeta,
-              defaultBagWeightKg
+              defaultBagWeightKg,
+              includeQrInExcel
             );
           }}
           onLoadIntoDemandView={() => {

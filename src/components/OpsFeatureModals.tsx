@@ -35,7 +35,28 @@ import {
   parseBulkSapObdPaste,
   simulateTruckDowngrade,
 } from '../utils/opsEngine';
-import { generateDemandDownloadQr } from '../utils/demandQr';
+import { generateDemandDownloadQr, renderModulesToSvgDataUrl } from '../utils/demandQr';
+
+function triggerIsolatedModalPrint(): void {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return;
+  document.body.classList.add('gd-printing-modal');
+  let cleaned = false;
+  const cleanup = () => {
+    if (cleaned) return;
+    cleaned = true;
+    document.body.classList.remove('gd-printing-modal');
+    window.removeEventListener('afterprint', cleanup);
+  };
+  window.addEventListener('afterprint', cleanup);
+  setTimeout(cleanup, 3000);
+  requestAnimationFrame(() => {
+    try {
+      window.print();
+    } catch {
+      cleanup();
+    }
+  });
+}
 
 /* =========================================================
    1. REVERSE UNLOADING-ORDER (LIFO) GODOWN LOADING SLIP
@@ -243,6 +264,7 @@ export const A5DriverChallanModal: React.FC<A5DriverChallanModalProps> = ({
   defaultBagWeightKg,
 }) => {
   const [realQrDataUrl, setRealQrDataUrl] = useState<string>('');
+  const [qrFailedMsg, setQrFailedMsg] = useState<string>('');
 
   const challanData = useMemo(() => {
     if (!open || !matrix) return null;
@@ -293,18 +315,33 @@ export const A5DriverChallanModal: React.FC<A5DriverChallanModalProps> = ({
   useEffect(() => {
     if (!open || !matrix || !challanData) {
       setRealQrDataUrl('');
+      setQrFailedMsg('');
       return;
     }
     let cancelled = false;
+    setQrFailedMsg('');
     void generateDemandDownloadQr({
       matrix,
       obdNo: challanData.obd,
       logisticsMeta,
-    }).then((res) => {
-      if (!cancelled) {
-        setRealQrDataUrl(res.dataUrl || '');
-      }
-    });
+    })
+      .then((res) => {
+        if (!cancelled) {
+          const url =
+            res.dataUrl ||
+            (res.modules.length > 0 ? renderModulesToSvgDataUrl(res.modules, 2) : '');
+          setRealQrDataUrl(url);
+          if (!url && res.errorMessage) {
+            setQrFailedMsg('QR Limit');
+          }
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRealQrDataUrl('');
+          setQrFailedMsg('QR Err');
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -315,8 +352,8 @@ export const A5DriverChallanModal: React.FC<A5DriverChallanModalProps> = ({
     challanData.bars.length > 0 ? challanData.bars[challanData.bars.length - 1].x + 2 : 100;
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden">
+    <div className="gd-print-modal-root fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="gd-print-modal-dialog bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden">
         <div className="no-print px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <QrCode className="w-4 h-4 text-blue-700" />
@@ -327,7 +364,7 @@ export const A5DriverChallanModal: React.FC<A5DriverChallanModalProps> = ({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={triggerIsolatedModalPrint}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -344,7 +381,7 @@ export const A5DriverChallanModal: React.FC<A5DriverChallanModalProps> = ({
           </div>
         </div>
 
-        <div className="p-5 overflow-y-auto">
+        <div className="gd-print-modal-scroll p-5 overflow-y-auto">
           <div className="border-2 border-slate-800 rounded-lg p-4 space-y-3 text-xs bg-white text-slate-900">
             {/* Top Strip with Barcode & QR */}
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-300 pb-3">
@@ -396,7 +433,7 @@ export const A5DriverChallanModal: React.FC<A5DriverChallanModalProps> = ({
                     />
                   ) : (
                     <div className="w-16 h-16 flex items-center justify-center text-[9px] text-slate-400">
-                      QR…
+                      {qrFailedMsg || 'QR…'}
                     </div>
                   )}
                   <div className="text-[8px] font-semibold text-slate-600 leading-tight mt-0.5">

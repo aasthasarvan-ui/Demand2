@@ -9,27 +9,51 @@ import {
 import { computeMatrixWeightSummary, formatDisplayDate } from './demandEngine';
 
 type CompactQrProduct = [string, string]; // [materialCode, productDescription]
-type CompactQrRow = [string, string, string, string, number[], string?]; // [agNo, drCode, partyName, salesOrder, qtys, posCode?]
+type CompactQrRowV1 = [string, string, string, string, number[], string?]; // [agNo, drCode, partyName, salesOrder, qtys, posCode?]
+// V2 uses sparse flat [prodIdx, qty, prodIdx2, qty2, ...] to shrink payload by 60-85%
+type CompactQrRowV2 = [string, string, string, string, number[], string?]; // [agNo, drCode, partyName, salesOrder, sparsePairs, posCode?]
 
 interface CompactQrPayloadV1 {
   v: 1;
-  d: string; // demandId
-  u?: string; // unique demand QR fingerprint
-  vn: string; // vehicleNo
-  rt: string; // route
-  cc: string; // colorCode
-  dt: string; // dateTime
-  ch?: string; // planChannel
-  pc?: string; // posCode
-  obd?: string; // sapObdNo
-  drv?: string; // driverName
-  mob?: string; // driverMobile
-  tpt?: string; // transporterName
-  lr?: string; // lrChallanNo
-  cap?: number; // truckCapacityMt
+  d: string;
+  u?: string;
+  vn: string;
+  rt: string;
+  cc: string;
+  dt: string;
+  ch?: string;
+  pc?: string;
+  obd?: string;
+  drv?: string;
+  mob?: string;
+  tpt?: string;
+  lr?: string;
+  cap?: number;
   p: CompactQrProduct[];
-  r: CompactQrRow[];
+  r: CompactQrRowV1[];
 }
+
+interface CompactQrPayloadV2 {
+  v: 2;
+  d: string;
+  u?: string;
+  vn: string;
+  rt: string;
+  cc: string;
+  dt: string;
+  ch?: string;
+  pc?: string;
+  obd?: string;
+  drv?: string;
+  mob?: string;
+  tpt?: string;
+  lr?: string;
+  cap?: number;
+  p: CompactQrProduct[];
+  r: CompactQrRowV2[];
+}
+
+type AnyCompactQrPayload = CompactQrPayloadV1 | CompactQrPayloadV2;
 
 export function computeDemandQrFingerprint(matrix: DemandMatrixData): string {
   let qtyTotal = 0;
@@ -96,10 +120,12 @@ async function compressDeflateRaw(inputBytes: Uint8Array): Promise<Uint8Array | 
   if (typeof CompressionStream === 'undefined') return null;
   try {
     const cs = new CompressionStream('deflate-raw');
+    // Consume readable concurrently so large inputs never stall on stream backpressure
+    const bufPromise = new Response(cs.readable).arrayBuffer();
     const writer = cs.writable.getWriter();
     await writer.write(new Uint8Array(inputBytes));
     await writer.close();
-    const buf = await new Response(cs.readable).arrayBuffer();
+    const buf = await bufPromise;
     return new Uint8Array(buf);
   } catch {
     return null;
@@ -110,41 +136,61 @@ async function decompressDeflateRaw(compressedBytes: Uint8Array): Promise<Uint8A
   if (typeof DecompressionStream === 'undefined') return null;
   try {
     const ds = new DecompressionStream('deflate-raw');
+    const bufPromise = new Response(ds.readable).arrayBuffer();
     const writer = ds.writable.getWriter();
     await writer.write(new Uint8Array(compressedBytes));
     await writer.close();
-    const buf = await new Response(ds.readable).arrayBuffer();
+    const buf = await bufPromise;
     return new Uint8Array(buf);
   } catch {
     return null;
   }
 }
 
-function buildCompactPayload(
+function buildCompactPayloadV2(
   matrix: DemandMatrixData,
   obdNo: string,
   meta?: DemandLogisticsMeta,
-  compactDescLen = 0
-): CompactQrPayloadV1 {
+  options: {
+    descMaxLen?: number;
+    partyMaxLen?: number;
+    includeAgNo?: boolean;
+    includeMeta?: boolean;
+  } = {}
+): CompactQrPayloadV2 {
+  const {
+    descMaxLen = 0,
+    partyMaxLen = 0,
+    includeAgNo = true,
+    includeMeta = true,
+  } = options;
+
   const trimText = (s: string, maxLen: number) => {
     const clean = (s || '').trim().replace(/\s+/g, ' ');
+    if (maxLen === -1) return '';
     if (maxLen > 0 && clean.length > maxLen) return `${clean.slice(0, maxLen - 1)}…`;
     return clean;
   };
 
   const products: CompactQrProduct[] = matrix.products.map((prod) => [
     prod.materialCode.trim(),
-    trimText(prod.productDescription, compactDescLen),
+    trimText(prod.productDescription, descMaxLen),
   ]);
 
-  const rows: CompactQrRow[] = matrix.rows.map((row) => {
-    const qtys = matrix.products.map((p) => Math.max(0, Math.round(Number(row.quantities[p.key]) || 0)));
-    const base: CompactQrRow = [
-      row.agNo.trim(),
+  const rows: CompactQrRowV2[] = matrix.rows.map((row) => {
+    const sparsePairs: number[] = [];
+    matrix.products.forEach((p, idx) => {
+      const q = Math.max(0, Math.round(Number(row.quantities[p.key]) || 0));
+      if (q > 0) {
+        sparsePairs.push(idx, q);
+      }
+    });
+    const base: CompactQrRowV2 = [
+      includeAgNo ? row.agNo.trim() : '',
       row.drCode.trim(),
-      trimText(row.partyName, compactDescLen > 0 ? 22 : 0),
+      trimText(row.partyName, partyMaxLen),
       row.salesOrder.trim(),
-      qtys,
+      sparsePairs,
     ];
     if (row.posCode?.trim()) {
       base.push(row.posCode.trim());
@@ -152,8 +198,8 @@ function buildCompactPayload(
     return base;
   });
 
-  const payload: CompactQrPayloadV1 = {
-    v: 1,
+  const payload: CompactQrPayloadV2 = {
+    v: 2,
     d: matrix.demandId,
     u: computeDemandQrFingerprint(matrix),
     vn: matrix.vehicleNo,
@@ -167,16 +213,18 @@ function buildCompactPayload(
   if (matrix.planChannel && matrix.planChannel !== 'STANDARD') payload.ch = matrix.planChannel;
   if (matrix.posCode?.trim()) payload.pc = matrix.posCode.trim();
   if (obdNo.trim()) payload.obd = obdNo.trim();
-  if (meta?.driverName?.trim()) payload.drv = trimText(meta.driverName, 24);
-  if (meta?.driverMobile?.trim()) payload.mob = meta.driverMobile.trim();
-  if (meta?.transporterName?.trim()) payload.tpt = trimText(meta.transporterName, 24);
-  if (meta?.lrChallanNo?.trim()) payload.lr = meta.lrChallanNo.trim();
-  if (meta?.truckCapacityMt && meta.truckCapacityMt > 0) payload.cap = meta.truckCapacityMt;
+  if (includeMeta && meta) {
+    if (meta.driverName?.trim()) payload.drv = trimText(meta.driverName, 24);
+    if (meta.driverMobile?.trim()) payload.mob = meta.driverMobile.trim();
+    if (meta.transporterName?.trim()) payload.tpt = trimText(meta.transporterName, 24);
+    if (meta.lrChallanNo?.trim()) payload.lr = meta.lrChallanNo.trim();
+    if (meta.truckCapacityMt && meta.truckCapacityMt > 0) payload.cap = meta.truckCapacityMt;
+  }
 
   return payload;
 }
 
-async function encodePayloadToToken(payload: CompactQrPayloadV1): Promise<{
+async function encodePayloadToToken(payload: AnyCompactQrPayload): Promise<{
   token: string;
   compressed: boolean;
 }> {
@@ -200,6 +248,51 @@ export function getAppBaseUrlForQr(): string {
   return `${window.location.origin}${window.location.pathname}`;
 }
 
+function renderModulesToPngDataUrl(modules: boolean[][], targetPx = 480, margin = 2): string {
+  if (typeof document === 'undefined' || modules.length === 0) return '';
+  try {
+    const count = modules.length;
+    const totalModules = count + margin * 2;
+    const scale = Math.max(2, Math.floor(targetPx / totalModules));
+    const px = totalModules * scale;
+    const canvas = document.createElement('canvas');
+    canvas.width = px;
+    canvas.height = px;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return '';
+
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, px, px);
+    ctx.fillStyle = '#0f172a';
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < count; c++) {
+        if (modules[r][c]) {
+          ctx.fillRect((c + margin) * scale, (r + margin) * scale, scale, scale);
+        }
+      }
+    }
+    return canvas.toDataURL('image/png');
+  } catch {
+    return '';
+  }
+}
+
+export function renderModulesToSvgDataUrl(modules: boolean[][], margin = 2): string {
+  if (modules.length === 0) return '';
+  const count = modules.length;
+  const total = count + margin * 2;
+  const parts: string[] = [];
+  for (let r = 0; r < count; r++) {
+    for (let c = 0; c < count; c++) {
+      if (modules[r][c]) {
+        parts.push(`M${c + margin},${r + margin}h1v1h-1z`);
+      }
+    }
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${total} ${total}" shape-rendering="crispEdges"><rect width="${total}" height="${total}" fill="#ffffff"/><path d="${parts.join('')}" fill="#0f172a"/></svg>`;
+  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+}
+
 export async function generateDemandDownloadQr(params: {
   matrix: DemandMatrixData;
   obdNo?: string;
@@ -209,29 +302,71 @@ export async function generateDemandDownloadQr(params: {
   const baseUrl = (params.baseUrl || getAppBaseUrlForQr()).split('?')[0].split('#')[0];
   const obdNo = params.obdNo || '';
 
+  // Progressive compaction tiers using V2 sparse payload so even large 30+ party/SKU trucks fit cleanly
   let trimmedForSize = false;
   let encoded = await encodePayloadToToken(
-    buildCompactPayload(params.matrix, obdNo, params.logisticsMeta, 0)
+    buildCompactPayloadV2(params.matrix, obdNo, params.logisticsMeta, {
+      descMaxLen: 0,
+      partyMaxLen: 0,
+      includeAgNo: true,
+      includeMeta: true,
+    })
   );
   let fullUrl = `${baseUrl}?qrd=${encoded.token}`;
 
-  // If payload is dense for a phone QR camera, gently shorten long descriptions while preserving 100% of codes, SOs & quantities
-  if (fullUrl.length > 2200) {
+  if (fullUrl.length > 2100) {
     trimmedForSize = true;
     encoded = await encodePayloadToToken(
-      buildCompactPayload(params.matrix, obdNo, params.logisticsMeta, 24)
+      buildCompactPayloadV2(params.matrix, obdNo, params.logisticsMeta, {
+        descMaxLen: 22,
+        partyMaxLen: 22,
+        includeAgNo: true,
+        includeMeta: true,
+      })
     );
     fullUrl = `${baseUrl}?qrd=${encoded.token}`;
   }
 
-  if (fullUrl.length > 2750) {
+  if (fullUrl.length > 2650) {
+    trimmedForSize = true;
     encoded = await encodePayloadToToken(
-      buildCompactPayload(params.matrix, obdNo, undefined, 14)
+      buildCompactPayloadV2(params.matrix, obdNo, undefined, {
+        descMaxLen: 12,
+        partyMaxLen: 14,
+        includeAgNo: false,
+        includeMeta: false,
+      })
     );
     fullUrl = `${baseUrl}?qrd=${encoded.token}`;
   }
 
-  const ecLevel: 'M' | 'L' = fullUrl.length > 1250 ? 'L' : 'M';
+  if (fullUrl.length > 2880) {
+    trimmedForSize = true;
+    encoded = await encodePayloadToToken(
+      buildCompactPayloadV2(params.matrix, obdNo, undefined, {
+        descMaxLen: -1,
+        partyMaxLen: 10,
+        includeAgNo: false,
+        includeMeta: false,
+      })
+    );
+    fullUrl = `${baseUrl}?qrd=${encoded.token}`;
+  }
+
+  if (fullUrl.length > 2920) {
+    trimmedForSize = true;
+    encoded = await encodePayloadToToken(
+      buildCompactPayloadV2(params.matrix, obdNo, undefined, {
+        descMaxLen: -1,
+        partyMaxLen: -1,
+        includeAgNo: false,
+        includeMeta: false,
+      })
+    );
+    fullUrl = `${baseUrl}?qrd=${encoded.token}`;
+  }
+
+  const ecLevel: 'M' | 'L' = fullUrl.length > 1300 ? 'L' : 'M';
 
   try {
     const qrObj = QRCode.create(fullUrl, { errorCorrectionLevel: ecLevel });
@@ -239,15 +374,28 @@ export async function generateDemandDownloadQr(params: {
     const modules: boolean[][] = Array.from({ length: size }, (_, r) =>
       Array.from({ length: size }, (_, c) => Boolean(qrObj.modules.get(r, c)))
     );
-    const dataUrl = await QRCode.toDataURL(fullUrl, {
-      errorCorrectionLevel: ecLevel,
-      margin: 2,
-      width: 480,
-      color: {
-        dark: '#0f172a',
-        light: '#ffffff',
-      },
-    });
+
+    let dataUrl = '';
+    try {
+      dataUrl = await QRCode.toDataURL(fullUrl, {
+        errorCorrectionLevel: ecLevel,
+        margin: 2,
+        width: 480,
+        color: {
+          dark: '#0f172a',
+          light: '#ffffff',
+        },
+      });
+    } catch {
+      dataUrl = '';
+    }
+
+    if (!dataUrl) {
+      dataUrl = renderModulesToPngDataUrl(modules, 480, 2);
+    }
+    if (!dataUrl) {
+      dataUrl = renderModulesToSvgDataUrl(modules, 2);
+    }
 
     return {
       url: fullUrl,
@@ -277,8 +425,45 @@ export async function generateDemandDownloadQr(params: {
   }
 }
 
+export function extractQrTokenFromInput(rawInput: string): string {
+  const clean = (rawInput || '').trim();
+  if (!clean) return '';
+
+  if (clean.startsWith('z_') || clean.startsWith('p_')) {
+    return clean;
+  }
+
+  try {
+    const qIdx = clean.indexOf('?');
+    if (qIdx !== -1) {
+      const params = new URLSearchParams(clean.slice(qIdx + 1).split('#')[0]);
+      const qrd = params.get('qrd');
+      if (qrd) return qrd.trim();
+    }
+    const hIdx = clean.indexOf('#');
+    if (hIdx !== -1 && clean.includes('qrd=')) {
+      const hParams = new URLSearchParams(clean.slice(hIdx + 1));
+      const qrd = hParams.get('qrd');
+      if (qrd) return qrd.trim();
+    }
+  } catch {
+    // Fall through to regex extraction
+  }
+
+  const match = clean.match(/[?&#]qrd=([^&#\s]+)/i);
+  if (match && match[1]) {
+    try {
+      return decodeURIComponent(match[1]).trim();
+    } catch {
+      return match[1].trim();
+    }
+  }
+
+  return clean;
+}
+
 export async function decodeQrDemandToken(token: string): Promise<DecodedQrDemand | null> {
-  const clean = (token || '').trim();
+  const clean = extractQrTokenFromInput(token);
   if (!clean) return null;
 
   try {
@@ -293,8 +478,13 @@ export async function decodeQrDemandToken(token: string): Promise<DecodedQrDeman
     }
 
     if (!jsonBytes) return null;
-    const parsed = JSON.parse(new TextDecoder().decode(jsonBytes)) as CompactQrPayloadV1;
-    if (!parsed || parsed.v !== 1 || !Array.isArray(parsed.p) || !Array.isArray(parsed.r)) {
+    const parsed = JSON.parse(new TextDecoder().decode(jsonBytes)) as AnyCompactQrPayload;
+    if (
+      !parsed ||
+      (parsed.v !== 1 && parsed.v !== 2) ||
+      !Array.isArray(parsed.p) ||
+      !Array.isArray(parsed.r)
+    ) {
       return null;
     }
 
@@ -309,12 +499,26 @@ export async function decodeQrDemandToken(token: string): Promise<DecodedQrDeman
     });
 
     const planChannel = (parsed.ch as DispatchChannel | undefined) || 'STANDARD';
+    const isV2 = parsed.v === 2;
+
     const rows: DemandMatrixRow[] = parsed.r.map(([agNo, drCode, partyName, salesOrder, qtys, pos], idx) => {
       const quantities: Record<string, number> = {};
-      products.forEach((prod, pIdx) => {
-        const q = Number(qtys?.[pIdx]) || 0;
-        if (q > 0) quantities[prod.key] = q;
-      });
+      if (isV2) {
+        for (let k = 0; k + 1 < (qtys?.length || 0); k += 2) {
+          const pIdx = Number(qtys[k]);
+          const q = Number(qtys[k + 1]) || 0;
+          const prod = products[pIdx];
+          if (prod && q > 0) {
+            quantities[prod.key] = q;
+          }
+        }
+      } else {
+        products.forEach((prod, pIdx) => {
+          const q = Number(qtys?.[pIdx]) || 0;
+          if (q > 0) quantities[prod.key] = q;
+        });
+      }
+
       const safeDr = (drCode || '').trim();
       const safeSo = (salesOrder || '').trim();
       return {
@@ -327,7 +531,7 @@ export async function decodeQrDemandToken(token: string): Promise<DecodedQrDeman
         agNo: agNo || '',
         drCode: safeDr,
         salesOrder: safeSo,
-        partyName: partyName || '',
+        partyName: partyName || safeDr || '',
         quantities,
         originalQuantities: { ...quantities },
         multiSoCount: 1,
@@ -377,24 +581,24 @@ export async function decodeQrDemandToken(token: string): Promise<DecodedQrDeman
 
 export async function downloadDemandQrPngCard(params: {
   matrix: DemandMatrixData;
-  qrDataUrl: string;
+  qrDataUrl?: string;
+  modules?: boolean[][];
   obdNo?: string;
   defaultBagWeightKg?: number;
 }): Promise<void> {
-  if (!params.qrDataUrl) return;
-  const img = new Image();
-  img.src = params.qrDataUrl;
-  await new Promise<void>((resolve, reject) => {
-    img.onload = () => resolve();
-    img.onerror = () => reject(new Error('Failed to render QR image'));
-  });
+  const hasModules = Boolean(params.modules && params.modules.length > 0);
+  if (!hasModules && !params.qrDataUrl) {
+    throw new Error('QR data is not ready yet.');
+  }
 
   const weight = computeMatrixWeightSummary(params.matrix, params.defaultBagWeightKg || 50, 0);
   const canvas = document.createElement('canvas');
   canvas.width = 640;
   canvas.height = 790;
   const ctx = canvas.getContext('2d');
-  if (!ctx) return;
+  if (!ctx) {
+    throw new Error('Canvas 2D context is unavailable.');
+  }
 
   // Background
   ctx.fillStyle = '#ffffff';
@@ -424,11 +628,39 @@ export async function downloadDemandQrPngCard(params: {
     118
   );
 
-  // QR image in center
+  // QR image in center (prefer crisp module vector drawing so no Image() decode race occurs)
   const qrBoxSize = 440;
   const qrX = (canvas.width - qrBoxSize) / 2;
   const qrY = 160;
-  ctx.drawImage(img, qrX, qrY, qrBoxSize, qrBoxSize);
+  if (hasModules && params.modules) {
+    const count = params.modules.length;
+    const quiet = 2;
+    const total = count + quiet * 2;
+    const cell = qrBoxSize / total;
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(qrX, qrY, qrBoxSize, qrBoxSize);
+    ctx.fillStyle = '#0f172a';
+    for (let r = 0; r < count; r++) {
+      for (let c = 0; c < count; c++) {
+        if (params.modules[r][c]) {
+          ctx.fillRect(
+            Math.floor(qrX + (c + quiet) * cell),
+            Math.floor(qrY + (r + quiet) * cell),
+            Math.ceil(cell),
+            Math.ceil(cell)
+          );
+        }
+      }
+    }
+  } else if (params.qrDataUrl) {
+    const img = new Image();
+    img.src = params.qrDataUrl;
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error('Failed to render QR image'));
+    });
+    ctx.drawImage(img, qrX, qrY, qrBoxSize, qrBoxSize);
+  }
 
   // Stats strip
   ctx.fillStyle = '#f1f5f9';
@@ -463,10 +695,26 @@ export async function downloadDemandQrPngCard(params: {
   );
 
   const safeId = (params.matrix.vehicleNo || params.matrix.demandId).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const fileName = `Demand_QR_${safeId}_${params.matrix.colorCode}.png`;
+
+  const blob = await new Promise<Blob | null>((resolve) =>
+    canvas.toBlob((b) => resolve(b), 'image/png')
+  );
+
   const link = document.createElement('a');
-  link.href = canvas.toDataURL('image/png');
-  link.download = `Demand_QR_${safeId}_${params.matrix.colorCode}.png`;
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
+  if (blob) {
+    const objUrl = URL.createObjectURL(blob);
+    link.href = objUrl;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(objUrl), 2500);
+  } else {
+    link.href = canvas.toDataURL('image/png');
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  }
 }
