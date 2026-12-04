@@ -74,16 +74,18 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
   const pendingPartyMatches = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
     if (!q) return [];
-    const seen = new Set<string>();
-    const results: Array<{
-      token: string;
-      drCode: string;
-      agNo: string;
-      partyName: string;
-      route: string;
-      salesOrder: string;
-      qty: number;
-    }> = [];
+    const byOrder = new Map<
+      string,
+      {
+        token: string;
+        drCode: string;
+        agNo: string;
+        partyName: string;
+        route: string;
+        salesOrder: string;
+        qty: number;
+      }
+    >();
     for (const r of cleanedData) {
       const ag = extractAgency(r.agency, r.partyName);
       const token = ag || r.posCode || r.drCode;
@@ -95,20 +97,23 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
         (r.posCode || '').toLowerCase().includes(q);
       if (!hit) continue;
       const key = `${r.drCode}||${r.salesOrder}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      results.push({
-        token,
-        drCode: r.drCode,
-        agNo: ag,
-        partyName: r.partyName,
-        route: r.route,
-        salesOrder: r.salesOrder,
-        qty: Number(r.openQuantity) || 0,
-      });
-      if (results.length >= 6) break;
+      const existing = byOrder.get(key);
+      const lineQty = Number(r.openQuantity) || 0;
+      if (existing) {
+        existing.qty += lineQty;
+      } else {
+        byOrder.set(key, {
+          token,
+          drCode: r.drCode,
+          agNo: ag,
+          partyName: r.partyName,
+          route: r.route,
+          salesOrder: r.salesOrder,
+          qty: lineQty,
+        });
+      }
     }
-    return results;
+    return Array.from(byOrder.values()).slice(0, 6);
   }, [cleanedData, deferredQuery]);
 
   const fgMatches = useMemo(() => {

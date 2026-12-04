@@ -49,6 +49,62 @@ function sanitizeDisplayName(user: User): string {
   return raw.slice(0, 120) || 'Operator';
 }
 
+function sanitizeEmail(user: User): string {
+  const raw = (user.email || '').trim().slice(0, 160);
+  if (raw.length >= 3) return raw;
+  const fallback = `${(user.uid || 'user').slice(0, 12)}@user.local`;
+  return fallback.slice(0, 160);
+}
+
+function serializeOpsConfigSafely(cfg: WorkspaceOpsConfig, maxChars = 440_000): string {
+  let json = JSON.stringify(cfg);
+  if (json.length <= maxChars) return json;
+  let working: WorkspaceOpsConfig = {
+    ...cfg,
+    activityLog: cfg.activityLog.slice(0, 40),
+  };
+  json = JSON.stringify(working);
+  if (json.length <= maxChars) return json;
+  working = { ...working, activityLog: [] };
+  json = JSON.stringify(working);
+  if (json.length <= maxChars) return json;
+  working = {
+    ...working,
+    millPipeline: working.millPipeline.filter((b) => b.status !== 'READY' && b.status !== 'CANCELLED'),
+    productionReceipts: working.productionReceipts.slice(0, 80),
+  };
+  return JSON.stringify(working);
+}
+
+function serializeBoundedJson(json: string, maxChars = 440_000): string {
+  if (json.length <= maxChars) return json;
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    if (Array.isArray(parsed)) {
+      const trimmed = [...parsed];
+      while (trimmed.length > 0) {
+        trimmed.pop();
+        const candidate = JSON.stringify(trimmed);
+        if (candidate.length <= maxChars) return candidate;
+      }
+      return '[]';
+    }
+    if (parsed && typeof parsed === 'object') {
+      const obj = { ...(parsed as Record<string, unknown>) };
+      const keys = Object.keys(obj);
+      for (const k of keys) {
+        delete obj[k];
+        const candidate = JSON.stringify(obj);
+        if (candidate.length <= maxChars) return candidate;
+      }
+      return '{}';
+    }
+  } catch {
+    // Ignore parse fallback
+  }
+  return '{}';
+}
+
 function timestampToIso(ts: unknown): string {
   if (ts instanceof Timestamp) {
     return ts.toDate().toISOString();
@@ -96,12 +152,13 @@ async function upsertShard(
 ): Promise<void> {
   const ref = doc(db, 'workspaces', workspaceId, 'shards', shardId);
   const path = `workspaces/${workspaceId}/shards/${shardId}`;
+  const safePayload = payloadJson.length <= 450000 ? payloadJson : serializeBoundedJson(payloadJson, 445000);
   try {
     const snap = await getDoc(ref);
     if (snap.exists()) {
       await updateDoc(ref, {
         itemCount: Math.min(1000, Math.max(0, Math.floor(itemCount))),
-        payloadJson: payloadJson.slice(0, 450000),
+        payloadJson: safePayload,
         updatedBy: uid,
         updatedAt: serverTimestamp(),
       });
@@ -110,7 +167,7 @@ async function upsertShard(
         shardType,
         shardIndex,
         itemCount: Math.min(1000, Math.max(0, Math.floor(itemCount))),
-        payloadJson: payloadJson.slice(0, 450000),
+        payloadJson: safePayload,
         updatedBy: uid,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
@@ -178,7 +235,7 @@ export async function pushWorkspaceStateToCloud(
   await upsertShard(workspaceId, 'meta_1', 'meta', 1, fgCount, fgJson, user.uid);
 
   if (payload.opsConfig) {
-    const opsJson = JSON.stringify(payload.opsConfig);
+    const opsJson = serializeOpsConfigSafely(payload.opsConfig, 440_000);
     const opsCount = Math.min(
       1000,
       (payload.opsConfig.productionReceipts?.length || 0) +
@@ -255,7 +312,7 @@ export async function bootstrapUserWorkspace(
 }> {
   const userRef = doc(db, 'users', user.uid);
   const displayName = sanitizeDisplayName(user);
-  const email = (user.email || '').trim().slice(0, 160);
+  const email = sanitizeEmail(user);
 
   let activeWorkspaceId = '';
   try {
@@ -461,7 +518,7 @@ export async function joinWorkspaceByCode(
     await setDoc(userRef, {
       uid: user.uid,
       displayName,
-      email: (user.email || '').trim().slice(0, 160),
+      email: sanitizeEmail(user),
       activeWorkspaceId: workspaceId,
       role: 'operator',
       createdAt: serverTimestamp(),
@@ -662,6 +719,25 @@ export function subscribeToCloudWorkspace(
               activityLog: Array.isArray(parsed.activityLog)
                 ? parsed.activityLog
                 : base.activityLog,
+              fgBaselineAt:
+                typeof parsed.fgBaselineAt === 'string'
+                  ? parsed.fgBaselineAt
+                  : base.fgBaselineAt,
+              openingFgSnapshotBags:
+                typeof parsed.openingFgSnapshotBags === 'number'
+                  ? parsed.openingFgSnapshotBags
+                  : base.openingFgSnapshotBags,
+              openingFgSnapshotAt:
+                typeof parsed.openingFgSnapshotAt === 'string'
+                  ? parsed.openingFgSnapshotAt
+                  : base.openingFgSnapshotAt,
+              gateQueue: Array.isArray(parsed.gateQueue)
+                ? parsed.gateQueue
+                : base.gateQueue,
+              supervisorPin:
+                typeof parsed.supervisorPin === 'string'
+                  ? parsed.supervisorPin
+                  : base.supervisorPin,
             };
             const hydrated = !hydrationSignaled && isHydratedNow();
             if (hydrated) hydrationSignaled = true;

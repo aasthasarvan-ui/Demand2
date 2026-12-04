@@ -21,19 +21,27 @@ import {
   DemandLogisticsMeta,
   DemandMatrixData,
   FgProductionReceipt,
+  FgStockItem,
   MillPipelineBatch,
   PendingDiffSummary,
   VariantShortageInfo,
 } from '../types/demand';
 import { copyTextToClipboard } from '../utils/clipboard';
-import { formatDisplayDate, formatDisplayDateTime, parseUnitWeightKg } from '../utils/demandEngine';
+import {
+  formatDisplayDate,
+  formatDisplayDateTime,
+  localDateIso,
+  parseUnitWeightKg,
+} from '../utils/demandEngine';
 import {
   buildReverseLoadingPlan,
   buildReverseLoadingSlipText,
+  computeEodFgVarianceSummary,
   encodeCode39Bars,
   findBorrowableDemandsForSku,
   parseBulkSapObdPaste,
   simulateTruckDowngrade,
+  todayDateIso,
 } from '../utils/opsEngine';
 import { generateDemandDownloadQr, renderModulesToSvgDataUrl } from '../utils/demandQr';
 
@@ -67,6 +75,7 @@ interface ReverseLoadingSlipModalProps {
   matrix: DemandMatrixData | null;
   materialSlocs: Record<string, string>;
   defaultBagWeightKg: number;
+  fgStock?: FgStockItem[];
 }
 
 export const ReverseLoadingSlipModal: React.FC<ReverseLoadingSlipModalProps> = ({
@@ -75,11 +84,12 @@ export const ReverseLoadingSlipModal: React.FC<ReverseLoadingSlipModalProps> = (
   matrix,
   materialSlocs,
   defaultBagWeightKg,
+  fgStock = [],
 }) => {
   const stops = useMemo(() => {
     if (!open || !matrix) return [];
-    return buildReverseLoadingPlan({ matrix, materialSlocs, defaultBagWeightKg });
-  }, [open, matrix, materialSlocs, defaultBagWeightKg]);
+    return buildReverseLoadingPlan({ matrix, materialSlocs, defaultBagWeightKg, fgStock });
+  }, [open, matrix, materialSlocs, defaultBagWeightKg, fgStock]);
 
   if (!open || !matrix) return null;
 
@@ -158,6 +168,12 @@ export const ReverseLoadingSlipModal: React.FC<ReverseLoadingSlipModalProps> = (
             </div>
           </div>
 
+          <div className="bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 text-[11px] text-amber-950 flex flex-wrap items-center justify-between gap-2">
+            <span>
+              <strong>Godown FIFO + Stack Guide:</strong> Purane batch / stack ko pehle uthayein; Load #1 sabse andar aur aakhiri stop gate ke paas rakhein.
+            </span>
+          </div>
+
           <div className="space-y-2.5">
             {stops.map((st, idx) => (
               <div
@@ -224,6 +240,11 @@ export const ReverseLoadingSlipModal: React.FC<ReverseLoadingSlipModalProps> = (
                               <span className="font-mono-num text-slate-400">
                                 ({it.materialCode})
                               </span>
+                              {it.batchOrLocation && (
+                                <span className="ml-1.5 px-1.5 py-0.2 bg-amber-100 text-amber-900 rounded font-mono-num text-[10px] font-semibold">
+                                  Stack: {it.batchOrLocation}
+                                </span>
+                              )}
                             </span>
                             <strong className="font-mono-num text-slate-900 shrink-0">
                               {it.qty} bags
@@ -720,8 +741,19 @@ export const BorrowStockModal: React.FC<BorrowStockModalProps> = ({
   const [selectedSku, setSelectedSku] = useState('');
   const [borrowQtyMap, setBorrowQtyMap] = useState<Record<string, number>>({});
 
-  const effectiveSku =
-    selectedSku || shortVariants[0]?.materialCode || matrix?.products[0]?.materialCode || '';
+  const effectiveSku = useMemo(() => {
+    const candidates =
+      shortVariants.length > 0
+        ? shortVariants.map((v) => v.materialCode)
+        : (matrix?.products || []).map((p) => p.materialCode);
+    if (
+      selectedSku &&
+      candidates.some((c) => c.toUpperCase() === selectedSku.toUpperCase())
+    ) {
+      return selectedSku;
+    }
+    return candidates[0] || '';
+  }, [selectedSku, shortVariants, matrix]);
 
   const sources = useMemo(() => {
     if (!open || !matrix || !effectiveSku) return [];
@@ -990,6 +1022,8 @@ interface EodClosingWizardModalProps {
   demandMeta: Record<string, DemandLogisticsMeta>;
   productionReceipts: FgProductionReceipt[];
   millPipeline: MillPipelineBatch[];
+  fgStock?: FgStockItem[];
+  openingBaselineBags?: number;
   onCopyHandoverSummary: () => void;
   onDownloadArchiveBackup: () => void;
   onSaveBackupSnapshot: (name: string) => void;
@@ -1004,6 +1038,8 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
   demandMeta,
   productionReceipts,
   millPipeline,
+  fgStock = [],
+  openingBaselineBags = 0,
   onCopyHandoverSummary,
   onDownloadArchiveBackup,
   onSaveBackupSnapshot,
@@ -1019,16 +1055,21 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
       { vehicleNo: string; route: string; qty: number; punched: boolean; stage: string }
     >();
     for (const r of archive) {
+      const rowPunched =
+        Boolean(r.sapObdNo?.trim()) ||
+        (r.status || '').trim().toUpperCase().startsWith('SAP PUNCHED');
       let d = demandMap.get(r.demandId);
       if (!d) {
         d = {
           vehicleNo: r.vehicleNo,
           route: r.route,
           qty: 0,
-          punched: Boolean(r.sapObdNo?.trim()) || r.status === 'SAP Punched',
+          punched: rowPunched,
           stage: demandMeta[r.demandId]?.dockStage || 'PLANNED',
         };
         demandMap.set(r.demandId, d);
+      } else {
+        d.punched = d.punched || rowPunched;
       }
       d.qty += Number(r.qty) || 0;
     }
@@ -1041,6 +1082,13 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
       (b) => b.status === 'SCHEDULED' || b.status === 'MILLING'
     ).length;
 
+    const fgVariance = computeEodFgVarianceSummary({
+      archive,
+      fgStock,
+      productionReceipts,
+      openingBaselineBags,
+    });
+
     return {
       totalDemands: entries.length,
       unpunched,
@@ -1048,8 +1096,17 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
       openBags,
       prodBags,
       activePipe,
+      fgVariance,
     };
-  }, [archive, cleanedData, demandMeta, productionReceipts, millPipeline]);
+  }, [
+    archive,
+    cleanedData,
+    demandMeta,
+    productionReceipts,
+    millPipeline,
+    fgStock,
+    openingBaselineBags,
+  ]);
 
   if (!open) return null;
 
@@ -1133,6 +1190,65 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
               <div className="text-[11px] text-slate-500">Today Mill Output / Active Pipe</div>
               <div className="font-mono-num font-bold text-emerald-700 text-sm">
                 +{stats.prodBags} / {stats.activePipe} queue
+              </div>
+            </div>
+          </div>
+
+          {/* Step 2B: EOD Physical FG Variance Check */}
+          <div className="border border-slate-200 rounded-lg p-3.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <strong className="text-slate-900">
+                Daily FG Variance Check (Opening + Mill - Dispatched vs Current FG)
+              </strong>
+              {stats.fgVariance.hasOpeningBaseline ? (
+                <span
+                  className={`px-2 py-0.5 rounded font-mono-num font-bold text-[11px] ${
+                    stats.fgVariance.physicalVsExpectedDiffBags === 0
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : Math.abs(stats.fgVariance.physicalVsExpectedDiffBags) <= 20
+                      ? 'bg-amber-100 text-amber-900'
+                      : 'bg-red-100 text-red-800'
+                  }`}
+                >
+                  Variance: {stats.fgVariance.physicalVsExpectedDiffBags >= 0 ? '+' : ''}
+                  {stats.fgVariance.physicalVsExpectedDiffBags} bags
+                </span>
+              ) : (
+                <span className="text-[11px] text-slate-500">
+                  Morning FG import karein for opening baseline
+                </span>
+              )}
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-[11px] bg-slate-50 border border-slate-200 rounded p-2">
+              <div>
+                <div className="text-slate-500">Opening Baseline</div>
+                <div className="font-mono-num font-bold text-slate-900">
+                  {stats.fgVariance.openingBags.toLocaleString()}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">+ Mill Prod</div>
+                <div className="font-mono-num font-bold text-emerald-700">
+                  +{stats.fgVariance.producedTodayBags.toLocaleString()}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">- Dispatched (All)</div>
+                <div className="font-mono-num font-bold text-blue-700">
+                  -{stats.fgVariance.dispatchedPlannedBags.toLocaleString()}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Expected Closing</div>
+                <div className="font-mono-num font-bold text-slate-900">
+                  {stats.fgVariance.expectedClosingBags.toLocaleString()}
+                </div>
+              </div>
+              <div>
+                <div className="text-slate-500">Live FG Sheet</div>
+                <div className="font-mono-num font-bold text-slate-900">
+                  {stats.fgVariance.currentClosingFgBags.toLocaleString()}
+                </div>
               </div>
             </div>
           </div>
@@ -1365,10 +1481,17 @@ export const BatchA5ChallanModal: React.FC<BatchA5ChallanModalProps> = ({
 
   const visibleMatrices = useMemo(() => {
     if (!open) return [];
-    const todayKey = new Date().toISOString().slice(0, 10);
+    const todayKey = todayDateIso();
     const list =
       filterMode === 'TODAY'
-        ? matrices.filter((m) => (m.dateTime || '').slice(0, 10) === todayKey)
+        ? matrices.filter((m) => {
+            const parsed = m.dateTime ? new Date(m.dateTime) : null;
+            const dateKey =
+              parsed && !Number.isNaN(parsed.getTime())
+                ? localDateIso(parsed)
+                : (m.dateTime || '').slice(0, 10);
+            return dateKey === todayKey;
+          })
         : matrices;
     return list.length > 0 || filterMode === 'ALL' ? list : matrices;
   }, [open, matrices, filterMode]);
@@ -1602,3 +1725,201 @@ export const BatchA5ChallanModal: React.FC<BatchA5ChallanModalProps> = ({
     </div>
   );
 };
+
+/* =========================================================
+   9. SMART SELECTIVE PENDING ORDER RECONCILIATION MODAL
+   ========================================================= */
+export interface SmartReconcileDemandOption {
+  demandId: string;
+  vehicleNo: string;
+  route: string;
+  colorCode: string;
+  totalQty: number;
+  status: string;
+  sapObdNo?: string;
+}
+
+interface SmartPendingReconcileModalProps {
+  open: boolean;
+  pendingCount: number;
+  archiveDemands: SmartReconcileDemandOption[];
+  onConfirmSelective: (selectedDemandIds: string[]) => void;
+  onSkipReconcile: () => void;
+  onCancel: () => void;
+}
+
+export const SmartPendingReconcileModal: React.FC<SmartPendingReconcileModalProps> = ({
+  open,
+  pendingCount,
+  archiveDemands,
+  onConfirmSelective,
+  onSkipReconcile,
+  onCancel,
+}) => {
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!open) return;
+    const defaultSet = new Set<string>();
+    for (const d of archiveDemands) {
+      const isPunched =
+        Boolean(d.sapObdNo?.trim()) ||
+        (d.status || '').trim().toUpperCase().startsWith('SAP PUNCHED');
+      if (!isPunched) defaultSet.add(d.demandId);
+    }
+    setSelectedIds(defaultSet);
+  }, [open, archiveDemands]);
+
+  if (!open) return null;
+
+  const unpunchedDemands = archiveDemands.filter(
+    (d) =>
+      !d.sapObdNo?.trim() &&
+      !(d.status || '').trim().toUpperCase().startsWith('SAP PUNCHED')
+  );
+
+  const toggleId = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl max-h-[88vh] flex flex-col overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-amber-50 flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-amber-950 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-700" />
+              Smart Pending Re-upload Reconciliation ({pendingCount} new lines)
+            </h2>
+            <p className="text-xs text-amber-900 mt-0.5">
+              Jis truck ka SAP bill (OBD) ban chuka hai usse SAP ne khud minus kar diya hai — sirf jo gaadiyan abhi SAP mein{' '}
+              <strong>Un-punched (Pending)</strong> hain unhi ko tick rakhkar deduct karein.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCancel}
+            className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+            aria-label="Cancel Re-upload"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="p-4 overflow-y-auto space-y-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
+            <span className="text-slate-700">
+              Archived Trucks Today: <strong className="font-mono-num">{archiveDemands.length}</strong> ·{' '}
+              Un-punched (Recommended to Deduct):{' '}
+              <strong className="font-mono-num text-amber-800">{unpunchedDemands.length}</strong>
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() =>
+                  setSelectedIds(new Set(unpunchedDemands.map((d) => d.demandId)))
+                }
+                className="px-2 py-1 text-[11px] font-semibold text-amber-900 bg-amber-100 hover:bg-amber-200 rounded"
+              >
+                Only Un-punched
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set(archiveDemands.map((d) => d.demandId)))}
+                className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded"
+              >
+                All
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedIds(new Set())}
+                className="px-2 py-1 text-[11px] font-medium text-slate-600 bg-white border border-slate-300 hover:bg-slate-50 rounded"
+              >
+                None
+              </button>
+            </div>
+          </div>
+
+          <div className="border border-slate-200 rounded-md divide-y divide-slate-200">
+            {archiveDemands.map((d) => {
+              const isPunched =
+                Boolean(d.sapObdNo?.trim()) ||
+                (d.status || '').trim().toUpperCase().startsWith('SAP PUNCHED');
+              const checked = selectedIds.has(d.demandId);
+              return (
+                <label
+                  key={d.demandId}
+                  className={`px-3 py-2 flex items-center justify-between gap-3 cursor-pointer ${
+                    checked ? 'bg-blue-50/70' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() => toggleId(d.demandId)}
+                      className="rounded border-slate-300 text-blue-700"
+                    />
+                    <span className="font-mono-num font-bold text-slate-900">
+                      {d.vehicleNo}
+                    </span>
+                    <span className="font-mono-num text-slate-500">{d.demandId}</span>
+                    {d.route && (
+                      <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono-num text-[10px]">
+                        R-{d.route}
+                      </span>
+                    )}
+                    {isPunched ? (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                        SAP Punched {d.sapObdNo ? `(${d.sapObdNo})` : ''}
+                      </span>
+                    ) : (
+                      <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
+                        Un-punched
+                      </span>
+                    )}
+                  </div>
+                  <div className="font-mono-num font-bold text-slate-800 shrink-0">
+                    {d.totalQty.toLocaleString()} bags
+                  </div>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={onSkipReconcile}
+            className="px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-md"
+          >
+            Load Fresh File As-Is (0 Deduct)
+          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onCancel}
+              className="px-3 py-2 text-xs font-medium text-slate-600 hover:text-slate-900"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={() => onConfirmSelective(Array.from(selectedIds))}
+              className="px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+            >
+              Deduct Selected ({selectedIds.size} Demand{selectedIds.size === 1 ? '' : 's'})
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+};
+

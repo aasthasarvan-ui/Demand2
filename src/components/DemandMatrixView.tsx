@@ -17,6 +17,7 @@ import {
   GitFork,
   Layers,
   List,
+  Lock,
   MessageSquareText,
   Pencil,
   Plus,
@@ -25,9 +26,11 @@ import {
   Save,
   Scale,
   ScanLine,
+  Send,
   Trash2,
   Truck,
   Undo2,
+  Unlock,
   X,
 } from 'lucide-react';
 import {
@@ -50,7 +53,10 @@ import { copyTextToClipboard, uniqueNonEmpty } from '../utils/clipboard';
 import { getDemandColorTheme } from '../utils/colorEngine';
 import {
   buildOrderPlanKey,
+  buildPartyTransporterDispatchSummary,
   buildPlannedQtyMap,
+  buildSapVl01nGridText,
+  buildSapVl01nVbsScript,
   computeMatrixVariantShortages,
   computeMatrixWeightSummary,
   computeOverOpenQtyMap,
@@ -90,6 +96,7 @@ interface DemandMatrixTableProps {
   archive?: ArchiveRecord[];
   fgStock?: FgStockItem[];
   fgDeductionMode?: FgDeductionMode;
+  fgBaselineAt?: string;
   logisticsMeta?: DemandLogisticsMeta;
   defaultBagWeightKg?: number;
   editable?: boolean;
@@ -111,6 +118,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
   archive = [],
   fgStock = [],
   fgDeductionMode = 'UNPUNCHED',
+  fgBaselineAt = '',
   logisticsMeta,
   defaultBagWeightKg = 50,
   editable = false,
@@ -193,9 +201,10 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
         fgStock,
         archive,
         fgDeductionMode,
+        fgBaselineAt,
         defaultBagWeightKg,
       }),
-    [matrix, fgStock, archive, fgDeductionMode, defaultBagWeightKg]
+    [matrix, fgStock, archive, fgDeductionMode, fgBaselineAt, defaultBagWeightKg]
   );
 
   const shortVariantsOnly = useMemo(
@@ -264,11 +273,23 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
     [matrix.rows]
   );
 
+  const hasAnyRowRemark = useMemo(
+    () =>
+      matrix.rows.some(
+        (row) =>
+          Boolean(row.isManual) ||
+          row.multiSoCount >= 2 ||
+          Boolean(row.channel && row.channel !== 'STANDARD') ||
+          Boolean(row.posCode)
+      ),
+    [matrix.rows]
+  );
+
   return (
-    <div className="print-bw bg-white border border-slate-200 rounded-lg overflow-hidden">
+    <div className="print-bw gd-demand-matrix-print bg-white border border-slate-200 rounded-lg overflow-hidden">
       {/* Matrix Header Metadata Band (Exact VBA Rows 1-2) */}
       <div
-        className="px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs"
+        className="gd-matrix-meta-bar px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs"
         style={{ backgroundColor: theme.rowFill, color: theme.rowFont }}
       >
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 font-medium">
@@ -464,7 +485,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
               {matrix.products.map((prod) => (
                 <th
                   key={`mc_${prod.key}`}
-                  className="px-2 py-1.5 text-center font-mono-num font-semibold border-b border-r border-slate-300/80 whitespace-nowrap"
+                  className="gd-col-sku-code px-2 py-1.5 text-center font-mono-num font-semibold border-b border-r border-slate-300/80 whitespace-nowrap"
                 >
                   <div className="inline-flex items-center justify-center gap-1">
                     <CopyableValue
@@ -486,25 +507,29 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                   </div>
                 </th>
               ))}
-              <th className="px-2.5 py-1.5 border-b border-r border-slate-300/80" />
-              <th className="px-2.5 py-1.5 border-b border-slate-300/80" />
+              <th className="gd-col-total px-2.5 py-1.5 border-b border-r border-slate-300/80" />
+              <th
+                className={`gd-col-remark px-2.5 py-1.5 border-b border-slate-300/80 ${
+                  hasAnyRowRemark ? '' : 'gd-remark-empty'
+                }`}
+              />
             </tr>
 
             {/* Row 4: Column Titles & Product Descriptions */}
             <tr style={{ backgroundColor: theme.headerFill, color: '#ffffff' }}>
-              <th className="px-2 py-2.5 text-center font-semibold border-b border-r border-white/20 min-w-[54px]">
+              <th className="gd-col-sr px-2 py-2.5 text-center font-semibold border-b border-r border-white/20 min-w-[54px]">
                 SR
               </th>
-              <th className="px-2.5 py-2.5 text-left font-semibold border-b border-r border-white/20 min-w-[118px] whitespace-nowrap">
+              <th className="gd-col-veh px-2.5 py-2.5 text-left font-semibold border-b border-r border-white/20 min-w-[118px] whitespace-nowrap">
                 Vehicle No
               </th>
-              <th className="px-2 py-2.5 text-center font-semibold border-b border-r border-white/20 min-w-[68px] whitespace-nowrap">
+              <th className="gd-col-route px-2 py-2.5 text-center font-semibold border-b border-r border-white/20 min-w-[68px] whitespace-nowrap">
                 Route
               </th>
-              <th className="px-2 py-2.5 text-center font-semibold border-b border-r border-white/20 min-w-[72px] whitespace-nowrap">
+              <th className="gd-col-ag px-2 py-2.5 text-center font-semibold border-b border-r border-white/20 min-w-[72px] whitespace-nowrap">
                 AG No
               </th>
-              <th className="px-2.5 py-2.5 text-left font-semibold border-b border-r border-white/20 min-w-[125px] whitespace-nowrap">
+              <th className="gd-col-dr px-2.5 py-2.5 text-left font-semibold border-b border-r border-white/20 min-w-[125px] whitespace-nowrap">
                 <div className="inline-flex items-center gap-1.5">
                   <span>DR Code</span>
                   {uniqueMatrixDrCodes.length > 0 && (
@@ -524,7 +549,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                   )}
                 </div>
               </th>
-              <th className="px-2.5 py-2.5 text-left font-semibold border-b border-r border-white/20 min-w-[145px] whitespace-nowrap">
+              <th className="gd-col-so px-2.5 py-2.5 text-left font-semibold border-b border-r border-white/20 min-w-[145px] whitespace-nowrap">
                 <div className="inline-flex items-center gap-1.5">
                   <span>Sales Order</span>
                   {uniqueMatrixSalesOrders.length > 0 && (
@@ -544,21 +569,25 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                   )}
                 </div>
               </th>
-              <th className="px-2.5 py-2.5 text-left font-semibold border-b border-r border-white/20 min-w-[225px]">
+              <th className="gd-col-party px-2.5 py-2.5 text-left font-semibold border-b border-r border-white/20 min-w-[225px]">
                 Farmer / Party Name
               </th>
               {matrix.products.map((prod) => (
                 <th
                   key={`pd_${prod.key}`}
-                  className="px-2.5 py-2 text-center font-semibold border-b border-r border-white/20 min-w-[112px] leading-snug whitespace-normal"
+                  className="gd-col-sku-desc px-2.5 py-2 text-center font-semibold border-b border-r border-white/20 min-w-[112px] leading-snug whitespace-normal"
                 >
                   {prod.productDescription}
                 </th>
               ))}
-              <th className="px-2.5 py-2.5 text-right font-semibold border-b border-r border-white/20 min-w-[76px] whitespace-nowrap">
+              <th className="gd-col-total px-2.5 py-2.5 text-right font-semibold border-b border-r border-white/20 min-w-[76px] whitespace-nowrap">
                 TOTAL
               </th>
-              <th className="px-2.5 py-2.5 text-left font-semibold border-b border-white/20 min-w-[195px] whitespace-nowrap">
+              <th
+                className={`gd-col-remark px-2.5 py-2.5 text-left font-semibold border-b border-white/20 min-w-[195px] whitespace-nowrap ${
+                  hasAnyRowRemark ? '' : 'gd-remark-empty'
+                }`}
+              >
                 SO Alert / Remark
               </th>
             </tr>
@@ -582,7 +611,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                   className="border-b border-slate-300/70"
                 >
                   <td
-                    className={`px-2 ${
+                    className={`gd-col-sr px-2 ${
                       compact ? 'py-1.5' : 'py-2'
                     } text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap`}
                   >
@@ -633,19 +662,19 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                       )}
                     </div>
                   </td>
-                  <td className="px-2.5 py-1.5 font-mono-num font-medium border-r border-slate-300/70 whitespace-nowrap">
+                  <td className="gd-col-veh px-2.5 py-1.5 font-mono-num font-medium border-r border-slate-300/70 whitespace-nowrap">
                     <CopyableValue value={row.vehicleNo} label="Vehicle No" />
                   </td>
-                  <td className="px-2 py-1.5 text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap">
+                  <td className="gd-col-route px-2 py-1.5 text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap">
                     {row.route || '—'}
                   </td>
-                  <td className="px-2 py-1.5 text-center font-mono-num font-semibold border-r border-slate-300/70 whitespace-nowrap">
+                  <td className="gd-col-ag px-2 py-1.5 text-center font-mono-num font-semibold border-r border-slate-300/70 whitespace-nowrap">
                     <CopyableValue value={row.agNo} label="AG No" />
                   </td>
-                  <td className="px-2.5 py-1.5 font-mono-num border-r border-slate-300/70 whitespace-nowrap">
+                  <td className="gd-col-dr px-2.5 py-1.5 font-mono-num border-r border-slate-300/70 whitespace-nowrap">
                     <CopyableValue value={row.drCode} label="DR Code" />
                   </td>
-                  <td className="px-2.5 py-1.5 font-mono-num border-r border-slate-300/70 whitespace-nowrap">
+                  <td className="gd-col-so px-2.5 py-1.5 font-mono-num border-r border-slate-300/70 whitespace-nowrap">
                     {editable && onSalesOrderChange && editingSoRowIdx === rIdx ? (
                       <form
                         className="inline-flex items-center gap-1"
@@ -714,7 +743,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                       </div>
                     )}
                   </td>
-                  <td className="px-2.5 py-1.5 font-medium border-r border-slate-300/70">
+                  <td className="gd-col-party px-2.5 py-1.5 font-medium border-r border-slate-300/70">
                     <CopyableValue value={row.partyName} label="Party Name" />
                   </td>
 
@@ -725,7 +754,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                     return (
                       <td
                         key={`${rIdx}_${prod.key}`}
-                        className="p-0 border-r border-slate-300/70 text-right align-middle"
+                        className="gd-col-sku-cell p-0 border-r border-slate-300/70 text-right align-middle"
                         style={
                           overInfo
                             ? {
@@ -741,21 +770,31 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                         }
                       >
                         {editable && onQuantityChange ? (
-                          <input
-                            type="number"
-                            min={0}
-                            step={1}
-                            aria-label={`Qty for ${row.partyName} ${prod.productDescription}`}
-                            value={qty === 0 ? '' : qty}
-                            placeholder="0"
-                            onChange={(e) => {
-                              const parsed = e.target.value === '' ? 0 : Math.max(0, Number(e.target.value));
-                              onQuantityChange(rIdx, prod.key, Number.isNaN(parsed) ? 0 : parsed);
-                            }}
-                            className={`w-full h-full px-2 py-1.5 text-right font-mono-num bg-transparent focus:bg-white focus:text-slate-900 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-600 ${
-                              overInfo ? 'font-bold text-red-900' : ''
-                            }`}
-                          />
+                          <>
+                            <input
+                              type="number"
+                              min={0}
+                              step={1}
+                              aria-label={`Qty for ${row.partyName} ${prod.productDescription}`}
+                              value={qty === 0 ? '' : qty}
+                              placeholder="0"
+                              onChange={(e) => {
+                                const parsed =
+                                  e.target.value === '' ? 0 : Math.max(0, Number(e.target.value));
+                                onQuantityChange(rIdx, prod.key, Number.isNaN(parsed) ? 0 : parsed);
+                              }}
+                              className={`gd-screen-only-input w-full h-full px-2 py-1.5 text-right font-mono-num bg-transparent focus:bg-white focus:text-slate-900 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-600 ${
+                                overInfo ? 'font-bold text-red-900' : ''
+                              }`}
+                            />
+                            <span
+                              className={`gd-print-only font-mono-num ${
+                                overInfo ? 'font-bold' : ''
+                              }`}
+                            >
+                              {qty > 0 ? qty : ''}
+                            </span>
+                          </>
                         ) : (
                           <div
                             className={`px-2 py-1.5 font-mono-num ${
@@ -769,10 +808,14 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                     );
                   })}
 
-                  <td className="px-2.5 py-1.5 text-right font-mono-num font-bold border-r border-slate-300/70">
+                  <td className="gd-col-total px-2.5 py-1.5 text-right font-mono-num font-bold border-r border-slate-300/70">
                     {rowTotals[rIdx]}
                   </td>
-                  <td className="px-2.5 py-1.5 font-semibold whitespace-normal leading-snug">
+                  <td
+                    className={`gd-col-remark px-2.5 py-1.5 font-semibold whitespace-normal leading-snug ${
+                      hasAnyRowRemark ? '' : 'gd-remark-empty'
+                    }`}
+                  >
                     <div className="flex flex-wrap items-center gap-1.5">
                       {row.isManual && (
                         <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide rounded bg-indigo-100 text-indigo-800 border border-indigo-200">
@@ -823,7 +866,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                 return (
                   <td
                     key={`tot_${prod.key}`}
-                    className={`px-2 py-2 text-right font-mono-num border-r border-slate-300/80 ${
+                    className={`gd-col-sku-cell px-2 py-2 text-right font-mono-num border-r border-slate-300/80 ${
                       st?.isShort ? 'bg-red-100 text-red-900' : ''
                     }`}
                     title={
@@ -847,10 +890,14 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                   </td>
                 );
               })}
-              <td className="px-2.5 py-2 text-right font-mono-num border-r border-slate-300/80">
+              <td className="gd-col-total px-2.5 py-2 text-right font-mono-num border-r border-slate-300/80">
                 {grandTotal}
               </td>
-              <td className="px-2.5 py-2" />
+              <td
+                className={`gd-col-remark px-2.5 py-2 ${
+                  hasAnyRowRemark ? '' : 'gd-remark-empty'
+                }`}
+              />
             </tr>
           </tbody>
         </table>
@@ -872,6 +919,7 @@ interface DemandViewPageProps {
   agencyRules?: Record<string, AgencyRule>;
   materialSlocs?: Record<string, string>;
   fgDeductionMode?: FgDeductionMode;
+  fgBaselineAt?: string;
   logisticsMeta?: DemandLogisticsMeta;
   defaultBagWeightKg: number;
   onUpdateLogisticsMeta: (demandId: string, patch: Partial<DemandLogisticsMeta>) => void;
@@ -922,7 +970,9 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   vehicleDirectory = [],
   adjacentRoutePairs = [],
   agencyRules = {},
+  materialSlocs = {},
   fgDeductionMode = 'UNPUNCHED',
+  fgBaselineAt = '',
   logisticsMeta,
   defaultBagWeightKg,
   onUpdateLogisticsMeta,
@@ -971,10 +1021,38 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   const [editingVehicle, setEditingVehicle] = useState(false);
   const [vehicleDraft, setVehicleDraft] = useState('');
   const [copiedSlip, setCopiedSlip] = useState(false);
+  const [copiedPartyUpdate, setCopiedPartyUpdate] = useState(false);
   const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
   const [splitVehicleDraft, setSplitVehicleDraft] = useState('');
   const [kantaGuardWarning, setKantaGuardWarning] = useState('');
   const printAreaRef = useRef<HTMLDivElement | null>(null);
+
+  const demandArchiveMeta = useMemo(() => {
+    if (!matrix) return { isPunched: false, obdNo: '' };
+    const idUp = matrix.demandId.trim().toUpperCase();
+    let isPunched = false;
+    let obdNo = '';
+    for (const r of archive) {
+      if (r.demandId.trim().toUpperCase() !== idUp) continue;
+      if ((r.sapObdNo || '').trim()) {
+        obdNo = r.sapObdNo.trim();
+        isPunched = true;
+      }
+      if ((r.status || '').toUpperCase().includes('PUNCHED')) {
+        isPunched = true;
+      }
+    }
+    return { isPunched, obdNo };
+  }, [matrix, archive]);
+
+  const isAutoLockTriggered =
+    demandArchiveMeta.isPunched || logisticsMeta?.dockStage === 'OUT';
+  const isDemandLocked = Boolean(
+    matrix &&
+      !matrix.isMultiDemand &&
+      (logisticsMeta?.isLocked === true ||
+        (logisticsMeta?.isLocked !== false && isAutoLockTriggered))
+  );
 
   const weightSummary = useMemo(
     () =>
@@ -993,6 +1071,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
       fgStock,
       archive,
       fgDeductionMode,
+      fgBaselineAt,
       defaultBagWeightKg,
     });
     return enrichVariantShortagesWithPipeline({
@@ -1001,7 +1080,17 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
       productionReceipts,
       millPipeline,
     });
-  }, [matrix, fgStock, openingFgStock, productionReceipts, millPipeline, archive, fgDeductionMode, defaultBagWeightKg]);
+  }, [
+    matrix,
+    fgStock,
+    openingFgStock,
+    productionReceipts,
+    millPipeline,
+    archive,
+    fgDeductionMode,
+    fgBaselineAt,
+    defaultBagWeightKg,
+  ]);
 
   const shortVariantsOnly = useMemo(
     () => enrichedShortages.filter((v) => v.isShort),
@@ -1021,25 +1110,53 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   const computeAndApplyA4PrintScale = () => {
     const wrapper = printAreaRef.current;
     if (!wrapper) return;
-    const table = wrapper.querySelector('table');
-    const contentWidth = Math.max(
-      wrapper.scrollWidth,
-      table ? table.scrollWidth : 0
-    );
-    const contentHeight = wrapper.scrollHeight;
-    // A4 Landscape (297x210mm) minus 6mm margins = 285x198mm (~1077x748 CSS px at 96dpi)
-    const targetW = 1045;
-    const targetH = 710;
-    const scaleX = targetW / Math.max(contentWidth, 1);
-    const scaleY = targetH / Math.max(contentHeight, 1);
-    const fitScale = Math.max(0.32, Math.min(1, scaleX, scaleY));
-    wrapper.style.setProperty('--print-fit-scale', fitScale.toFixed(3));
+    wrapper.classList.add('gd-measuring-print');
+    wrapper.style.removeProperty('--print-fit-scale');
+    wrapper.style.removeProperty('--print-row-pad-y');
+    wrapper.style.removeProperty('--print-font-pt');
+
+    try {
+      const table = wrapper.querySelector('table');
+      const contentWidth = Math.max(
+        wrapper.scrollWidth,
+        table ? table.scrollWidth : 0
+      );
+      const contentHeight = wrapper.scrollHeight;
+      // A4 Landscape (297x210mm) minus 5mm margins = 287x200mm (~1084x755 CSS px at 96dpi)
+      const targetW = 1045;
+      const targetH = 710;
+      const scaleX = contentWidth <= targetW ? 1 : targetW / Math.max(contentWidth, 1);
+      const scaleY = contentHeight <= targetH ? 1 : targetH / Math.max(contentHeight, 1);
+      const fitScale = Math.max(0.58, Math.min(1, scaleX, scaleY));
+      wrapper.style.setProperty('--print-fit-scale', fitScale.toFixed(3));
+
+      // Fill empty bottom page space on short/medium demands with comfortable font & row breathing
+      const scaledHeight = contentHeight * fitScale;
+      const rowCount = Math.max(1, (matrix?.rows.length || 1) + 1);
+      if (scaledHeight < 580) {
+        const sparePx = (645 / fitScale) - contentHeight;
+        const padY = Math.min(16, Math.max(5, Math.floor(5 + sparePx / (rowCount * 2.1))));
+        wrapper.style.setProperty('--print-row-pad-y', `${padY}px`);
+        wrapper.style.setProperty(
+          '--print-font-pt',
+          contentWidth <= 980 && scaledHeight < 460 ? '11pt' : '10.5pt'
+        );
+      } else {
+        wrapper.style.setProperty('--print-row-pad-y', '5px');
+        wrapper.style.setProperty('--print-font-pt', '10pt');
+      }
+    } finally {
+      wrapper.classList.remove('gd-measuring-print');
+    }
   };
 
   const resetA4PrintScale = () => {
     const wrapper = printAreaRef.current;
     if (wrapper) {
+      wrapper.classList.remove('gd-measuring-print');
       wrapper.style.removeProperty('--print-fit-scale');
+      wrapper.style.removeProperty('--print-row-pad-y');
+      wrapper.style.removeProperty('--print-font-pt');
     }
   };
 
@@ -1052,7 +1169,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
       window.removeEventListener('beforeprint', onBeforePrint);
       window.removeEventListener('afterprint', onAfterPrint);
     };
-  }, []);
+  }, [matrix?.demandId, matrix?.rows.length, matrix?.products.length]);
 
   const handlePrintA4SinglePage = () => {
     computeAndApplyA4PrintScale();
@@ -1285,6 +1402,35 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
     }
   };
 
+  const handleCopyPartyDispatchUpdate = async () => {
+    if (!matrix) return;
+    const msg = buildPartyTransporterDispatchSummary({
+      matrix,
+      meta: logisticsMeta,
+      obdNo: demandArchiveMeta.obdNo,
+      defaultBagWeightKg,
+    });
+    const ok = await copyTextToClipboard(msg, 'Party / Transporter Dispatch Update');
+    if (ok) {
+      setCopiedPartyUpdate(true);
+      setTimeout(() => setCopiedPartyUpdate(false), 1800);
+    }
+  };
+
+  const handleDownloadSapVbs = () => {
+    if (!matrix) return;
+    const scriptText = buildSapVl01nVbsScript(matrix, materialSlocs);
+    const blob = new Blob([scriptText], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `SAP_VL01N_${matrix.vehicleNo || matrix.demandId}_${matrix.demandId}.vbs`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+  };
+
   if (!matrix) {
     return (
       <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
@@ -1330,6 +1476,37 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               <>
                 <button
                   type="button"
+                  onClick={() =>
+                    onUpdateLogisticsMeta(matrix.demandId, {
+                      isLocked: !isDemandLocked,
+                      lockedAt: !isDemandLocked ? new Date().toISOString() : undefined,
+                      lockedReason: !isDemandLocked
+                        ? demandArchiveMeta.isPunched
+                          ? 'SAP Punched'
+                          : 'Operator Lock'
+                        : undefined,
+                    })
+                  }
+                  title={
+                    isDemandLocked
+                      ? 'Demand locked against accidental edits — click to Unlock'
+                      : 'Lock this demand so quantities or rows cannot be edited accidentally'
+                  }
+                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                    isDemandLocked
+                      ? 'bg-amber-100 text-amber-950 border-amber-400 hover:bg-amber-200'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  {isDemandLocked ? (
+                    <Lock className="w-3.5 h-3.5 text-amber-700" />
+                  ) : (
+                    <Unlock className="w-3.5 h-3.5 text-slate-500" />
+                  )}
+                  {isDemandLocked ? 'Locked (Unlock)' : 'Lock Edits'}
+                </button>
+                <button
+                  type="button"
                   onClick={onToggleAutoSave}
                   title="Automatically save Demand View edits into Archive and sync all sheets"
                   className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
@@ -1341,7 +1518,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   Auto-Save: {autoSaveEnabled ? 'ON' : 'OFF'}
                 </button>
-                {canUndo && (
+                {canUndo && !isDemandLocked && (
                   <button
                     type="button"
                     onClick={onUndo}
@@ -1354,8 +1531,9 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 )}
                 <button
                   type="button"
+                  disabled={isDemandLocked}
                   onClick={onSaveEditedDemand}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
                     hasUnsavedEdits
                       ? 'bg-blue-700 text-white hover:bg-blue-800'
                       : 'bg-slate-900 text-white hover:bg-slate-800'
@@ -1417,6 +1595,36 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               toastLabel="Demand Matrix (Excel TSV)"
               title="Copy full demand matrix table as tab-separated text for Excel paste"
             />
+            <QuickCopyButton
+              getText={() => buildSapVl01nGridText(matrix, materialSlocs)}
+              label="VL01N Grid"
+              copiedLabel="VL01N Copied"
+              toastLabel="SAP VL01N Grid (SO + Material + Qty + SLoc)"
+              title="Copy Sales Order + Material Code + Qty + SLoc TSV grid ready for SAP VL01N / Excel"
+              tone="blue"
+            />
+            <button
+              type="button"
+              onClick={handleDownloadSapVbs}
+              title="Download SAP GUI .vbs script to open VL01N automatically for each Sales Order on Windows"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              <Download className="w-3.5 h-3.5 text-indigo-700" />
+              SAP .vbs
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleCopyPartyDispatchUpdate()}
+              title="Copy Party / Transporter Dispatch Confirmation message with OBD No, Driver & Bags"
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+            >
+              {copiedPartyUpdate ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600" />
+              ) : (
+                <Send className="w-3.5 h-3.5 text-sky-700" />
+              )}
+              {copiedPartyUpdate ? 'Party Update Copied' : 'Party Dispatch'}
+            </button>
             <button
               type="button"
               onClick={handleCopySlip}
@@ -1518,9 +1726,10 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
             {!matrix.isMultiDemand && onOpenDowngradeModal && (
               <button
                 type="button"
+                disabled={isDemandLocked}
                 onClick={onOpenDowngradeModal}
                 title="What-If Truck Resize / Downgrade Simulator"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <Scale className="w-3.5 h-3.5" />
                 Resize Truck
@@ -1603,6 +1812,37 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
           </form>
         )}
 
+        {!matrix.isMultiDemand && isDemandLocked && (
+          <div className="p-2.5 rounded-md bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+            <div className="flex items-center gap-2 font-medium">
+              <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+              <span>
+                <strong>Demand Edit-Locked:</strong>{' '}
+                {demandArchiveMeta.isPunched
+                  ? `SAP OBD punched${demandArchiveMeta.obdNo ? ` (${demandArchiveMeta.obdNo})` : ''}`
+                  : logisticsMeta?.dockStage === 'OUT'
+                  ? 'Truck Dispatched Gate OUT'
+                  : 'Manually locked by operator'}{' '}
+                — quantities, rows &amp; vehicle edits blocked to avoid SAP mismatch.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                onUpdateLogisticsMeta(matrix.demandId, {
+                  isLocked: false,
+                  lockedAt: undefined,
+                  lockedReason: undefined,
+                })
+              }
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded"
+            >
+              <Unlock className="w-3 h-3" />
+              Unlock to Edit
+            </button>
+          </div>
+        )}
+
         {/* Truck Weight (MT), Body Bag Space & Short-Stock Recovery Bar */}
         <div
           className={`pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs ${
@@ -1672,9 +1912,10 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               {shortVariantsOnly.length > 0 && onApplyFairRationing && (
                 <button
                   type="button"
+                  disabled={isDemandLocked}
                   onClick={() => onApplyFairRationing(shortVariantsOnly)}
                   title="Proportionally scale short SKUs across dealers so total fits ready FG Stock & log reductions in Partial Materials"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <Scale className="w-3 h-3" />
                   Fair Ration ({shortVariantsOnly.length} Short)
@@ -1683,9 +1924,10 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               {shortVariantsOnly.length > 0 && onOpenBorrowStockModal && (
                 <button
                   type="button"
+                  disabled={isDemandLocked}
                   onClick={onOpenBorrowStockModal}
                   title="Borrow/Swap short material from another un-punched demand"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-300 rounded"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-300 rounded disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <ArrowRightLeft className="w-3 h-3" />
                   Borrow / Swap Stock
@@ -1695,13 +1937,14 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 <span>Cap:</span>
                 <select
                   aria-label="Truck capacity in Metric Tons"
+                  disabled={isDemandLocked}
                   value={logisticsMeta?.truckCapacityMt || 0}
                   onChange={(e) =>
                     onUpdateLogisticsMeta(matrix.demandId, {
                       truckCapacityMt: Math.max(0, Number(e.target.value) || 0),
                     })
                   }
-                  className="px-2 py-1 text-xs font-mono-num bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="px-2 py-1 text-xs font-mono-num bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {TRUCK_CAPACITY_PRESETS.map((mt) => (
                     <option key={mt} value={mt}>
@@ -1717,6 +1960,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                   type="number"
                   min={0}
                   step={10}
+                  disabled={isDemandLocked}
                   aria-label="Truck body max bags capacity"
                   value={logisticsMeta?.maxBags || 0}
                   onChange={(e) =>
@@ -1724,7 +1968,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                       maxBags: Math.max(0, Number(e.target.value) || 0),
                     })
                   }
-                  className="w-16 px-2 py-1 text-xs font-mono-num bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="w-16 px-2 py-1 text-xs font-mono-num bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
                 />
               </label>
 
@@ -1732,9 +1976,10 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 <span>Pack:</span>
                 <select
                   aria-label="Default unit weight in kg"
+                  disabled={isDemandLocked}
                   value={defaultBagWeightKg}
                   onChange={(e) => onChangeDefaultBagWeightKg(Number(e.target.value) || 50)}
-                  className="px-2 py-1 text-xs font-mono-num bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                  className="px-2 py-1 text-xs font-mono-num bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                   {[10, 20, 25, 40, 45, 50, 100].map((kg) => (
                     <option key={kg} value={kg}>
@@ -1806,13 +2051,14 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               <label className="inline-flex items-center gap-1.5 cursor-pointer px-2.5 py-1 rounded border border-amber-200 bg-amber-50/70 text-amber-900 font-medium">
                 <input
                   type="checkbox"
+                  disabled={isDemandLocked}
                   checked={Boolean(logisticsMeta?.holdForMillBatch)}
                   onChange={(e) =>
                     onUpdateLogisticsMeta(matrix.demandId, {
                       holdForMillBatch: e.target.checked,
                     })
                   }
-                  className="rounded border-amber-400 text-amber-700"
+                  className="rounded border-amber-400 text-amber-700 disabled:opacity-50"
                 />
                 <Factory className="w-3.5 h-3.5 text-amber-700" />
                 <span>Hold for Mill Batch</span>
@@ -1820,12 +2066,13 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               {logisticsMeta?.holdForMillBatch && (
                 <input
                   type="text"
+                  disabled={isDemandLocked}
                   value={logisticsMeta?.holdMillEta || ''}
                   onChange={(e) =>
                     onUpdateLogisticsMeta(matrix.demandId, { holdMillEta: e.target.value })
                   }
                   placeholder="Mill Batch ETA (e.g. 15:30)"
-                  className="px-2.5 py-1 text-xs font-mono-num border border-amber-300 rounded w-44 bg-white"
+                  className="px-2.5 py-1 text-xs font-mono-num border border-amber-300 rounded w-44 bg-white disabled:opacity-50"
                 />
               )}
             </div>
@@ -1861,8 +2108,9 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                disabled={isDemandLocked}
                 onClick={() => setShowAddPartyBar((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
                   showAddPartyBar
                     ? 'bg-blue-50 text-blue-800 border-blue-300'
                     : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -1874,8 +2122,9 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
 
               <button
                 type="button"
+                disabled={isDemandLocked}
                 onClick={onOpenManualModal}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Manual / POS / Open Market
@@ -1884,8 +2133,9 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               {onOpenManualExcelModal && (
                 <button
                   type="button"
+                  disabled={isDemandLocked}
                   onClick={onOpenManualExcelModal}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded-md transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded-md transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                   + Manual Excel
@@ -1915,11 +2165,12 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               {!editingVehicle ? (
                 <button
                   type="button"
+                  disabled={isDemandLocked}
                   onClick={() => {
                     setVehicleDraft(matrix.vehicleNo);
                     setEditingVehicle(true);
                   }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
                 >
                   <Pencil className="w-3.5 h-3.5 text-slate-500" />
                   Change Gaadi No ({matrix.vehicleNo})
@@ -1979,9 +2230,10 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               <button
                 key={`${c.drCode}_${c.token}`}
                 type="button"
+                disabled={isDemandLocked}
                 onClick={() => onAppendParties(c.token)}
                 title={`Add ${c.partyName} (${c.route || '—'}) to ${matrix.vehicleNo}`}
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-emerald-300 text-emerald-900 hover:bg-emerald-100 font-mono-num font-medium"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-emerald-300 text-emerald-900 hover:bg-emerald-100 font-mono-num font-medium disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 <Plus className="w-3 h-3" />
                 {c.token} · {c.availMt.toFixed(2)}T ({c.availBags}b
@@ -2326,9 +2578,10 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
           archive={archive}
           fgStock={fgStock}
           fgDeductionMode={fgDeductionMode}
+          fgBaselineAt={fgBaselineAt}
           logisticsMeta={logisticsMeta}
           defaultBagWeightKg={defaultBagWeightKg}
-          editable={!matrix.isMultiDemand}
+          editable={!matrix.isMultiDemand && !isDemandLocked}
           onQuantityChange={onQuantityChange}
           onSalesOrderChange={onSalesOrderChange}
           onMoveRow={onMoveRow}

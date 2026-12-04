@@ -29,6 +29,8 @@ import {
 import { copyTextToClipboard, uniqueNonEmpty } from '../utils/clipboard';
 import { getDemandColorTheme } from '../utils/colorEngine';
 import {
+  buildSapVl01nGridText,
+  buildSapVl01nVbsScript,
   formatDispatchChannelLabel,
   formatDisplayDateTime,
   getDistinctDemandSummaries,
@@ -61,7 +63,7 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
-  const [copiedMode, setCopiedMode] = useState<'none' | 'so' | 'mat' | 'sap_tsv' | 'full'>('none');
+  const [copiedMode, setCopiedMode] = useState<'none' | 'so' | 'mat' | 'sap_tsv' | 'vl01n' | 'full'>('none');
   const [groupBySloc, setGroupBySloc] = useState(false);
   const [stepperActive, setStepperActive] = useState(false);
   const [cursorIdx, setCursorIdx] = useState(0);
@@ -164,7 +166,7 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
 
   const copyTextWithMode = async (
     text: string,
-    mode: 'so' | 'mat' | 'sap_tsv' | 'full',
+    mode: 'so' | 'mat' | 'sap_tsv' | 'vl01n' | 'full',
     label: string
   ) => {
     const ok = await copyTextToClipboard(text, label);
@@ -189,6 +191,29 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
       .map((l) => [l.salesOrder, l.materialCode, l.dispatchQty].join('\t'))
       .join('\n');
     void copyTextWithMode(body, 'sap_tsv', 'SAP Punch (SO + Mat + Qty)');
+  };
+
+  const handleCopyVl01nGrid = () => {
+    const text = currentMatrix
+      ? buildSapVl01nGridText(currentMatrix, materialSlocs)
+      : filtered
+          .map((l) => [l.salesOrder, l.materialCode, l.dispatchQty, getLineSloc(l.materialCode)].join('\t'))
+          .join('\n');
+    void copyTextWithMode(text, 'vl01n', 'SAP VL01N Grid (SO+Mat+Qty+SLoc)');
+  };
+
+  const handleDownloadSapVbs = () => {
+    if (!currentMatrix) return;
+    const script = buildSapVl01nVbsScript(currentMatrix, materialSlocs);
+    const blob = new Blob([script], { type: 'text/plain;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${currentMatrix.demandId}_${currentMatrix.vehicleNo || 'TRUCK'}_SAP_VL01N.vbs`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
   };
 
   const handleCopyTsv = () => {
@@ -323,6 +348,30 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
             )}
             {copiedMode === 'sap_tsv' ? 'Copied SO+Mat+Qty' : 'Copy SO + Mat + Qty'}
           </button>
+          <button
+            type="button"
+            onClick={handleCopyVl01nGrid}
+            title="Copy SO + Material + Qty + Storage Location (SLoc) TSV for SAP VL01N / VL02N"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-sky-900 bg-sky-50 border border-sky-200 hover:bg-sky-100 rounded-md transition-colors whitespace-nowrap"
+          >
+            {copiedMode === 'vl01n' ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-sky-700" />
+            )}
+            {copiedMode === 'vl01n' ? 'Copied VL01N Grid' : 'VL01N Grid (+SLoc)'}
+          </button>
+          {currentMatrix && !currentMatrix.isMultiDemand && (
+            <button
+              type="button"
+              onClick={handleDownloadSapVbs}
+              title="Download SAP GUI Scripting .vbs file for VL01N auto-fill"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-900 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5 text-indigo-700" />
+              SAP .vbs Script
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setGroupBySloc((v) => !v)}

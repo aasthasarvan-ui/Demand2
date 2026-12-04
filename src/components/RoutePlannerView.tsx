@@ -32,6 +32,7 @@ import { copyTextToClipboard } from '../utils/clipboard';
 import {
   buildSampleFgStockFromPending,
   computeAllRoutesOverview,
+  computeOrderAgeDays,
   computeRoutePlanAllocation,
   computeRouteTruckSplitPlan,
   ComputeRoutePlanResult,
@@ -43,8 +44,10 @@ interface RoutePlannerViewProps {
   cleanedData: CleanedOrderRow[];
   archive: ArchiveRecord[];
   fgStock: FgStockItem[];
+  openingFgStock?: FgStockItem[];
   selectedRoute: string;
   fgDeductionMode: FgDeductionMode;
+  fgBaselineAt?: string;
   defaultBagWeightKg: number;
   onSelectRoute: (route: string) => void;
   onChangeFgDeductionMode: (mode: FgDeductionMode) => void;
@@ -72,8 +75,10 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
   cleanedData,
   archive,
   fgStock,
+  openingFgStock,
   selectedRoute,
   fgDeductionMode,
+  fgBaselineAt = '',
   defaultBagWeightKg,
   onSelectRoute,
   onChangeFgDeductionMode,
@@ -90,6 +95,7 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
   const [subTab, setSubTab] = useState<RoutePlannerSubTab>('route_sheet');
   const [searchQuery, setSearchQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'AVAILABLE' | 'SHORTAGE'>('ALL');
+  const [sortByOldest, setSortByOldest] = useState(false);
   const [priorityOrderIds, setPriorityOrderIds] = useState<string[]>([]);
   const [excludedIds, setExcludedIds] = useState<Set<string>>(() => new Set());
   const [manualOverrides, setManualOverrides] = useState<Record<string, number>>({});
@@ -111,9 +117,10 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
         archive,
         fgStock,
         fgDeductionMode,
+        fgBaselineAt,
         defaultBagWeightKg,
       }),
-    [cleanedData, archive, fgStock, fgDeductionMode, defaultBagWeightKg]
+    [cleanedData, archive, fgStock, fgDeductionMode, fgBaselineAt, defaultBagWeightKg]
   );
 
   const effectiveSelectedRoute = useMemo(() => {
@@ -135,6 +142,7 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
         excludedRowIds: excludedIds,
         manualAllocOverrides: manualOverrides,
         fgDeductionMode,
+        fgBaselineAt,
         defaultBagWeightKg,
       }),
     [
@@ -146,6 +154,7 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
       excludedIds,
       manualOverrides,
       fgDeductionMode,
+      fgBaselineAt,
       defaultBagWeightKg,
     ]
   );
@@ -159,9 +168,18 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
     setLinePage(1);
   }, [effectiveSelectedRoute, statusFilter, deferredSearchQuery]);
 
+  const rowOrderAgeMap = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const r of cleanedData) {
+      const age = computeOrderAgeDays(r.orderDate);
+      if (age !== null) map.set(r.id, age);
+    }
+    return map;
+  }, [cleanedData]);
+
   const visibleLines = useMemo(() => {
     const q = deferredSearchQuery.trim().toLowerCase();
-    return currentPlan.lines.filter((line) => {
+    const list = currentPlan.lines.filter((line) => {
       if (statusFilter === 'AVAILABLE' && line.allocatedQty <= 0) return false;
       if (statusFilter === 'SHORTAGE' && line.shortageQty <= 0) return false;
       if (!q) return true;
@@ -175,7 +193,20 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
         (line.posCode || '').toLowerCase().includes(q)
       );
     });
-  }, [currentPlan.lines, effectiveSelectedRoute, statusFilter, deferredSearchQuery]);
+    if (!sortByOldest) return list;
+    return [...list].sort((a, b) => {
+      const aa = rowOrderAgeMap.get(a.rowId) ?? -1;
+      const ab = rowOrderAgeMap.get(b.rowId) ?? -1;
+      return ab - aa;
+    });
+  }, [
+    currentPlan.lines,
+    effectiveSelectedRoute,
+    statusFilter,
+    deferredSearchQuery,
+    sortByOldest,
+    rowOrderAgeMap,
+  ]);
 
   const ROUTE_PAGE_SIZE = 100;
   const totalLinePages = Math.max(1, Math.ceil(visibleLines.length / ROUTE_PAGE_SIZE));
@@ -193,16 +224,18 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
     [currentPlan.lines, truckCapMt]
   );
 
+  const editableFgStock = openingFgStock ?? fgStock;
+
   const visibleFgItems = useMemo(() => {
     const q = deferredFgSearch.trim().toLowerCase();
-    if (!q) return fgStock;
-    return fgStock.filter(
+    if (!q) return editableFgStock;
+    return editableFgStock.filter(
       (item) =>
         item.materialCode.toLowerCase().includes(q) ||
         item.productDescription.toLowerCase().includes(q) ||
         (item.batchOrLocation || '').toLowerCase().includes(q)
     );
-  }, [fgStock, deferredFgSearch]);
+  }, [editableFgStock, deferredFgSearch]);
 
   const handleToggleInclude = (rowId: string) => {
     setExcludedIds((prev) => {
@@ -288,18 +321,18 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
 
   const handleSyncMissingSkusFromPending = () => {
     const generated = buildSampleFgStockFromPending(cleanedData, 'full');
-    const existingKeys = new Set(fgStock.map((f) => f.materialCode.trim().toUpperCase()));
+    const existingKeys = new Set(editableFgStock.map((f) => f.materialCode.trim().toUpperCase()));
     const additions = generated
       .filter((g) => !existingKeys.has(g.materialCode.trim().toUpperCase()))
       .map((g) => ({ ...g, stockQty: 0 }));
     if (additions.length === 0) return;
-    onUpdateFgStock([...fgStock, ...additions]);
+    onUpdateFgStock([...editableFgStock, ...additions]);
   };
 
   const handleFgQtyEdit = (id: string, nextQty: number) => {
     const safeQty = Math.max(0, Math.round(Number(nextQty) || 0));
     onUpdateFgStock(
-      fgStock.map((item) =>
+      editableFgStock.map((item) =>
         item.id === id ? { ...item, stockQty: safeQty, updatedAt: new Date().toISOString() } : item
       )
     );
@@ -310,10 +343,10 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
     if (!code) return;
     const desc = newSkuDesc.trim() || code;
     const qty = Math.max(0, Math.round(Number(newSkuQty) || 0));
-    const existing = fgStock.find((f) => f.materialCode.trim().toUpperCase() === code);
+    const existing = editableFgStock.find((f) => f.materialCode.trim().toUpperCase() === code);
     if (existing) {
       onUpdateFgStock(
-        fgStock.map((f) =>
+        editableFgStock.map((f) =>
           f.id === existing.id
             ? {
                 ...f,
@@ -326,7 +359,7 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
       );
     } else {
       onUpdateFgStock([
-        ...fgStock,
+        ...editableFgStock,
         {
           id: `fg_man_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
           materialCode: code,
@@ -733,6 +766,19 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
                 ))}
               </div>
 
+              <button
+                type="button"
+                onClick={() => setSortByOldest((v) => !v)}
+                title="Purane Pending Orders ko sabse upar rakhein (FIFO)"
+                className={`px-2.5 py-1.5 text-[11px] font-semibold rounded-md border whitespace-nowrap ${
+                  sortByOldest
+                    ? 'bg-amber-700 text-white border-amber-700'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                Oldest First (FIFO)
+              </button>
+
               {fgStock.length > 0 && (
                 <button
                   type="button"
@@ -935,7 +981,26 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
                             {line.route}
                           </td>
                           <td className="py-1.5 px-2.5 font-mono-num">
-                            <CopyableValue value={line.salesOrder} label="Sales Order" />
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <CopyableValue value={line.salesOrder} label="Sales Order" />
+                              {(() => {
+                                const age = rowOrderAgeMap.get(line.rowId);
+                                if (age === undefined || age < 1) return null;
+                                return (
+                                  <span
+                                    className={`px-1 py-0.2 rounded text-[10px] font-bold ${
+                                      age >= 7
+                                        ? 'bg-red-100 text-red-800'
+                                        : age >= 3
+                                        ? 'bg-amber-100 text-amber-900'
+                                        : 'bg-slate-100 text-slate-600'
+                                    }`}
+                                  >
+                                    {age}d
+                                  </span>
+                                );
+                              })()}
+                            </div>
                           </td>
                           <td className="py-1.5 px-2.5 text-center font-mono-num font-semibold text-slate-800">
                             {line.agNo || '—'}
@@ -1208,7 +1273,7 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
                 <PackageCheck className="w-3.5 h-3.5" />
                 Match 100% Pending Stock
               </button>
-              {fgStock.length > 0 && (
+              {editableFgStock.length > 0 && (
                 <button
                   type="button"
                   onClick={() => onUpdateFgStock([])}
@@ -1301,7 +1366,7 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
                         <button
                           type="button"
                           onClick={() =>
-                            onUpdateFgStock(fgStock.filter((f) => f.id !== item.id))
+                            onUpdateFgStock(editableFgStock.filter((f) => f.id !== item.id))
                           }
                           aria-label={`Remove ${item.materialCode}`}
                           className="p-1 text-slate-400 hover:text-red-700"

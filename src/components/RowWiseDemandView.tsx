@@ -434,42 +434,42 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
       )}
 
       {/* High-Density Colour-Coded Row-Wise Table */}
-      <div className="print-bw bg-white border border-slate-200 rounded-lg overflow-x-auto">
+      <div className="print-bw gd-demand-matrix-print bg-white border border-slate-200 rounded-lg overflow-x-auto">
         <table className="w-full border-collapse text-xs">
           <thead>
             <tr className="bg-[#0F766E] text-white">
-              <th className="px-2.5 py-2.5 text-center font-semibold border-r border-white/15">SR</th>
+              <th className="gd-col-sr px-2.5 py-2.5 text-center font-semibold border-r border-white/15">SR</th>
               <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">
                 Colour
               </th>
               <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">
                 Demand ID
               </th>
-              <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">
+              <th className="gd-col-veh px-2.5 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">
                 Vehicle No
               </th>
-              <th className="px-2 py-2.5 text-center font-semibold border-r border-white/15">
+              <th className="gd-col-route px-2 py-2.5 text-center font-semibold border-r border-white/15">
                 Route
               </th>
-              <th className="px-2 py-2.5 text-center font-semibold border-r border-white/15">
+              <th className="gd-col-ag px-2 py-2.5 text-center font-semibold border-r border-white/15">
                 AG No
               </th>
-              <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">
+              <th className="gd-col-dr px-2.5 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">
                 DR Code
               </th>
-              <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">
+              <th className="gd-col-so px-2.5 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">
                 Sales Order
               </th>
-              <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[215px]">
+              <th className="gd-col-party px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[215px]">
                 Farmer / Party Name
               </th>
-              <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[120px] whitespace-nowrap">
+              <th className="gd-col-sku-code px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[120px] whitespace-nowrap">
                 Material Code
               </th>
-              <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[195px]">
+              <th className="gd-col-sku-desc px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[195px]">
                 Product Description
               </th>
-              <th className="px-2.5 py-2.5 text-right font-semibold border-r border-white/15 whitespace-nowrap">
+              <th className="gd-col-total px-2.5 py-2.5 text-right font-semibold border-r border-white/15 whitespace-nowrap">
                 Qty
               </th>
               <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[125px] whitespace-nowrap">

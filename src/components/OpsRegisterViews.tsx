@@ -47,6 +47,7 @@ interface PartialMaterialsViewProps {
   cleanedData: CleanedOrderRow[];
   archive: ArchiveRecord[];
   onLoadDemand: (demandId: string) => void;
+  onUpdateShortageReason?: (recordId: string, nextReason: string) => void;
   onExportPartialExcel: (
     rows: PartialMaterialRow[],
     summaries: PartialMaterialSummary[]
@@ -54,10 +55,20 @@ interface PartialMaterialsViewProps {
   onExportWorkbook: () => void;
 }
 
+const SHORTAGE_REASON_PRESETS = [
+  'FG Stock Short',
+  'Credit / Billing Hold',
+  'Truck Capacity Full',
+  'Party Cancelled',
+  'Mill Batch Pending',
+  'Manual Quantity Cut',
+];
+
 export const PartialMaterialsView: React.FC<PartialMaterialsViewProps> = ({
   cleanedData,
   archive,
   onLoadDemand,
+  onUpdateShortageReason,
   onExportPartialExcel,
   onExportWorkbook,
 }) => {
@@ -93,6 +104,18 @@ export const PartialMaterialsView: React.FC<PartialMaterialsViewProps> = ({
       if (r.reason) s.add(r.reason);
     });
     return Array.from(s).sort();
+  }, [partialData.rows]);
+
+  const reasonBreakdown = useMemo(() => {
+    const map = new Map<string, { reason: string; lines: number; reducedQty: number }>();
+    for (const r of partialData.rows) {
+      const key = r.reason || 'Manual Quantity Cut';
+      const cur = map.get(key) || { reason: key, lines: 0, reducedQty: 0 };
+      cur.lines += 1;
+      cur.reducedQty += r.reducedQty;
+      map.set(key, cur);
+    }
+    return Array.from(map.values()).sort((a, b) => b.reducedQty - a.reducedQty);
   }, [partialData.rows]);
 
   const filteredRows = useMemo(() => {
@@ -323,6 +346,30 @@ export const PartialMaterialsView: React.FC<PartialMaterialsViewProps> = ({
             </div>
           </div>
         </div>
+
+        {/* Reason Breakdown Clickable Pills */}
+        {reasonBreakdown.length > 0 && (
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-slate-500 font-medium mr-1">Reason Breakdown:</span>
+            {reasonBreakdown.map((rb) => {
+              const active = reasonFilter === rb.reason;
+              return (
+                <button
+                  key={rb.reason}
+                  type="button"
+                  onClick={() => setReasonFilter(active ? 'ALL' : rb.reason)}
+                  className={`px-2 py-0.5 rounded border font-medium transition-colors ${
+                    active
+                      ? 'bg-amber-700 text-white border-amber-700'
+                      : 'bg-amber-50 text-amber-900 border-amber-200 hover:bg-amber-100'
+                  }`}
+                >
+                  {rb.reason}: <span className="font-mono-num font-bold">-{rb.reducedQty}</span> ({rb.lines})
+                </button>
+              );
+            })}
+          </div>
+        )}
 
         {/* Filters */}
         <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -565,8 +612,31 @@ export const PartialMaterialsView: React.FC<PartialMaterialsViewProps> = ({
                   <td className="px-2.5 py-1.5 text-right font-mono-num border-r border-slate-200 text-slate-600">
                     {r.shortagePct}%
                   </td>
-                  <td className="px-2.5 py-1.5 text-slate-700 border-r border-slate-200 whitespace-normal">
-                    {r.reason}
+                  <td className="px-2.5 py-1.5 text-slate-700 border-r border-slate-200 whitespace-normal space-y-1">
+                    <div>{r.reason}</div>
+                    {r.recordId && onUpdateShortageReason && (
+                      <select
+                        aria-label={`Change reduction reason for ${r.salesOrder}`}
+                        value={
+                          SHORTAGE_REASON_PRESETS.includes(r.reason) ? r.reason : '__CUSTOM__'
+                        }
+                        onChange={(e) => {
+                          if (e.target.value !== '__CUSTOM__' && r.recordId) {
+                            onUpdateShortageReason(r.recordId, e.target.value);
+                          }
+                        }}
+                        className="no-print w-full px-1.5 py-0.5 text-[10px] border border-slate-300 rounded bg-white text-slate-700"
+                      >
+                        {!SHORTAGE_REASON_PRESETS.includes(r.reason) && (
+                          <option value="__CUSTOM__">Auto: {r.reason}</option>
+                        )}
+                        {SHORTAGE_REASON_PRESETS.map((preset) => (
+                          <option key={preset} value={preset}>
+                            Tag: {preset}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   </td>
                   <td className="no-print px-2.5 py-1.5 text-center whitespace-nowrap">
                     {(() => {

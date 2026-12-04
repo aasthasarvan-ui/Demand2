@@ -42,6 +42,7 @@ import {
 import {
   buildOrderPlanKey,
   buildPlannedQtyMap,
+  computeOrderAgeDays,
   extractAgency,
   previewQuickInputDemand,
   routeMatches,
@@ -102,6 +103,7 @@ interface QuickInputViewProps {
   skuSubstitutes?: SkuSubstituteRule[];
   materialSlocs?: Record<string, string>;
   fgDeductionMode?: FgDeductionMode;
+  fgBaselineAt?: string;
   defaultBagWeightKg?: number;
   isDemoData: boolean;
   onRemoveDemoData: () => void;
@@ -153,11 +155,13 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
   skuSubstitutes = [],
   materialSlocs = {},
   fgDeductionMode = 'UNPUNCHED',
+  fgBaselineAt = '',
   defaultBagWeightKg = 50,
   isDemoData,
   onRemoveDemoData,
 }) => {
   const [partyPickerSearch, setPartyPickerSearch] = useState('');
+  const [sortByOldest, setSortByOldest] = useState(false);
   const [showAllVariantsPreview, setShowAllVariantsPreview] = useState(false);
   const [quickCapMt, setQuickCapMt] = useState<number>(16);
   const [quickMaxBags, setQuickMaxBags] = useState<number>(0);
@@ -185,6 +189,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
         route: string;
         availQty: number;
         soCount: Set<string>;
+        oldestAgeDays: number | null;
       }
     >();
 
@@ -211,6 +216,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       const ag = extractAgency(row.agency, row.partyName);
       const token = ag || pos || dr;
       const key = `${token}||${dr}||${pos}`;
+      const rowAge = computeOrderAgeDays(row.orderDate);
       const existing = agencySummary.get(key);
       if (!existing) {
         agencySummary.set(key, {
@@ -222,22 +228,39 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
           route: row.route,
           availQty: avail,
           soCount: new Set(so ? [so] : []),
+          oldestAgeDays: rowAge,
         });
       } else {
         existing.availQty += avail;
         if (so) existing.soCount.add(so);
+        if (
+          rowAge !== null &&
+          (existing.oldestAgeDays === null || rowAge > existing.oldestAgeDays)
+        ) {
+          existing.oldestAgeDays = rowAge;
+        }
       }
     }
 
     const arr = Array.from(agencySummary.values());
     return arr.sort((a, b) => {
+      if (sortByOldest) {
+        const aa = a.oldestAgeDays ?? -1;
+        const ab = b.oldestAgeDays ?? -1;
+        if (ab !== aa) return ab - aa;
+      }
       const ra = agencyRules[a.drCode]?.status;
       const rb = agencyRules[b.drCode]?.status;
       if (ra === 'PRIORITY' && rb !== 'PRIORITY') return -1;
       if (rb === 'PRIORITY' && ra !== 'PRIORITY') return 1;
+      if (!sortByOldest) {
+        const aa = a.oldestAgeDays ?? -1;
+        const ab = b.oldestAgeDays ?? -1;
+        if (ab !== aa) return ab - aa;
+      }
       return 0;
     });
-  }, [cleanedData, archive, routeFilter, agencyRules]);
+  }, [cleanedData, archive, routeFilter, agencyRules, sortByOldest]);
 
   const typedTokens = useMemo(() => tokenizeInSequence(rawParties), [rawParties]);
   const typedSet = useMemo(
@@ -253,6 +276,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       archive,
       fgStock,
       fgDeductionMode,
+      fgBaselineAt,
       posCodeInput: posCode,
       defaultBagWeightKg,
     });
@@ -276,6 +300,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
     productionReceipts,
     millPipeline,
     fgDeductionMode,
+    fgBaselineAt,
     posCode,
     defaultBagWeightKg,
   ]);
@@ -359,6 +384,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       productionReceipts,
       millPipeline,
       fgDeductionMode,
+      fgBaselineAt,
       materialSlocs,
     });
   }, [
@@ -370,6 +396,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
     productionReceipts,
     millPipeline,
     fgDeductionMode,
+    fgBaselineAt,
     materialSlocs,
   ]);
 
@@ -702,17 +729,28 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
 
                 <div className="flex flex-wrap items-center gap-2 text-xs">
                   {fgStock.length > 0 && livePreview.variantBreakdown.length > 0 ? (
-                    livePreview.shortVariantCount > 0 ? (
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-red-800">
-                        <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
-                        {livePreview.shortVariantCount} Variant Short (−{livePreview.totalShortQty.toLocaleString()} units)
-                      </span>
-                    ) : (
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-800">
-                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                        All {livePreview.variantBreakdown.length} Variants Available in FG Stock
-                      </span>
-                    )
+                    <>
+                      {livePreview.shortVariantCount > 0 ? (
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-red-800">
+                          <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                          {livePreview.shortVariantCount} Variant Short (−{livePreview.totalShortQty.toLocaleString()} units)
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-800">
+                          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                          All {livePreview.variantBreakdown.length} Variants Available in FG Stock
+                        </span>
+                      )}
+                      {onOpenPipelineHub && (
+                        <button
+                          type="button"
+                          onClick={onOpenPipelineHub}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-200 bg-white text-[11px] font-semibold text-emerald-800 hover:bg-emerald-50"
+                        >
+                          Live FG &amp; Mill →
+                        </button>
+                      )}
+                    </>
                   ) : fgStock.length === 0 && onOpenRoutePlanner ? (
                     <button
                       type="button"
@@ -1175,16 +1213,30 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                 </span>
                 <div className="flex flex-wrap items-center gap-2 shrink-0">
                   {unplannedAgencies.length > 0 && (
-                    <div className="relative">
-                      <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2" />
-                      <input
-                        type="text"
-                        value={partyPickerSearch}
-                        onChange={(e) => setPartyPickerSearch(e.target.value)}
-                        placeholder="Search AG / DR / POS..."
-                        className="pl-6 pr-2 py-1 text-[11px] border border-slate-300 rounded w-36 bg-white focus:outline-none focus:ring-1 focus:ring-blue-600"
-                      />
-                    </div>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => setSortByOldest((v) => !v)}
+                        title="Sabse purane Pending Sales Order (FIFO) sabse upar dikhayein"
+                        className={`px-2 py-1 text-[11px] font-semibold rounded border transition-colors whitespace-nowrap ${
+                          sortByOldest
+                            ? 'bg-amber-700 text-white border-amber-700'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                        }`}
+                      >
+                        Oldest First (FIFO)
+                      </button>
+                      <div className="relative">
+                        <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2" />
+                        <input
+                          type="text"
+                          value={partyPickerSearch}
+                          onChange={(e) => setPartyPickerSearch(e.target.value)}
+                          placeholder="Search AG / DR / POS..."
+                          className="pl-6 pr-2 py-1 text-[11px] border border-slate-300 rounded w-36 bg-white focus:outline-none focus:ring-1 focus:ring-blue-600"
+                        />
+                      </div>
+                    </>
                   )}
                   {remainingToQueue.length > 0 && (
                     <button
@@ -1265,7 +1317,21 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                             {ag.partyName}
                           </span>
                         </div>
-                        <div className="flex items-center gap-3 shrink-0 font-mono-num">
+                        <div className="flex items-center gap-2.5 shrink-0 font-mono-num">
+                          {ag.oldestAgeDays !== null && ag.oldestAgeDays >= 1 && (
+                            <span
+                              title="Oldest Pending Order Age"
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                ag.oldestAgeDays >= 7
+                                  ? 'bg-red-100 text-red-800 border border-red-200'
+                                  : ag.oldestAgeDays >= 3
+                                  ? 'bg-amber-100 text-amber-900 border border-amber-200'
+                                  : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              {ag.oldestAgeDays}d Old
+                            </span>
+                          )}
                           <span className="text-slate-500">{ag.route || '—'}</span>
                           {ag.soCount.size >= 2 && (
                             <span className="text-amber-700 font-semibold">

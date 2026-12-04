@@ -470,6 +470,8 @@ interface BackupManagerModalProps {
   onClose: () => void;
   onCreateBackup: () => void;
   onImportBackupExcel: () => void;
+  onExportFullJson?: () => void;
+  onImportFullJson?: () => void;
   onRestoreBackup: (snapshot: ArchiveBackupSnapshot) => void;
   onDownloadBackupExcel: (snapshot: ArchiveBackupSnapshot) => void;
   onStartNewDay: () => void;
@@ -483,6 +485,8 @@ export const BackupManagerModal: React.FC<BackupManagerModalProps> = ({
   onClose,
   onCreateBackup,
   onImportBackupExcel,
+  onExportFullJson,
+  onImportFullJson,
   onRestoreBackup,
   onDownloadBackupExcel,
   onStartNewDay,
@@ -502,6 +506,28 @@ export const BackupManagerModal: React.FC<BackupManagerModalProps> = ({
             archived rows.
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            {onImportFullJson && (
+              <button
+                type="button"
+                onClick={onImportFullJson}
+                title="Restore complete offline workspace backup (.json)"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-emerald-800 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-md whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Restore .json
+              </button>
+            )}
+            {onExportFullJson && (
+              <button
+                type="button"
+                onClick={onExportFullJson}
+                title="Download complete workspace JSON (Archive + Pending + FG Stock + Drivers + Rules)"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded-md whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5 text-emerald-700" />
+                Full Workspace .json
+              </button>
+            )}
             <button
               type="button"
               onClick={onImportBackupExcel}

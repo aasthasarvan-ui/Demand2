@@ -290,10 +290,106 @@ html.dark thead tr.bg-\[\#1F4E78\] {
 }
 
 /* Ink-saving Black & White A4 Landscape 1-Page Auto-Fit Print Mode */
+.gd-print-only {
+  display: none;
+}
+
+.gd-measuring-print {
+  width: 1045px !important;
+  max-width: 1045px !important;
+}
+
+.gd-measuring-print .no-print {
+  display: none !important;
+}
+
+.gd-measuring-print .gd-screen-only-input {
+  display: none !important;
+}
+
+.gd-measuring-print .gd-print-only {
+  display: inline !important;
+}
+
+.gd-measuring-print .overflow-x-auto {
+  overflow: visible !important;
+}
+
+.gd-measuring-print .gd-demand-matrix-print table,
+.gd-measuring-print table {
+  width: 100% !important;
+  border-collapse: collapse !important;
+  font-size: var(--print-font-pt, 10pt) !important;
+  line-height: 1.25 !important;
+}
+
+.gd-measuring-print .gd-demand-matrix-print th,
+.gd-measuring-print .gd-demand-matrix-print td {
+  min-width: 0 !important;
+}
+
+.gd-measuring-print .gd-demand-matrix-print .gd-col-sr {
+  width: 24px !important;
+  padding: 4px 2px !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-veh {
+  width: 74px !important;
+  white-space: nowrap !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-route {
+  width: 34px !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-ag {
+  width: 34px !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-dr {
+  width: 58px !important;
+  white-space: nowrap !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-so {
+  width: 74px !important;
+  white-space: nowrap !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-party {
+  min-width: 110px !important;
+  max-width: 155px !important;
+  white-space: normal !important;
+  word-break: break-word !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-sku-code,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-sku-desc,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-sku-cell {
+  min-width: 44px !important;
+  max-width: 64px !important;
+  white-space: normal !important;
+  overflow-wrap: break-word !important;
+  word-break: break-word !important;
+  font-size: 8.5pt !important;
+  line-height: 1.15 !important;
+  padding: 4px 3px !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-sku-code {
+  overflow-wrap: anywhere !important;
+  word-break: break-all !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-total {
+  width: 48px !important;
+  white-space: nowrap !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-remark {
+  max-width: 92px !important;
+  white-space: normal !important;
+  word-break: break-word !important;
+  font-size: 8.5pt !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-remark-empty {
+  display: none !important;
+}
+
 @media print {
   @page {
     size: A4 landscape;
-    margin: 6mm;
+    margin: 5mm;
   }
 
   html,
@@ -318,11 +414,17 @@ html.dark thead tr.bg-\[\#1F4E78\] {
     display: none !important;
   }
 
+  .gd-screen-only-input {
+    display: none !important;
+  }
+
+  .gd-print-only {
+    display: inline !important;
+  }
+
   .print-a4-single-page {
     zoom: var(--print-fit-scale, 1);
     width: 100% !important;
-    max-height: 196mm !important;
-    overflow: hidden !important;
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }
@@ -355,11 +457,11 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   .print-bw * {
     background-color: #ffffff !important;
     color: #000000 !important;
-    border-color: #475569 !important;
+    border-color: #334155 !important;
   }
 
   .print-bw th {
-    background-color: #f1f5f9 !important;
+    background-color: #e2e8f0 !important;
     color: #000000 !important;
     font-weight: 700 !important;
   }
@@ -367,18 +469,115 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   .print-bw table {
     width: 100% !important;
     border-collapse: collapse !important;
-    font-size: 8.5pt !important;
-    line-height: 1.2 !important;
+    font-size: var(--print-font-pt, 10pt) !important;
+    line-height: 1.25 !important;
   }
 
   .print-bw th,
   .print-bw td {
-    padding: 3px 5px !important;
+    padding: var(--print-row-pad-y, 5px) 4px !important;
+    min-width: 0 !important;
+  }
+
+  .gd-demand-matrix-print .gd-matrix-meta-bar {
+    font-size: 9.5pt !important;
+    padding: 6px 10px !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-sr {
+    width: 24px !important;
+    padding-left: 2px !important;
+    padding-right: 2px !important;
+    text-align: center !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-veh {
+    width: 76px !important;
+    white-space: nowrap !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-route {
+    width: 34px !important;
+    text-align: center !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-ag {
+    width: 34px !important;
+    text-align: center !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-dr {
+    width: 58px !important;
+    white-space: nowrap !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-so {
+    width: 76px !important;
+    white-space: nowrap !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-party {
+    min-width: 115px !important;
+    max-width: 165px !important;
+    white-space: normal !important;
+    word-break: break-word !important;
+    text-align: left !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-sku-code,
+  .gd-demand-matrix-print .gd-col-sku-desc,
+  .gd-demand-matrix-print .gd-col-sku-cell {
+    min-width: 44px !important;
+    max-width: 66px !important;
+    white-space: normal !important;
+    overflow-wrap: break-word !important;
+    word-break: break-word !important;
+    text-align: center !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-sku-code {
+    font-size: 8.5pt !important;
+    line-height: 1.12 !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-all !important;
+    padding: 4px 2px !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-sku-desc {
+    font-size: 8.5pt !important;
+    line-height: 1.15 !important;
+    padding: 5px 3px !important;
+    vertical-align: middle !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-sku-cell {
+    font-size: var(--print-font-pt, 10pt) !important;
+    font-weight: 600 !important;
+    text-align: center !important;
+    padding: var(--print-row-pad-y, 5px) 3px !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-total {
+    width: 48px !important;
+    white-space: nowrap !important;
+    font-weight: 700 !important;
+    text-align: right !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-remark {
+    max-width: 96px !important;
+    white-space: normal !important;
+    word-break: break-word !important;
+    font-size: 8.5pt !important;
+  }
+
+  .gd-demand-matrix-print .gd-remark-empty {
+    display: none !important;
   }
 
   .print-bw input[type='number'] {
     padding: 2px 4px !important;
-    font-size: 8.5pt !important;
+    font-size: 9.5pt !important;
     appearance: textfield !important;
     -moz-appearance: textfield !important;
   }

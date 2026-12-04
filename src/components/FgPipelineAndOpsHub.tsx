@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useMemo, useRef, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   AlertTriangle,
@@ -25,6 +25,7 @@ import {
   ArchiveRecord,
   CleanedOrderRow,
   DemandLogisticsMeta,
+  DemandMatrixData,
   FgDeductionMode,
   FgProductionReceipt,
   FgStockItem,
@@ -60,6 +61,7 @@ interface FgPipelineAndOpsHubProps {
   cleanedData: CleanedOrderRow[];
   archive: ArchiveRecord[];
   openingFgStock: FgStockItem[];
+  currentMatrix?: DemandMatrixData | null;
   fgDeductionMode: FgDeductionMode;
   defaultBagWeightKg: number;
   demandMeta: Record<string, DemandLogisticsMeta>;
@@ -68,6 +70,7 @@ interface FgPipelineAndOpsHubProps {
   initialSubTab?: OpsHubSubTab;
   onUpdateOpsConfig: (updater: (prev: WorkspaceOpsConfig) => WorkspaceOpsConfig) => void;
   onImportOpeningFgFile: (file: File) => void;
+  onOpenCurrentDemand?: () => void;
   onLoadQuickInputWithDraft: (params: {
     tokensText: string;
     vehicleNo?: string;
@@ -86,6 +89,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
   cleanedData,
   archive,
   openingFgStock,
+  currentMatrix = null,
   fgDeductionMode,
   defaultBagWeightKg,
   demandMeta,
@@ -94,6 +98,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
   initialSubTab = 'fg_pipeline',
   onUpdateOpsConfig,
   onImportOpeningFgFile,
+  onOpenCurrentDemand,
   onLoadQuickInputWithDraft,
   onCreateMultiplePackTrucks,
   onOpenRouteForPlanner,
@@ -104,8 +109,13 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
   const [subTab, setSubTab] = useState<OpsHubSubTab>(initialSubTab);
   const fgUploadRef = useRef<HTMLInputElement | null>(null);
 
+  useEffect(() => {
+    setSubTab(initialSubTab);
+  }, [initialSubTab]);
+
   // Daytime Production & Pipeline forms
   const [fgSearch, setFgSearch] = useState('');
+  const [showCurrentDemandOnly, setShowCurrentDemandOnly] = useState(false);
   const deferredFgSearch = useDeferredValue(fgSearch);
   const [prodSku, setProdSku] = useState('');
   const [prodQty, setProdQty] = useState('');
@@ -169,7 +179,9 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
         productionReceipts: opsConfig.productionReceipts,
         millPipeline: opsConfig.millPipeline,
         fgDeductionMode,
+        fgBaselineAt: opsConfig.fgBaselineAt,
         materialSlocs: opsConfig.materialSlocs,
+        currentMatrix,
       }),
     [
       cleanedData,
@@ -177,21 +189,49 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
       openingFgStock,
       opsConfig.productionReceipts,
       opsConfig.millPipeline,
+      opsConfig.fgBaselineAt,
       fgDeductionMode,
       opsConfig.materialSlocs,
+      currentMatrix,
     ]
   );
 
+  const currentDemandRows = useMemo(
+    () => liveFgBalances.filter((r) => r.currentDemandQty > 0),
+    [liveFgBalances]
+  );
+
+  const currentDemandSummary = useMemo(() => {
+    const totalBags = currentDemandRows.reduce((s, r) => s + r.currentDemandQty, 0);
+    const totalLivePhysicalBags = currentDemandRows.reduce((s, r) => s + r.livePhysicalStock, 0);
+    const totalAvailBags = currentDemandRows.reduce((s, r) => s + r.availForCurrentDemand, 0);
+    const totalReadyAfterBags = currentDemandRows.reduce((s, r) => s + r.readyAvailable, 0);
+    const totalShortBags = currentDemandRows.reduce((s, r) => s + r.currentDemandShortQty, 0);
+    const shortSkuCount = currentDemandRows.filter((r) => r.currentDemandShortQty > 0).length;
+    return {
+      totalBags,
+      totalLivePhysicalBags,
+      totalAvailBags,
+      totalReadyAfterBags,
+      totalShortBags,
+      shortSkuCount,
+    };
+  }, [currentDemandRows]);
+
   const filteredBalances = useMemo(() => {
     const q = deferredFgSearch.trim().toLowerCase();
-    if (!q) return liveFgBalances;
-    return liveFgBalances.filter(
-      (b) =>
+    return liveFgBalances.filter((b) => {
+      if (showCurrentDemandOnly && currentDemandRows.length > 0 && b.currentDemandQty <= 0) {
+        return false;
+      }
+      if (!q) return true;
+      return (
         b.materialCode.toLowerCase().includes(q) ||
         b.productDescription.toLowerCase().includes(q) ||
         b.sloc.toLowerCase().includes(q)
-    );
-  }, [liveFgBalances, deferredFgSearch]);
+      );
+    });
+  }, [liveFgBalances, deferredFgSearch, showCurrentDemandOnly, currentDemandRows.length]);
 
   const totalOpeningBags = useMemo(
     () => liveFgBalances.reduce((s, r) => s + r.openingStock, 0),
@@ -244,6 +284,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
       routeFilter: packRoute,
       capacitiesMt: caps,
       fgDeductionMode,
+      fgBaselineAt: opsConfig.fgBaselineAt,
       defaultBagWeightKg,
       agencyRules: opsConfig.agencyRules,
     });
@@ -255,6 +296,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
     effectiveFgStock,
     packRoute,
     fgDeductionMode,
+    opsConfig.fgBaselineAt,
     defaultBagWeightKg,
     opsConfig.agencyRules,
   ]);
@@ -427,7 +469,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
             >
               <Upload className="w-3.5 h-3.5 text-blue-700" />
-              Import Morning FG (.xlsx)
+              Import / Refresh FG Stock (.xlsx)
             </button>
             <button
               type="button"
@@ -764,12 +806,84 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
             ))}
           </datalist>
 
+          {/* Current Demand Live FG Stock Strip */}
+          {currentMatrix && currentDemandRows.length > 0 && (
+            <div
+              className={`border rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs ${
+                currentDemandSummary.shortSkuCount > 0
+                  ? 'bg-red-50/70 border-red-200 text-red-950'
+                  : 'bg-blue-50/70 border-blue-200 text-blue-950'
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <Truck className="w-4 h-4 shrink-0" />
+                <span>
+                  <strong>Current Demand:</strong>{' '}
+                  <span className="font-mono-num font-bold">{currentMatrix.vehicleNo}</span>{' '}
+                  <span className="text-slate-600 font-mono-num">({currentMatrix.demandId})</span>
+                </span>
+                <span className="text-slate-300">·</span>
+                <span className="font-mono-num font-semibold">
+                  {currentDemandRows.length} SKUs · Demand {currentDemandSummary.totalBags.toLocaleString()} bags
+                </span>
+                <span className="text-slate-300">·</span>
+                <span className="font-mono-num text-slate-700">
+                  Live FG: <strong>{currentDemandSummary.totalLivePhysicalBags.toLocaleString()}</strong> · Avail:{' '}
+                  <strong>{currentDemandSummary.totalAvailBags.toLocaleString()}</strong> · Bal After:{' '}
+                  <strong>{currentDemandSummary.totalReadyAfterBags.toLocaleString()}</strong>
+                </span>
+                <span className="text-slate-300">·</span>
+                {currentDemandSummary.shortSkuCount > 0 ? (
+                  <span className="font-bold text-red-700">
+                    Short −{currentDemandSummary.totalShortBags} bags ({currentDemandSummary.shortSkuCount}{' '}
+                    SKU{currentDemandSummary.shortSkuCount === 1 ? '' : 's'})
+                  </span>
+                ) : (
+                  <span className="font-bold text-emerald-700">
+                    100% Stock Available in Fresh FG
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCurrentDemandOnly((prev) => !prev)}
+                  className={`px-2.5 py-1 rounded border text-[11px] font-semibold transition-colors ${
+                    showCurrentDemandOnly
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  {showCurrentDemandOnly
+                    ? `Showing Current Demand SKUs (${currentDemandRows.length})`
+                    : `Show Only Current Demand (${currentDemandRows.length})`}
+                </button>
+                {onOpenCurrentDemand && (
+                  <button
+                    type="button"
+                    onClick={onOpenCurrentDemand}
+                    className="px-2.5 py-1 rounded border border-blue-300 bg-white text-blue-800 hover:bg-blue-50 text-[11px] font-semibold"
+                  >
+                    Open Demand View →
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* Live Physical + Pipeline Balance Matrix */}
           <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-800">
-                Live Material Ledger (Opening + Daytime Produced − Committed + Pipeline = Net Balance)
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-800">
+                  Live Material Ledger (Opening + Daytime Produced − Other Committed − Current Demand + Pipeline)
+                </h2>
+                {opsConfig.fgBaselineAt && (
+                  <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-800 font-mono-num">
+                    FG Snapshot: {formatDisplayDateTime(opsConfig.fgBaselineAt)}
+                  </span>
+                )}
+              </div>
               <input
                 type="text"
                 value={fgSearch}
@@ -787,7 +901,8 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                     <th className="px-3 py-2 text-right">Opening FG</th>
                     <th className="px-3 py-2 text-right">+Prod Today</th>
                     <th className="px-3 py-2 text-right">Live Physical</th>
-                    <th className="px-3 py-2 text-right">Committed</th>
+                    <th className="px-3 py-2 text-right">Other Committed</th>
+                    <th className="px-3 py-2 text-right bg-[#163B5C]">Current Demand</th>
                     <th className="px-3 py-2 text-right">Ready Avail</th>
                     <th className="px-3 py-2 text-right">+Pipeline (ETA)</th>
                     <th className="px-3 py-2 text-right">Pending Orders</th>
@@ -797,7 +912,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                 <tbody className="divide-y divide-slate-200">
                   {filteredBalances.map((row) => {
                     const subs =
-                      row.deficitNow > 0
+                      row.currentDemandShortQty > 0 || row.deficitNow > 0
                         ? findStockSubstitutes({
                             shortMaterialCode: row.materialCode,
                             shortDescription: row.productDescription,
@@ -805,13 +920,29 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                             manualRules: opsConfig.skuSubstitutes,
                           })
                         : [];
+                    const isCur = row.currentDemandQty > 0;
                     return (
                       <tr
                         key={row.materialCode}
-                        className={row.deficitAfterPipeline > 0 ? 'bg-red-50/40' : ''}
+                        className={
+                          row.currentDemandShortQty > 0
+                            ? 'bg-red-50/60'
+                            : isCur
+                            ? 'bg-blue-50/45'
+                            : row.deficitAfterPipeline > 0
+                            ? 'bg-red-50/30'
+                            : ''
+                        }
                       >
                         <td className="px-3 py-2">
-                          <div className="font-medium text-slate-900">{row.productDescription}</div>
+                          <div className="font-medium text-slate-900 flex items-center gap-1.5">
+                            <span>{row.productDescription}</span>
+                            {isCur && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase rounded bg-blue-100 text-blue-800 border border-blue-200 shrink-0">
+                                Current
+                              </span>
+                            )}
+                          </div>
                           <div className="font-mono-num text-[11px] text-slate-500">
                             {row.materialCode}
                           </div>
@@ -827,10 +958,32 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                           {row.livePhysicalStock}
                         </td>
                         <td className="px-3 py-2 text-right font-mono-num text-slate-600">
-                          {row.committedQty}
+                          {row.otherCommittedQty}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono-num bg-blue-50/40">
+                          {isCur ? (
+                            <div>
+                              <div className="font-bold text-blue-900">{row.currentDemandQty}</div>
+                              <div
+                                className={`text-[10px] font-semibold ${
+                                  row.currentDemandShortQty > 0
+                                    ? 'text-red-700'
+                                    : 'text-emerald-700'
+                                }`}
+                              >
+                                {row.currentDemandShortQty > 0
+                                  ? `Avail ${row.availForCurrentDemand} (Short −${row.currentDemandShortQty})`
+                                  : `Avail ${row.availForCurrentDemand} → Bal ${row.balanceAfterCurrentDemand}`}
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="text-slate-400">—</span>
+                          )}
                         </td>
                         <td className="px-3 py-2 text-right font-mono-num font-bold text-blue-700">
-                          {row.readyAvailable}
+                          {isCur
+                            ? Math.max(0, row.availForCurrentDemand - row.currentDemandQty)
+                            : row.readyAvailable}
                         </td>
                         <td className="px-3 py-2 text-right font-mono-num text-amber-700 font-semibold">
                           {row.pipelineExpected > 0
@@ -841,7 +994,42 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                           {row.pendingDemandAll}
                         </td>
                         <td className="px-3 py-2 text-[11px]">
-                          {row.deficitNow === 0 ? (
+                          {isCur ? (
+                            row.currentDemandShortQty === 0 ? (
+                              <div>
+                                <span className="text-emerald-700 font-semibold">
+                                  Current Demand OK (Bal +{row.balanceAfterCurrentDemand})
+                                </span>
+                                {row.deficitNow > 0 && (
+                                  <div className="text-[10px] text-slate-500">
+                                    All Pending Short: −{row.deficitNow}
+                                  </div>
+                                )}
+                              </div>
+                            ) : row.currentDemandShortQty <= row.pipelineExpected ? (
+                              <span className="text-amber-700 font-semibold">
+                                Pipeline Covers Demand Short (−{row.currentDemandShortQty} by{' '}
+                                {row.pipelineNextEta || 'Mill'})
+                              </span>
+                            ) : (
+                              <div className="space-y-0.5">
+                                <div className="text-red-700 font-bold">
+                                  Demand Short −{row.currentDemandShortQty}
+                                  {row.pipelineExpected > 0
+                                    ? ` (Net after pipe: −${Math.max(
+                                        0,
+                                        row.currentDemandShortQty - row.pipelineExpected
+                                      )})`
+                                    : ''}
+                                </div>
+                                {subs.length > 0 && (
+                                  <div className="text-[10px] text-blue-700">
+                                    Alt: {subs[0].productDescription} ({subs[0].readyAvailable} avail)
+                                  </div>
+                                )}
+                              </div>
+                            )
+                          ) : row.deficitNow === 0 ? (
                             <span className="text-emerald-700 font-semibold">Ready Full Stock</span>
                           ) : row.deficitAfterPipeline === 0 ? (
                             <span className="text-amber-700 font-semibold">

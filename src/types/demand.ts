@@ -20,6 +20,16 @@ export type SheetTabId =
 export type DispatchChannel = 'STANDARD' | 'POS' | 'OPEN_MARKET' | 'SELF_PICKUP';
 export type QuickPlanMode = 'ALL' | DispatchChannel;
 
+export type DeskMode = 'BILLING' | 'GODOWN' | 'GATE';
+
+export type ShortageReasonCode =
+  | 'FG_SHORT'
+  | 'CREDIT_HOLD'
+  | 'TRUCK_FULL'
+  | 'PARTY_CANCELLED'
+  | 'MANUAL_CUT'
+  | 'OTHER';
+
 export type FgDeductionMode = 'UNPUNCHED' | 'ALL_ARCHIVE' | 'NONE';
 
 export interface FgStockItem {
@@ -132,6 +142,9 @@ export interface CleanedOrderRow {
   altDrCode?: string;
   orderDate?: string;
   distributionChannel?: string;
+  creditBlock?: string;
+  overdueDays?: number;
+  overdueAmount?: number;
 }
 
 export type DemandStatus = 'Planned' | 'SAP Punch Ready' | 'SAP Punched' | 'DEDUCTED';
@@ -187,6 +200,9 @@ export interface DemandLogisticsMeta {
   loadingStartedAt?: string;
   kantaOverrideReason?: string;
   remarks?: string;
+  isLocked?: boolean;
+  lockedAt?: string;
+  lockedReason?: string;
 }
 
 export interface MatrixWeightSummary {
@@ -449,6 +465,7 @@ export interface QuickInputPreviewResult {
 
 export interface PartialMaterialRow {
   sr: number;
+  recordId?: string;
   demandId: string;
   colorCode: string;
   dateTime: string;
@@ -605,6 +622,11 @@ export interface LiveFgBalanceRow {
   producedToday: number;
   livePhysicalStock: number;
   committedQty: number;
+  otherCommittedQty: number;
+  currentDemandQty: number;
+  availForCurrentDemand: number;
+  balanceAfterCurrentDemand: number;
+  currentDemandShortQty: number;
   readyAvailable: number;
   pendingDemandAll: number;
   pipelineExpected: number;
@@ -716,6 +738,84 @@ export interface PendingDiffSummary {
   items: PendingDiffChangeItem[];
 }
 
+export type GateQueueStatus = 'WAITING' | 'ASSIGNED' | 'LEFT';
+
+export interface GateQueueEntry {
+  id: string;
+  tokenNo: number;
+  vehicleNo: string;
+  transporterName: string;
+  driverName: string;
+  driverMobile: string;
+  capacityMt: number;
+  preferredRoute: string;
+  reportedAtIso: string;
+  status: GateQueueStatus;
+  assignedDemandId?: string;
+  notes?: string;
+}
+
+export interface MonthlyMisRouteRow {
+  route: string;
+  demandsCount: number;
+  vehiclesCount: number;
+  totalBags: number;
+  plannedMt: number;
+  kantaMt: number;
+  sharePct: number;
+}
+
+export interface MonthlyMisTransporterRow {
+  transporterName: string;
+  tripsCount: number;
+  vehiclesCount: number;
+  totalBags: number;
+  plannedMt: number;
+  kantaMt: number;
+  baseFreight: number;
+  detentionCharge: number;
+  freightAdjustment: number;
+  netPayable: number;
+  settledAmount: number;
+  pendingAmount: number;
+}
+
+export interface MonthlyMisPartyRow {
+  drCode: string;
+  agNo: string;
+  partyName: string;
+  route: string;
+  demandsCount: number;
+  totalBags: number;
+  totalMt: number;
+  sharePct: number;
+  creditBlock?: string;
+  overdueDays?: number;
+}
+
+export interface MonthlyMisReport {
+  monthKey: string;
+  monthLabel: string;
+  availableMonths: string[];
+  totalDemands: number;
+  totalVehicles: number;
+  totalParties: number;
+  totalBags: number;
+  totalPlannedMt: number;
+  totalKantaMt: number;
+  sapPunchedCount: number;
+  gateOutCount: number;
+  totalBaseFreight: number;
+  totalDetention: number;
+  totalAdjustment: number;
+  totalNetPayable: number;
+  settledAmount: number;
+  pendingAmount: number;
+  routes: MonthlyMisRouteRow[];
+  transporters: MonthlyMisTransporterRow[];
+  parties: MonthlyMisPartyRow[];
+}
+
 export interface WorkspaceOpsConfig {
   productionReceipts: FgProductionReceipt[];
   millPipeline: MillPipelineBatch[];
@@ -726,6 +826,11 @@ export interface WorkspaceOpsConfig {
   adjacentRoutePairs: AdjacentRoutePair[];
   milkRunTemplates: MilkRunTemplate[];
   activityLog: DispatchActivityEntry[];
+  gateQueue?: GateQueueEntry[];
+  supervisorPin?: string;
+  fgBaselineAt?: string;
+  openingFgSnapshotBags?: number;
+  openingFgSnapshotAt?: string;
 }
 
 export interface ReverseLoadingStop {
@@ -744,6 +849,8 @@ export interface ReverseLoadingStop {
       materialCode: string;
       productDescription: string;
       qty: number;
+      batchOrLocation?: string;
+      fifoNote?: string;
     }>;
   }>;
 }

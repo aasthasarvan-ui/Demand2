@@ -41,6 +41,7 @@ import {
   CloudWorkspaceInfo,
   DemandLogisticsMeta,
   DemandMatrixData,
+  DeskMode,
   DispatchActivityEntry,
   DispatchChannel,
   FgDeductionMode,
@@ -69,7 +70,7 @@ import {
 import { COPIED_EVENT_NAME, CopiedNoticeDetail, copyTextToClipboard, uniqueNonEmpty } from './utils/clipboard';
 import { extractDigits, nextUnusedColorCode, SHEET_TAB_COLORS } from './utils/colorEngine';
 import {
-  adjustCleanedAgainstArchive,
+  adjustCleanedAgainstSelectedArchive,
   annotateMultiSalesOrders,
   appendManualExcelToMatrix,
   appendManualLinesToMatrix,
@@ -94,6 +95,7 @@ import {
   generateDemandInTypedSequence,
   getDistinctDemandSummaries,
   isArchiveDeducted,
+  localDateIso,
   matchesPartyToken,
   normalizeArchiveRecords,
   normalizeSkuKey,
@@ -105,12 +107,14 @@ import {
 import {
   applyFairRationingToMatrix,
   buildEffectiveFgStock,
+  buildFullWorkspaceJsonPayload,
   buildPendingBaseline,
   buildShiftHandoverText,
   computePendingDiff,
   createEmptyWorkspaceOpsConfig,
   DEFAULT_WORKSPACE_OPS_CONFIG,
   enrichVariantShortagesWithPipeline,
+  parseFullWorkspaceJsonPayload,
 } from './utils/opsEngine';
 import {
   downloadFgStockTemplate,
@@ -159,6 +163,8 @@ import {
   PendingDiffModal,
   ReverseLoadingSlipModal,
   SapBulkObdPasteModal,
+  SmartPendingReconcileModal,
+  SmartReconcileDemandOption,
   TruckDowngradeModal,
 } from './components/OpsFeatureModals';
 import { DemandQrDownloadModal, QrScannedLandingModal } from './components/DemandQrModal';
@@ -174,6 +180,7 @@ import { QuickCopyButton } from './components/CopyableValue';
 import { LoadingFloorView, FreightSettlementView } from './components/LoadingFloorAndFreightViews';
 import { WhatsAppOrderParserModal, SapBillingReconcilerModal } from './components/SmartOpsModals';
 import { ThemeSettingsModal } from './components/ThemeSettingsModal';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallControls';
 import {
   applyThemeToDocument,
   AppThemeId,
@@ -202,6 +209,7 @@ const STORAGE_KEYS = {
   pendingDiff: 'gaadidispatch_v17_pending_diff',
   showQrOnDemands: 'gaadidispatch_v17_show_qr_on_demands',
   includeQrInExcel: 'gaadidispatch_v17_include_qr_in_excel',
+  deskMode: 'gaadidispatch_v17_desk_mode',
 };
 
 function readStorage<T>(key: string, fallback: T): T {
@@ -249,9 +257,48 @@ const SHEET_NAV_ITEMS: Array<{
   { id: 'cleaned_data', label: 'Pending Orders', sheetCode: 'Cleaned_Data', icon: Database },
 ];
 
+const DESK_MODE_TABS: Record<DeskMode, SheetTabId[] | null> = {
+  BILLING: null,
+  GODOWN: [
+    'loading_floor',
+    'fg_pipeline',
+    'demand_view',
+    'all_individual',
+    'product_tally',
+    'partial_materials',
+    'quick_input',
+    'demand_archive',
+  ],
+  GATE: [
+    'loading_floor',
+    'demand_view',
+    'all_individual',
+    'freight_ledger',
+    'daily_summary',
+    'demand_archive',
+  ],
+};
+
 export function App() {
   const [activeTab, setActiveTab] = useState<SheetTabId>('quick_input');
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [deskMode, setDeskMode] = useState<DeskMode>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.deskMode);
+      return saved === 'GODOWN' || saved === 'GATE' ? saved : 'BILLING';
+    } catch {
+      return 'BILLING';
+    }
+  });
+  const [showAllDeskTabs, setShowAllDeskTabs] = useState(false);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.deskMode, deskMode);
+    } catch {
+      // Ignore storage error
+    }
+  }, [deskMode]);
 
   // Software Theme & Density Preferences
   const [appThemeId, setAppThemeId] = useState<AppThemeId>(() => getInitialActiveThemeId());
@@ -365,6 +412,8 @@ export function App() {
     return buildDemandMatrixFromArchiveIds(savedArch, [latest.demandId]);
   });
   const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
+  const hasUnsavedEditsRef = useRef<boolean>(hasUnsavedEdits);
+  hasUnsavedEditsRef.current = hasUnsavedEdits;
   const [undoStack, setUndoStack] = useState<DemandMatrixData[]>([]);
   const [autoSaveEnabled, setAutoSaveEnabled] = useState<boolean>(() =>
     readStorage<boolean>(STORAGE_KEYS.autoSave, true)
@@ -415,11 +464,19 @@ export function App() {
     mode: 'create' | 'append';
     prefillDr?: string;
   } | null>(null);
+  const [pendingReuploadState, setPendingReuploadState] = useState<{
+    rows: CleanedOrderRow[];
+    fileName: string;
+    colSummary: string;
+    archiveDemands: SmartReconcileDemandOption[];
+    finalizeUploadDiff: () => void;
+  } | null>(null);
   const [confirmPrompt, setConfirmPrompt] = useState<ConfirmPromptState | null>(null);
   const [toasts, setToasts] = useState<ToastNotice[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const jsonWorkspaceInputRef = useRef<HTMLInputElement | null>(null);
   const lastQtyUndoRef = useRef<{ key: string; at: number } | null>(null);
 
   // Debounced localStorage persistence for large arrays (keeps typing & UI crisp) + flush on close
@@ -573,6 +630,127 @@ export function App() {
     },
     []
   );
+
+  const isDemandIdLocked = useCallback((demandId: string | undefined | null): boolean => {
+    if (!demandId) return false;
+    const idUp = demandId.trim().toUpperCase();
+    const meta = demandMetaRef.current[demandId];
+    if (meta?.isLocked === false) return false;
+    if (meta?.isLocked === true) return true;
+    if (meta?.dockStage === 'OUT') return true;
+    return archiveRef.current.some(
+      (r) =>
+        r.demandId.trim().toUpperCase() === idUp &&
+        (Boolean(r.sapObdNo?.trim()) ||
+          (r.status || '').trim().toUpperCase().startsWith('SAP PUNCHED'))
+    );
+  }, []);
+
+  const checkLockedDemandGuard = useCallback(
+    (demandId: string | undefined | null): boolean => {
+      if (!isDemandIdLocked(demandId)) return false;
+      pushToast(
+        'warning',
+        'Demand Edit-Locked',
+        'SAP Punched / Dispatched gaadi locked hai. Edit karne ke liye Demand View mein "Unlock to Edit" click karein.'
+      );
+      return true;
+    },
+    [isDemandIdLocked, pushToast]
+  );
+
+  const handleUpdateShortageReason = useCallback(
+    (recordId: string, nextReason: string) => {
+      if (!recordId || !nextReason.trim()) return;
+      setArchive((prev) =>
+        prev.map((rec) => (rec.id === recordId ? { ...rec, shortageReason: nextReason } : rec))
+      );
+      pushToast('success', 'Shortage Tag Updated', `Marked reduction reason as "${nextReason}".`);
+    },
+    [pushToast]
+  );
+
+  const handleExportFullWorkspaceJson = useCallback(() => {
+    try {
+      const jsonText = buildFullWorkspaceJsonPayload({
+        cleanedData: cleanedRef.current,
+        archive: archiveRef.current,
+        colorCounter: colorCounterRef.current,
+        defaultBagWeightKg: bagWeightRef.current,
+        fgDeductionMode,
+        fgStock: fgStockRef.current,
+        demandMeta: demandMetaRef.current,
+        opsConfig: opsConfigRef.current,
+      });
+      const stamp = localDateIso().replace(/-/g, '');
+      const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `GaadiDispatch_Full_Workspace_${stamp}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      pushToast(
+        'success',
+        'Full Workspace .json Saved',
+        'Complete backup (Pending + Archive + FG + Drivers + Rules) downloaded.'
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'JSON Export Failed',
+        err instanceof Error ? err.message : 'Unable to export workspace JSON.'
+      );
+    }
+  }, [fgDeductionMode, pushToast]);
+
+  const handleImportFullWorkspaceJsonFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseFullWorkspaceJsonPayload(text);
+      if (!parsed) {
+        pushToast(
+          'error',
+          'Invalid Workspace Backup',
+          'Selected file GaadiDispatch Full Workspace (.json) format mein nahi hai.'
+        );
+        return;
+      }
+      setCleanedData(parsed.cleanedData);
+      setArchive(parsed.archive);
+      setColorCounter(parsed.colorCounter);
+      setDefaultBagWeightKg(parsed.defaultBagWeightKg);
+      setFgDeductionMode(parsed.fgDeductionMode);
+      setFgStock(parsed.fgStock);
+      setDemandMeta(parsed.demandMeta);
+      setOpsConfig({ ...createEmptyWorkspaceOpsConfig(), ...parsed.opsConfig });
+      const summaries = getDistinctDemandSummaries(parsed.archive);
+      setCurrentMatrix(
+        summaries.length > 0
+          ? buildDemandMatrixFromArchiveIds(parsed.archive, [summaries[summaries.length - 1].demandId])
+          : null
+      );
+      setUndoStack([]);
+      setHasUnsavedEdits(false);
+      setShowBackupModal(false);
+      pushToast(
+        'success',
+        'Full Workspace Restored',
+        `Loaded ${parsed.cleanedData.length} pending rows, ${parsed.archive.length} archive rows & ${parsed.fgStock.length} FG SKUs.`
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'Restore Failed',
+        err instanceof Error ? err.message : 'Unable to read workspace .json file.'
+      );
+    }
+  };
 
   // Global 1-click copy toast feedback (Sales Order, DR Code, Material Code, Table TSV, etc.)
   useEffect(() => {
@@ -763,12 +941,24 @@ export function App() {
         }
         if (data.archive !== undefined) {
           setArchive(data.archive);
-          if (data.archive.length > 0) {
-            const summaries = getDistinctDemandSummaries(data.archive);
-            if (summaries.length > 0) {
-              setCurrentMatrix((prev) =>
-                prev ? prev : buildDemandMatrixFromArchiveIds(data.archive!, [summaries[summaries.length - 1].demandId])
-              );
+          if (!hasUnsavedEditsRef.current) {
+            if (data.archive.length === 0) {
+              setCurrentMatrix(null);
+            } else {
+              const summaries = getDistinctDemandSummaries(data.archive);
+              if (summaries.length > 0) {
+                const summaryIds = new Set(summaries.map((s) => s.demandId));
+                const latestId = summaries[summaries.length - 1].demandId;
+                setCurrentMatrix((prev) => {
+                  if (prev && prev.isMultiDemand) return prev;
+                  if (prev && summaryIds.has(prev.demandId)) {
+                    return buildDemandMatrixFromArchiveIds(data.archive!, [prev.demandId]);
+                  }
+                  return buildDemandMatrixFromArchiveIds(data.archive!, [latestId]);
+                });
+              } else {
+                setCurrentMatrix(null);
+              }
             }
           }
         }
@@ -1498,6 +1688,7 @@ export function App() {
     targetMode: 'create' | 'append'
   ): boolean => {
     if (targetMode === 'append' && currentMatrix && !currentMatrix.isMultiDemand) {
+      if (checkLockedDemandGuard(currentMatrix.demandId)) return false;
       const appended = appendManualLinesToMatrix({
         matrix: currentMatrix,
         payload,
@@ -1606,6 +1797,7 @@ export function App() {
     }
 
     if (payload.target === 'append_demand' && currentMatrix && !currentMatrix.isMultiDemand) {
+      if (checkLockedDemandGuard(currentMatrix.demandId)) return false;
       const appended = appendManualExcelToMatrix({
         matrix: currentMatrix,
         route: payload.route,
@@ -1698,6 +1890,7 @@ export function App() {
 
   const handleMatrixQuantityChange = (rowIndex: number, prodKey: string, newQty: number) => {
     if (currentMatrix && !currentMatrix.isMultiDemand) {
+      if (checkLockedDemandGuard(currentMatrix.demandId)) return;
       const now = Date.now();
       const cellKey = `${currentMatrix.demandId}::${rowIndex}::${prodKey}`;
       const last = lastQtyUndoRef.current;
@@ -1727,6 +1920,7 @@ export function App() {
   const handleMatrixSalesOrderChange = (rowIndex: number, newSo: string) => {
     const cleanSo = newSo.trim().toUpperCase();
     if (!cleanSo || !currentMatrix || currentMatrix.isMultiDemand) return;
+    if (checkLockedDemandGuard(currentMatrix.demandId)) return;
     pushUndoSnapshot(currentMatrix);
     setCurrentMatrix((prev) => {
       if (!prev || prev.isMultiDemand) return prev;
@@ -1748,6 +1942,7 @@ export function App() {
 
   const handleMoveMatrixRow = (rowIndex: number, direction: -1 | 1) => {
     if (currentMatrix && !currentMatrix.isMultiDemand) {
+      if (checkLockedDemandGuard(currentMatrix.demandId)) return;
       const targetIndex = rowIndex + direction;
       if (targetIndex >= 0 && targetIndex < currentMatrix.rows.length) {
         pushUndoSnapshot(currentMatrix);
@@ -1767,6 +1962,7 @@ export function App() {
 
   const handleDeleteMatrixRow = (rowIndex: number) => {
     if (currentMatrix && !currentMatrix.isMultiDemand) {
+      if (checkLockedDemandGuard(currentMatrix.demandId)) return;
       pushUndoSnapshot(currentMatrix);
     }
     setCurrentMatrix((prev) => {
@@ -1787,6 +1983,7 @@ export function App() {
 
   const handleDeleteMatrixColumn = (prodKey: string) => {
     if (currentMatrix && !currentMatrix.isMultiDemand) {
+      if (checkLockedDemandGuard(currentMatrix.demandId)) return;
       pushUndoSnapshot(currentMatrix);
     }
     setCurrentMatrix((prev) => {
@@ -1812,6 +2009,7 @@ export function App() {
   const handleRenameVehicleNo = (newVehNo: string) => {
     const cleanVeh = newVehNo.trim().toUpperCase();
     if (!cleanVeh || !currentMatrix || currentMatrix.isMultiDemand) return;
+    if (checkLockedDemandGuard(currentMatrix.demandId)) return;
     pushUndoSnapshot(currentMatrix);
     setCurrentMatrix((prev) => {
       if (!prev || prev.isMultiDemand) return prev;
@@ -1831,6 +2029,7 @@ export function App() {
 
   const handleAppendPartiesToCurrentMatrix = (rawTokens: string): boolean => {
     if (!currentMatrix || currentMatrix.isMultiDemand) return false;
+    if (checkLockedDemandGuard(currentMatrix.demandId)) return false;
     const res = appendPartiesToMatrix({
       matrix: currentMatrix,
       rawParties: rawTokens,
@@ -1864,6 +2063,7 @@ export function App() {
   const handleSplitRowsToNewTruck = (rowIndices: number[], newVehicleNo: string): boolean => {
     const cleanVeh = newVehicleNo.trim().toUpperCase();
     if (!cleanVeh || !currentMatrix || currentMatrix.isMultiDemand) return false;
+    if (checkLockedDemandGuard(currentMatrix.demandId)) return false;
 
     const indexSet = new Set(rowIndices);
     if (indexSet.size === 0) return false;
@@ -2092,6 +2292,7 @@ export function App() {
         defaultBagWeightKg,
         fgStock: effectiveFgStock,
         fgDeductionMode,
+        fgBaselineAt: opsConfig.fgBaselineAt,
       });
       pushToast(
         'success',
@@ -2110,7 +2311,15 @@ export function App() {
   const handleImportFgStockFile = async (file: File) => {
     try {
       const { items, fileName } = await parseFgStockFile(file);
+      const snapshotIso = items[0]?.updatedAt || new Date().toISOString();
+      const openingTotalBags = items.reduce((s, it) => s + (Number(it.stockQty) || 0), 0);
       setFgStock(items);
+      setOpsConfig((prev) => ({
+        ...prev,
+        fgBaselineAt: snapshotIso,
+        openingFgSnapshotBags: openingTotalBags,
+        openingFgSnapshotAt: snapshotIso,
+      }));
       const receiptsCount = opsConfig.productionReceipts.length;
       if (receiptsCount > 0) {
         setConfirmPrompt({
@@ -2124,6 +2333,9 @@ export function App() {
             setOpsConfig((prev) => ({
               ...prev,
               productionReceipts: [],
+              fgBaselineAt: snapshotIso,
+              openingFgSnapshotBags: openingTotalBags,
+              openingFgSnapshotAt: snapshotIso,
             }));
             appendActivityLog(
               'PRODUCTION_ADDED',
@@ -2132,8 +2344,8 @@ export function App() {
             );
             pushToast(
               'success',
-              'Morning Opening FG Stock Ready',
-              `Imported ${items.length} SKUs from ${fileName} (daytime mill receipts cleared for fresh shift).`
+              'Fresh FG Stock Ready',
+              `Imported ${items.length} SKUs from ${fileName} (daytime mill receipts cleared; earlier pre-upload demands will not double-deduct).`
             );
           },
           onCancel: () => {
@@ -2144,8 +2356,8 @@ export function App() {
             );
             pushToast(
               'success',
-              'Opening FG Updated + Mill Kept',
-              `Loaded ${items.length} SKUs from ${fileName}; kept existing daytime mill production.`
+              'Fresh FG Updated + Mill Kept',
+              `Loaded ${items.length} SKUs from ${fileName}; kept daytime mill production & cleared pre-upload demand double-deduction.`
             );
           },
         });
@@ -2157,8 +2369,8 @@ export function App() {
         );
         pushToast(
           'success',
-          'Morning Opening FG Stock Loaded',
-          `Imported ${items.length} SKUs from ${fileName}. Pending order re-uploads will never erase this stock.`
+          'Fresh FG Stock Loaded',
+          `Imported ${items.length} SKUs from ${fileName}. Earlier bills/demands before this upload will not double-deduct.`
         );
       }
     } catch (err) {
@@ -2169,6 +2381,33 @@ export function App() {
       );
     }
   };
+
+  const handleUpdateFgStockFromPlanner = useCallback((nextStock: FgStockItem[]) => {
+    const prevStock = fgStockRef.current;
+    setFgStock(nextStock);
+    if (nextStock.length === 0) {
+      setOpsConfig((prev) => ({
+        ...prev,
+        fgBaselineAt: '',
+        openingFgSnapshotBags: 0,
+        openingFgSnapshotAt: '',
+      }));
+      return;
+    }
+    const prevIds = new Set(prevStock.map((item) => item.id));
+    const isFullReplacement =
+      prevStock.length === 0 || !nextStock.some((item) => prevIds.has(item.id));
+    if (isFullReplacement || !opsConfigRef.current.fgBaselineAt) {
+      const nextBaseline = nextStock[0]?.updatedAt || new Date().toISOString();
+      const totalOpeningBags = nextStock.reduce((s, it) => s + (Number(it.stockQty) || 0), 0);
+      setOpsConfig((prev) => ({
+        ...prev,
+        fgBaselineAt: nextBaseline,
+        openingFgSnapshotBags: totalOpeningBags,
+        openingFgSnapshotAt: nextBaseline,
+      }));
+    }
+  }, []);
 
   const handleDownloadFgTemplateSafe = async () => {
     try {
@@ -2200,6 +2439,7 @@ export function App() {
         archive,
         fgStock: effectiveFgStock,
         fgDeductionMode,
+        fgBaselineAt: opsConfig.fgBaselineAt,
         defaultBagWeightKg,
       });
       pushToast(
@@ -2906,54 +3146,22 @@ export function App() {
       const hasUndeductedArchive = archive.some((r) => !isArchiveDeducted(r));
 
       if (hasUndeductedArchive) {
-        setConfirmPrompt({
-          title: 'Adjust Against Existing Demand Archive?',
-          message: `Imported "${fileName}" (${rows.length} rows${colSummary}).\n\nNote: Morning Opening FG Stock & Daytime Mill Production bilkul safe rahenge.\n\n• Choose "Yes, Subtract Already Planned" if this SAP file STILL includes your un-deducted archived demands.\n• Choose "No, Keep Raw File Qty" if SAP has ALREADY reduced dispatched quantities in this new file.`,
-          confirmLabel: 'Yes, Subtract Already Planned',
-          cancelLabel: 'No, Keep Raw File Qty',
-          tone: 'primary',
-          onConfirm: () => {
-            setConfirmPrompt(null);
-            const { updated, updatedArchive, adjustedCount } = adjustCleanedAgainstArchive(
-              rows,
-              archive
-            );
-            setCleanedData(updated);
-            setArchive(updatedArchive);
-            setActiveTab('cleaned_data');
-            finalizeUploadDiff();
-            pushToast(
-              'success',
-              'Pending Orders Imported & Adjusted',
-              `Loaded ${rows.length} rows (${adjustedCount} adjusted${colSummary}). Live FG Stock safe.`
-            );
-          },
-          onCancel: () => {
-            setConfirmPrompt(null);
-            setCleanedData(rows);
-            // Mark prior un-deducted archive rows as settled against this fresh SAP snapshot
-            setArchive((prev) =>
-              prev.map((rec) =>
-                isArchiveDeducted(rec)
-                  ? rec
-                  : {
-                      ...rec,
-                      deducted: true,
-                      status:
-                        (rec.status || '').trim() === 'SAP Punched'
-                          ? 'SAP Punched (Deducted)'
-                          : 'DEDUCTED',
-                    }
-              )
-            );
-            setActiveTab('cleaned_data');
-            finalizeUploadDiff();
-            pushToast(
-              'success',
-              'Pending Orders Imported',
-              `Loaded ${rows.length} fresh rows from ${fileName}${colSummary}. Live FG Stock safe.`
-            );
-          },
+        const summaries = getDistinctDemandSummaries(archive);
+        const archiveDemands: SmartReconcileDemandOption[] = summaries.map((s) => ({
+          demandId: s.demandId,
+          vehicleNo: s.vehicleNo,
+          route: s.route,
+          colorCode: s.colorCode,
+          totalQty: s.totalQty,
+          status: s.status,
+          sapObdNo: s.sapObdNo,
+        }));
+        setPendingReuploadState({
+          rows,
+          fileName,
+          colSummary,
+          archiveDemands,
+          finalizeUploadDiff,
         });
       } else {
         setCleanedData(rows);
@@ -2977,6 +3185,7 @@ export function App() {
   // Smart Dispatch & Ops Handlers (Fair Rationing, Resize+Split, Borrow Stock, Bulk OBD, Multi-Truck, Templates)
   const handleApplyFairRationing = (shortages: VariantShortageInfo[]) => {
     if (!currentMatrix || currentMatrix.isMultiDemand) return;
+    if (checkLockedDemandGuard(currentMatrix.demandId)) return;
     const res = applyFairRationingToMatrix({
       matrix: currentMatrix,
       shortages,
@@ -3254,6 +3463,7 @@ export function App() {
       fgStock: effectiveFgStock,
       archive,
       fgDeductionMode,
+      fgBaselineAt: opsConfig.fgBaselineAt,
       defaultBagWeightKg,
     });
     return enrichVariantShortagesWithPipeline({
@@ -3269,6 +3479,7 @@ export function App() {
     fgStock,
     opsConfig.productionReceipts,
     opsConfig.millPipeline,
+    opsConfig.fgBaselineAt,
     archive,
     fgDeductionMode,
     defaultBagWeightKg,
@@ -3351,6 +3562,15 @@ export function App() {
         className="hidden"
       />
 
+      {/* Hidden File Picker for Importing Full Workspace JSON Backup */}
+      <input
+        ref={jsonWorkspaceInputRef}
+        type="file"
+        accept=".json,application/json"
+        onChange={handleImportFullWorkspaceJsonFile}
+        className="hidden"
+      />
+
       {/* Mobile Sidebar Backdrop */}
       {sidebarOpen && (
         <div
@@ -3386,11 +3606,59 @@ export function App() {
           </button>
         </div>
 
-        <nav className="flex-1 overflow-y-auto py-4 px-3 space-y-1">
-          <div className="px-2.5 pb-1.5 text-[11px] font-medium text-slate-400">
+        <nav className="flex-1 overflow-y-auto py-3 px-3 space-y-1">
+          <div className="px-1.5 pb-2 space-y-1.5">
+            <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <span>Role Desk Mode</span>
+              {deskMode !== 'BILLING' && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllDeskTabs((v) => !v)}
+                  className="text-sky-400 hover:underline normal-case font-medium"
+                >
+                  {showAllDeskTabs ? 'Focused' : 'All Tabs'}
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-3 gap-1 bg-slate-950/60 p-0.5 rounded-md border border-slate-800">
+              {(
+                [
+                  ['BILLING', 'Billing'],
+                  ['GODOWN', 'Godown'],
+                  ['GATE', 'Gate'],
+                ] as const
+              ).map(([modeId, label]) => (
+                <button
+                  key={modeId}
+                  type="button"
+                  onClick={() => {
+                    setDeskMode(modeId);
+                    setShowAllDeskTabs(false);
+                    const allowed = DESK_MODE_TABS[modeId];
+                    if (allowed && !allowed.includes(activeTab)) {
+                      setActiveTab(allowed[0]);
+                    }
+                  }}
+                  className={`py-1 rounded text-[11px] font-semibold transition-colors ${
+                    deskMode === modeId
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="px-2.5 pb-1 text-[11px] font-medium text-slate-400">
             Workbook Sheets
           </div>
-          {SHEET_NAV_ITEMS.map((item) => {
+          {SHEET_NAV_ITEMS.filter((item) => {
+            if (showAllDeskTabs) return true;
+            const allowed = DESK_MODE_TABS[deskMode];
+            return !allowed || allowed.includes(item.id);
+          }).map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
             const countLabel = getTabCountLabel(item.id);
@@ -3626,8 +3894,10 @@ export function App() {
             ))}
           </nav>
 
-          {/* Zone 3: QR Scanner, Theme selector & primary Import action CTA */}
+          {/* Zone 3: Offline status, PWA Install, QR Scanner, Theme selector & primary Import action CTA */}
           <div className="shrink-0 flex items-center gap-2">
+            <OfflineIndicator />
+            <PWAInstallButton />
             <button
               type="button"
               onClick={() => setShowQrScannerModal(true)}
@@ -3691,6 +3961,7 @@ export function App() {
               skuSubstitutes={opsConfig.skuSubstitutes}
               materialSlocs={opsConfig.materialSlocs}
               fgDeductionMode={fgDeductionMode}
+              fgBaselineAt={opsConfig.fgBaselineAt}
               defaultBagWeightKg={defaultBagWeightKg}
               currentMatrix={currentMatrix}
               hasUnsavedEdits={hasUnsavedEdits}
@@ -3733,12 +4004,14 @@ export function App() {
               cleanedData={cleanedData}
               archive={archive}
               fgStock={effectiveFgStock}
+              openingFgStock={fgStock}
               selectedRoute={selectedPlannerRoute}
               fgDeductionMode={fgDeductionMode}
+              fgBaselineAt={opsConfig.fgBaselineAt}
               defaultBagWeightKg={defaultBagWeightKg}
               onSelectRoute={setSelectedPlannerRoute}
               onChangeFgDeductionMode={setFgDeductionMode}
-              onUpdateFgStock={setFgStock}
+              onUpdateFgStock={handleUpdateFgStockFromPlanner}
               onImportFgStockFile={(file) => {
                 void handleImportFgStockFile(file);
               }}
@@ -3761,6 +4034,7 @@ export function App() {
               cleanedData={cleanedData}
               archive={archive}
               openingFgStock={fgStock}
+              currentMatrix={currentMatrix}
               fgDeductionMode={fgDeductionMode}
               defaultBagWeightKg={defaultBagWeightKg}
               demandMeta={demandMeta}
@@ -3771,6 +4045,7 @@ export function App() {
               onImportOpeningFgFile={(file) => {
                 void handleImportFgStockFile(file);
               }}
+              onOpenCurrentDemand={() => setActiveTab('demand_view')}
               onLoadQuickInputWithDraft={handleLoadQuickInputWithDraft}
               onCreateMultiplePackTrucks={handleCreateMultiplePackTrucks}
               onOpenRouteForPlanner={(rt) => {
@@ -3797,6 +4072,7 @@ export function App() {
               agencyRules={opsConfig.agencyRules}
               materialSlocs={opsConfig.materialSlocs}
               fgDeductionMode={fgDeductionMode}
+              fgBaselineAt={opsConfig.fgBaselineAt}
               logisticsMeta={currentMatrix ? demandMeta[currentMatrix.demandId] : undefined}
               defaultBagWeightKg={defaultBagWeightKg}
               onUpdateLogisticsMeta={handleUpdateLogisticsMeta}
@@ -3941,6 +4217,7 @@ export function App() {
                   archive={archive}
                   fgStock={effectiveFgStock}
                   fgDeductionMode={fgDeductionMode}
+                  fgBaselineAt={opsConfig.fgBaselineAt}
                 />
               ) : (
                 <div className="bg-white border border-slate-200 rounded-lg p-12 text-center text-sm text-slate-500">
@@ -4037,7 +4314,10 @@ export function App() {
               ) : (
                 <div className="space-y-6">
                   {individualMatrices.map((blk) => (
-                    <div key={blk.demandId} className="space-y-2 print-demand-page-break">
+                    <div
+                      key={blk.demandId}
+                      className="space-y-2 print-demand-page-break print-a4-single-page"
+                    >
                       <div className="no-print flex items-center justify-end">
                         <button
                           type="button"
@@ -4053,6 +4333,7 @@ export function App() {
                         archive={archive}
                         fgStock={effectiveFgStock}
                         fgDeductionMode={fgDeductionMode}
+                        fgBaselineAt={opsConfig.fgBaselineAt}
                         logisticsMeta={demandMeta[blk.demandId]}
                         defaultBagWeightKg={defaultBagWeightKg}
                         compact
@@ -4101,6 +4382,7 @@ export function App() {
               cleanedData={cleanedData}
               archive={archive}
               onLoadDemand={handleLoadSingleDemand}
+              onUpdateShortageReason={handleUpdateShortageReason}
               onExportPartialExcel={(rows, summaries) => {
                 void exportPartialMaterialsExcel(rows, summaries);
               }}
@@ -4246,6 +4528,8 @@ export function App() {
             void handleCreateBackup();
           }}
           onImportBackupExcel={() => backupFileInputRef.current?.click()}
+          onExportFullJson={handleExportFullWorkspaceJson}
+          onImportFullJson={() => jsonWorkspaceInputRef.current?.click()}
           onRestoreBackup={handleRestoreBackup}
           onDownloadBackupExcel={(snap) => {
             void exportArchiveBackupExcel(snap.records, snap.name.replace(/^Bkp_/, ''));
@@ -4337,6 +4621,7 @@ export function App() {
           matrix={currentMatrix}
           materialSlocs={opsConfig.materialSlocs}
           defaultBagWeightKg={defaultBagWeightKg}
+          fgStock={effectiveFgStock}
         />
       )}
 
@@ -4423,9 +4708,11 @@ export function App() {
           demandMeta={demandMeta}
           productionReceipts={opsConfig.productionReceipts}
           millPipeline={opsConfig.millPipeline}
+          fgStock={effectiveFgStock}
+          openingBaselineBags={opsConfig.openingFgSnapshotBags}
           onCopyHandoverSummary={handleCopyHandoverSummary}
           onDownloadArchiveBackup={() => {
-            const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+            const stamp = localDateIso().replace(/-/g, '');
             void exportArchiveBackupExcel(archive, stamp);
           }}
           onSaveBackupSnapshot={(name) => {
@@ -4453,6 +4740,58 @@ export function App() {
           onOpenFullDiffHub={() => {
             setOpsHubInitialSubTab('radars_diff');
             setActiveTab('fg_pipeline');
+          }}
+        />
+      )}
+
+      {pendingReuploadState && (
+        <SmartPendingReconcileModal
+          open={Boolean(pendingReuploadState)}
+          pendingCount={pendingReuploadState.rows.length}
+          archiveDemands={pendingReuploadState.archiveDemands}
+          onCancel={() => setPendingReuploadState(null)}
+          onConfirmSelective={(selectedDemandIds) => {
+            const target = pendingReuploadState;
+            setPendingReuploadState(null);
+            if (!target) return;
+            const { updatedCleaned, updatedArchive, adjustedCount } =
+              adjustCleanedAgainstSelectedArchive(target.rows, archive, selectedDemandIds);
+            setCleanedData(updatedCleaned);
+            setArchive(updatedArchive);
+            setActiveTab('cleaned_data');
+            target.finalizeUploadDiff();
+            pushToast(
+              'success',
+              'Pending Orders Imported & Reconciled',
+              `Loaded ${target.rows.length} rows (${adjustedCount} adjusted across ${selectedDemandIds.length} demand(s)${target.colSummary}). Live FG Stock safe.`
+            );
+          }}
+          onSkipReconcile={() => {
+            const target = pendingReuploadState;
+            setPendingReuploadState(null);
+            if (!target) return;
+            setCleanedData(target.rows);
+            setArchive((prev) =>
+              prev.map((rec) =>
+                isArchiveDeducted(rec)
+                  ? rec
+                  : {
+                      ...rec,
+                      deducted: true,
+                      status:
+                        (rec.status || '').trim() === 'SAP Punched'
+                          ? 'SAP Punched (Deducted)'
+                          : 'DEDUCTED',
+                    }
+              )
+            );
+            setActiveTab('cleaned_data');
+            target.finalizeUploadDiff();
+            pushToast(
+              'success',
+              'Pending Orders Imported',
+              `Loaded ${target.rows.length} fresh rows from ${target.fileName}${target.colSummary}. Live FG Stock safe.`
+            );
           }}
         />
       )}

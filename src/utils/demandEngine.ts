@@ -39,6 +39,14 @@ import {
 } from '../types/demand';
 import { extractDigits, nextUnusedColorCode } from './colorEngine';
 
+export function localDateIso(d: Date = new Date()): string {
+  if (Number.isNaN(d.getTime())) return '';
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
 export function tokenizeInSequence(rawText: string): string[] {
   if (!rawText) return [];
   return rawText
@@ -718,7 +726,7 @@ export function createManualDemand(params: {
   if (prodMap.size === 0) return null;
 
   const now = new Date();
-  const todayIso = now.toISOString().slice(0, 10);
+  const todayIso = localDateIso(now);
   const demandId = buildUniqueDemandId(params.archive, vehNo, now);
   const usedCodes = new Set(
     params.archive.map((r) => (r.colorCode || '').trim().toUpperCase()).filter(Boolean)
@@ -1706,6 +1714,78 @@ export function deductArchivedFromCleaned(
 }
 
 /**
+ * Selective per-demand reconciliation when a fresh Pending Orders Excel is uploaded.
+ * Only demands checked in `selectedDemandIds` (i.e. NOT yet billed in SAP when Pending was exported)
+ * are subtracted from the new Cleaned_Data; ALL un-deducted demands are marked reconciled/DEDUCTED
+ * so they never double-deduct on later uploads.
+ */
+export function adjustCleanedAgainstSelectedArchive(
+  cleanedData: CleanedOrderRow[],
+  archive: ArchiveRecord[],
+  selectedDemandIds: string[]
+): {
+  updatedCleaned: CleanedOrderRow[];
+  updatedArchive: ArchiveRecord[];
+  adjustedCount: number;
+  deductedDemandsCount: number;
+} {
+  const selectedSet = new Set(selectedDemandIds.map((id) => id.trim().toUpperCase()).filter(Boolean));
+  const selectedArchive = archive.filter(
+    (rec) => !isArchiveDeducted(rec) && selectedSet.has(rec.demandId.trim().toUpperCase())
+  );
+  const dictArch = buildPlannedQtyMap(selectedArchive);
+
+  let adjustedCount = 0;
+  const updatedCleaned =
+    dictArch.size === 0
+      ? cleanedData
+      : cleanedData.map((row) => {
+          const curOpen = Number(row.openQuantity) || 0;
+          if (curOpen <= 0) return row;
+          const k = buildOrderPlanKey(
+            row.drCode,
+            row.salesOrder,
+            row.productCode,
+            row.agency,
+            row.posCode || '',
+            row.partyName
+          );
+          const deductVal = k ? dictArch.get(k) || 0 : 0;
+          if (k && deductVal > 0) {
+            const newOpen = Math.max(0, curOpen - deductVal);
+            dictArch.set(k, deductVal - (curOpen - newOpen));
+            adjustedCount += 1;
+            return { ...row, openQuantity: newOpen };
+          }
+          return row;
+        });
+
+  const settledDemandIds = new Set<string>();
+  const updatedArchive = archive.map((rec) => {
+    if (isArchiveDeducted(rec)) return rec;
+    const isSelected = selectedSet.has(rec.demandId.trim().toUpperCase());
+    if (isSelected) settledDemandIds.add(rec.demandId.trim().toUpperCase());
+    return {
+      ...rec,
+      deducted: true,
+      status:
+        (rec.status || '').trim() === 'SAP Punched'
+          ? 'SAP Punched (Deducted)'
+          : isSelected
+          ? 'DEDUCTED'
+          : 'DEDUCTED',
+    };
+  });
+
+  return {
+    updatedCleaned,
+    updatedArchive,
+    adjustedCount,
+    deductedDemandsCount: settledDemandIds.size,
+  };
+}
+
+/**
  * Reconciles Cleaned_Data openQuantity when an already-deducted demand is edited or deleted.
  * delta = newQty - oldQty:
  *  - If newQty < oldQty (reduced or deleted), restores (oldQty - newQty) back to Cleaned_Data.
@@ -2258,17 +2338,81 @@ export function buildFgStockMaps(fgStock: FgStockItem[]): {
   };
 }
 
+export function parseFlexibleDateTimeMs(raw?: string): number | null {
+  const s = (raw || '').trim();
+  if (!s) return null;
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+    const serial = Number(s);
+    if (serial >= 35000 && serial <= 65000) {
+      return Math.round((serial - 25569) * 86400 * 1000);
+    }
+  }
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
+    const ms = Date.parse(s);
+    return Number.isNaN(ms) ? null : ms;
+  }
+  const dmyTime = s.match(
+    /^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/
+  );
+  if (dmyTime) {
+    const day = Number(dmyTime[1]);
+    const month = Number(dmyTime[2]);
+    let year = Number(dmyTime[3]);
+    if (year < 100) year += 2000;
+    const hh = dmyTime[4] ? Number(dmyTime[4]) : 0;
+    const mm = dmyTime[5] ? Number(dmyTime[5]) : 0;
+    const ss = dmyTime[6] ? Number(dmyTime[6]) : 0;
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+      const d = new Date(year, month - 1, day, hh, mm, ss, 0);
+      if (!Number.isNaN(d.getTime())) return d.getTime();
+    }
+  }
+  const ms = Date.parse(s);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+export interface BuildCommittedFgOptions {
+  fgStock?: FgStockItem[];
+  fgBaselineAt?: string;
+}
+
 export function buildCommittedFgBySku(
   archive: ArchiveRecord[],
   mode: FgDeductionMode,
-  excludeDemandId?: string
+  excludeDemandId?: string | Set<string>,
+  options?: BuildCommittedFgOptions
 ): Map<string, number> {
   const map = new Map<string, number>();
   if (mode === 'NONE') return map;
-  const skipId = excludeDemandId ? excludeDemandId.trim().toUpperCase() : '';
+  const skipIds = new Set<string>();
+  if (typeof excludeDemandId === 'string') {
+    const up = excludeDemandId.trim().toUpperCase();
+    if (up) skipIds.add(up);
+  } else if (excludeDemandId) {
+    excludeDemandId.forEach((id) => {
+      const up = id.trim().toUpperCase();
+      if (up) skipIds.add(up);
+    });
+  }
+
+  const globalBaselineMs = parseFlexibleDateTimeMs(options?.fgBaselineAt);
+  const skuCutoffMs = new Map<string, number>();
+  if (options?.fgStock) {
+    for (const item of options.fgStock) {
+      const norm = normalizeSkuKey(item.materialCode || '');
+      if (!norm) continue;
+      const itemMs = parseFlexibleDateTimeMs(item.updatedAt);
+      if (itemMs !== null) {
+        const prev = skuCutoffMs.get(norm);
+        if (prev === undefined || itemMs > prev) {
+          skuCutoffMs.set(norm, itemMs);
+        }
+      }
+    }
+  }
 
   for (const rec of archive) {
-    if (skipId && (rec.demandId || '').trim().toUpperCase() === skipId) continue;
+    if (skipIds.size > 0 && skipIds.has((rec.demandId || '').trim().toUpperCase())) continue;
     const qty = Math.max(0, Number(rec.qty) || 0);
     if (qty <= 0) continue;
     if (mode === 'UNPUNCHED') {
@@ -2277,6 +2421,24 @@ export function buildCommittedFgBySku(
     }
     const norm = normalizeSkuKey(rec.materialCode || '');
     if (!norm) continue;
+
+    // Fresh FG snapshot cutoff: demands created before a fresh FG stock upload/edit
+    // are already accounted for in that physical FG snapshot and must not double-deduct.
+    const itemBaselineMs = skuCutoffMs.get(norm);
+    const effectiveCutoffMs =
+      globalBaselineMs !== null && itemBaselineMs !== undefined
+        ? Math.max(globalBaselineMs, itemBaselineMs)
+        : itemBaselineMs !== undefined
+        ? itemBaselineMs
+        : globalBaselineMs;
+
+    if (effectiveCutoffMs !== null) {
+      const recMs = parseFlexibleDateTimeMs(rec.dateTime);
+      if (recMs !== null && recMs < effectiveCutoffMs) {
+        continue;
+      }
+    }
+
     map.set(norm, (map.get(norm) || 0) + qty);
   }
   return map;
@@ -2302,6 +2464,7 @@ export function computeRoutePlanAllocation(params: {
   excludedRowIds?: Set<string>;
   manualAllocOverrides?: Record<string, number>;
   fgDeductionMode?: FgDeductionMode;
+  fgBaselineAt?: string;
   defaultBagWeightKg?: number;
 }): ComputeRoutePlanResult {
   const selectedRoute = (params.selectedRoute || 'ALL').trim();
@@ -2311,7 +2474,10 @@ export function computeRoutePlanAllocation(params: {
   const overrides = params.manualAllocOverrides || {};
 
   const { byExactCode, byNormalizedCode, hasFgMaster } = buildFgStockMaps(params.fgStock);
-  const committedBySku = buildCommittedFgBySku(params.archive, fgMode);
+  const committedBySku = buildCommittedFgBySku(params.archive, fgMode, undefined, {
+    fgStock: params.fgStock,
+    fgBaselineAt: params.fgBaselineAt,
+  });
   const alreadyPlannedMap = buildPlannedQtyMap(params.archive);
 
   // Build initial remaining FG pool per canonical normalized SKU
@@ -2547,13 +2713,17 @@ export function computeAllRoutesOverview(params: {
   archive: ArchiveRecord[];
   fgStock: FgStockItem[];
   fgDeductionMode?: FgDeductionMode;
+  fgBaselineAt?: string;
   defaultBagWeightKg?: number;
 }): RouteOverviewSummary[] {
   const bagWeightKg = params.defaultBagWeightKg && params.defaultBagWeightKg > 0 ? params.defaultBagWeightKg : 50;
   const fgDeductionMode = params.fgDeductionMode || 'UNPUNCHED';
   const plannedMap = buildPlannedQtyMap(params.archive);
   const { byNormalizedCode, byExactCode, hasFgMaster } = buildFgStockMaps(params.fgStock);
-  const committedBySku = buildCommittedFgBySku(params.archive, fgDeductionMode);
+  const committedBySku = buildCommittedFgBySku(params.archive, fgDeductionMode, undefined, {
+    fgStock: params.fgStock,
+    fgBaselineAt: params.fgBaselineAt,
+  });
 
   interface RouteBucket {
     route: string;
@@ -3286,6 +3456,13 @@ export function convertManualExcelToPendingRows(params: {
 export function normalizeDateIso(raw?: string): string {
   const s = (raw || '').trim();
   if (!s) return '';
+  if (/^\d{5}(?:\.\d+)?$/.test(s)) {
+    const serial = Number(s);
+    if (serial >= 35000 && serial <= 65000) {
+      const utcMs = Math.round((serial - 25569) * 86400 * 1000);
+      return new Date(utcMs).toISOString().slice(0, 10);
+    }
+  }
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
     return s.slice(0, 10);
   }
@@ -3301,7 +3478,7 @@ export function normalizeDateIso(raw?: string): string {
   }
   const parsed = new Date(s);
   if (!Number.isNaN(parsed.getTime())) {
-    return parsed.toISOString().slice(0, 10);
+    return localDateIso(parsed);
   }
   return '';
 }
@@ -3316,6 +3493,13 @@ export function computeDateDiffDays(startIso: string, endIso: string): number | 
   return Math.round((de.getTime() - ds.getTime()) / (1000 * 60 * 60 * 24));
 }
 
+export function computeOrderAgeDays(orderDate?: string): number | null {
+  const iso = normalizeDateIso(orderDate);
+  if (!iso) return null;
+  const diff = computeDateDiffDays(iso, localDateIso());
+  return diff !== null && diff >= 0 ? diff : null;
+}
+
 /* =========================================================
    FEATURE 1 & 6: LIVE QUICK INPUT PREVIEW + FG STOCK SHORTAGE
    ========================================================= */
@@ -3327,6 +3511,7 @@ export function previewQuickInputDemand(params: {
   archive: ArchiveRecord[];
   fgStock: FgStockItem[];
   fgDeductionMode?: FgDeductionMode;
+  fgBaselineAt?: string;
   posCodeInput?: string;
   defaultBagWeightKg?: number;
 }): QuickInputPreviewResult {
@@ -3441,7 +3626,10 @@ export function previewQuickInputDemand(params: {
   }
 
   const { byExactCode, byNormalizedCode, hasFgMaster } = buildFgStockMaps(params.fgStock);
-  const committedBySku = buildCommittedFgBySku(params.archive, fgMode);
+  const committedBySku = buildCommittedFgBySku(params.archive, fgMode, undefined, {
+    fgStock: params.fgStock,
+    fgBaselineAt: params.fgBaselineAt,
+  });
 
   const variantBreakdown: VariantShortageInfo[] = Array.from(variantAgg.entries())
     .map(([normSku, v]) => {
@@ -3489,6 +3677,7 @@ export function computeMatrixVariantShortages(params: {
   fgStock: FgStockItem[];
   archive: ArchiveRecord[];
   fgDeductionMode?: FgDeductionMode;
+  fgBaselineAt?: string;
   defaultBagWeightKg?: number;
 }): VariantShortageInfo[] {
   if (!params.matrix || params.matrix.rows.length === 0 || params.fgStock.length === 0) {
@@ -3497,10 +3686,21 @@ export function computeMatrixVariantShortages(params: {
   const bagWeightKg = params.defaultBagWeightKg || 50;
   const fgMode: FgDeductionMode = params.fgDeductionMode || 'UNPUNCHED';
   const { byExactCode, byNormalizedCode } = buildFgStockMaps(params.fgStock);
+  const excludedDemandIds: string | Set<string> = params.matrix.isMultiDemand
+    ? new Set(
+        params.matrix.rows
+          .map((r) => (r.demandId || '').trim().toUpperCase())
+          .filter(Boolean)
+      )
+    : params.matrix.demandId;
   const committedOther = buildCommittedFgBySku(
     params.archive,
     fgMode,
-    params.matrix.isMultiDemand ? undefined : params.matrix.demandId
+    excludedDemandIds,
+    {
+      fgStock: params.fgStock,
+      fgBaselineAt: params.fgBaselineAt,
+    }
   );
 
   const prodTotals = new Map<
@@ -3633,6 +3833,7 @@ export function buildPartialReducedMaterialRows(
       sr += 1;
       rows.push({
         sr,
+        recordId: rec.id,
         demandId: rec.demandId,
         colorCode: rec.colorCode,
         dateTime: rec.dateTime,
@@ -3842,7 +4043,7 @@ export function buildDailyDispatchRegister(
     const { kg } = parseUnitWeightKg(row.productDescription || row.productCode, defaultBagWeightKg);
     const remMt = Math.round(((remOpen * kg) / 1000) * 1000) / 1000;
     const orderDate = normalizeDateIso(row.orderDate);
-    const todayIso = new Date().toISOString().slice(0, 10);
+    const todayIso = localDateIso();
     const agingDays = orderDate ? computeDateDiffDays(orderDate, todayIso) : null;
     const dist = resolveDistributionLabel(row.distributionChannel, row.channel, row.posCode);
 
@@ -4114,6 +4315,150 @@ export function buildDailyDispatchRegister(
     details,
   };
 }
+
+/* =========================================================
+   SAP VL01N / VL10 GRID PASTE + .VBS SCRIPT + PARTY DISPATCH SUMMARY
+   ========================================================= */
+
+export function buildSapVl01nGridText(
+  matrix: DemandMatrixData,
+  materialSlocs: Record<string, string> = {}
+): string {
+  const rows: string[] = [];
+  rows.push(['Sales Order', 'Material Code', 'Delivery Qty', 'SLoc', 'Party / AG'].join('\t'));
+  matrix.rows.forEach((row) => {
+    matrix.products.forEach((prod) => {
+      const q = Number(row.quantities[prod.key]) || 0;
+      if (q <= 0) return;
+      const matUp = prod.materialCode.trim().toUpperCase();
+      const norm = normalizeSkuKey(matUp);
+      const sloc = materialSlocs[matUp] || materialSlocs[norm] || 'FG01';
+      rows.push(
+        [
+          row.salesOrder || '',
+          prod.materialCode || '',
+          String(q),
+          sloc,
+          row.agNo ? `AG ${row.agNo} - ${row.partyName}` : row.partyName,
+        ].join('\t')
+      );
+    });
+  });
+  return rows.join('\n');
+}
+
+export function buildSapVl01nVbsScript(
+  matrix: DemandMatrixData,
+  materialSlocs: Record<string, string> = {}
+): string {
+  const safe = (val: string) => (val || '').replace(/"/g, '""').trim();
+  const soMap = new Map<
+    string,
+    Array<{ materialCode: string; qty: number; sloc: string; partyName: string }>
+  >();
+
+  matrix.rows.forEach((row) => {
+    const so = (row.salesOrder || '').trim();
+    if (!so) return;
+    matrix.products.forEach((prod) => {
+      const q = Number(row.quantities[prod.key]) || 0;
+      if (q <= 0) return;
+      const matUp = prod.materialCode.trim().toUpperCase();
+      const sloc = materialSlocs[matUp] || materialSlocs[normalizeSkuKey(matUp)] || 'FG01';
+      if (!soMap.has(so)) soMap.set(so, []);
+      soMap.get(so)!.push({
+        materialCode: prod.materialCode.trim(),
+        qty: q,
+        sloc,
+        partyName: row.partyName,
+      });
+    });
+  });
+
+  const lines: string[] = [
+    `' GaadiDispatch SAP GUI Scripting Helper (VL01N Collective / Reference SO)`,
+    `' Vehicle: ${safe(matrix.vehicleNo)} | Demand ID: ${safe(matrix.demandId)} | Route: ${safe(matrix.route)}`,
+    `' Instructions: SAP GUI mein login karke Easy Access par rahein, fir is .vbs file par double-click karein.`,
+    `Option Explicit`,
+    `Dim SapGuiAuto, application, connection, session`,
+    `Set SapGuiAuto = GetObject("SAPGUI")`,
+    `Set application = SapGuiAuto.GetScriptingEngine`,
+    `Set connection = application.Children(0)`,
+    `Set session = connection.Children(0)`,
+    ``,
+    `Dim soList, soIdx, itemData`,
+    `' Unique Sales Orders for ${safe(matrix.vehicleNo)}:`,
+  ];
+
+  const uniqueSos = Array.from(soMap.keys());
+  if (uniqueSos.length === 0) {
+    lines.push(`MsgBox "No Sales Orders found in this Demand (${safe(matrix.demandId)}).", vbExclamation, "GaadiDispatch SAP Helper"`);
+    return lines.join('\r\n');
+  }
+
+  lines.push(`' Note: Below macro opens VL01N for each Sales Order sequentially & copies lines summary`);
+  uniqueSos.forEach((so, idx) => {
+    const items = soMap.get(so) || [];
+    const summaryStr = items.map((it) => `${it.materialCode}:${it.qty}(${it.sloc})`).join(', ');
+    lines.push(`' --- Order ${idx + 1}: SO ${safe(so)} | ${safe(items[0]?.partyName || '')} -> ${safe(summaryStr)} ---`);
+  });
+
+  lines.push(``);
+  lines.push(`Sub OpenVL01NForOrder(soNumber, summaryText)`);
+  lines.push(`  session.findById("wnd[0]/tbar[0]/okcd").text = "/nVL01N"`);
+  lines.push(`  session.findById("wnd[0]").sendVKey 0`);
+  lines.push(`  On Error Resume Next`);
+  lines.push(`  session.findById("wnd[0]/usr/ctxtLIKP-VBELN").text = soNumber`);
+  lines.push(`  On Error GoTo 0`);
+  lines.push(`  MsgBox "Loaded SO " & soNumber & " in VL01N." & vbCrLf & "Check items: " & summaryText & vbCrLf & "Verify Pick Qty & click Post Goods Issue / Save.", vbInformation, "GaadiDispatch SAP Punch"`);
+  lines.push(`End Sub`);
+  lines.push(``);
+
+  uniqueSos.forEach((so) => {
+    const items = soMap.get(so) || [];
+    const summaryStr = items.map((it) => `${it.materialCode} x ${it.qty} (${it.sloc})`).join(' | ');
+    lines.push(`Call OpenVL01NForOrder("${safe(so)}", "${safe(summaryStr)}")`);
+  });
+
+  return lines.join('\r\n');
+}
+
+export function buildPartyTransporterDispatchSummary(params: {
+  matrix: DemandMatrixData;
+  meta?: DemandLogisticsMeta;
+  obdNo?: string;
+  defaultBagWeightKg?: number;
+}): string {
+  const { matrix, meta, obdNo, defaultBagWeightKg = 50 } = params;
+  const weight = computeMatrixWeightSummary(matrix, defaultBagWeightKg, meta?.truckCapacityMt || 0);
+  const nowStr = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
+  const partyList = matrix.rows
+    .map((r, i) => {
+      const rowTotal = matrix.products.reduce((s, p) => s + (Number(r.quantities[p.key]) || 0), 0);
+      if (rowTotal <= 0) return null;
+      return `${i + 1}. ${r.partyName} (${r.agNo ? `AG ${r.agNo}` : r.drCode}) — ${rowTotal} bags`;
+    })
+    .filter((x): x is string => Boolean(x));
+
+  const lines: string[] = [
+    `*DISPATCH UPDATE — ${matrix.vehicleNo}*`,
+    `Demand ID: ${matrix.demandId} (${matrix.colorCode}) | Route: ${matrix.route || 'ALL'}`,
+    obdNo ? `SAP OBD / Bill No: *${obdNo}*` : 'SAP OBD Status: Planned / In Process',
+    `Total Load: *${weight.totalBags} Bags (${weight.totalMt.toFixed(2)} MT)*`,
+    meta?.driverName || meta?.driverMobile
+      ? `Driver: ${meta?.driverName || '—'} ${meta?.driverMobile ? `(${meta.driverMobile})` : ''}`
+      : 'Driver: —',
+    meta?.transporterName ? `Transporter: ${meta.transporterName}` : '',
+    meta?.lrChallanNo ? `Gate Pass / LR: ${meta.lrChallanNo}` : '',
+    `Dispatch Stage: ${meta?.dockStage || 'PLANNED'} · Time: ${nowStr}`,
+    `----------------------------------`,
+    `*Parties Covered (${partyList.length}):*`,
+    ...partyList,
+  ].filter(Boolean);
+
+  return lines.join('\n');
+}
+
 
 
 
