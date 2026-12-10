@@ -1,0 +1,43 @@
+{
+  "name": "gaadidispatch-portable",
+  "version": "1.0.0",
+  "description": "GaadiDispatch — Portable Windows Offline Vehicle Demand & SAP OBD Desk",
+  "main": "main.cjs",
+  "author": "GaadiDispatch",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist:exe": "electron-builder --win portable"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^25.1.8"
+  },
+  "build": {
+    "appId": "com.gaadidispatch.portable",
+    "productName": "GaadiDispatch",
+    "directories": {
+      "output": "dist-exe"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "app.html",
+      "icon.png"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "icon.png"
+    },
+    "portable": {
+      "artifactName": "GaadiDispatch_Portable_${version}.exe"
+    }
+  }
+}

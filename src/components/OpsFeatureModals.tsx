@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   AlertTriangle,
   ArrowRightLeft,
@@ -25,11 +26,14 @@ import {
   MillPipelineBatch,
   PendingDiffSummary,
   VariantShortageInfo,
+  WorkspaceBrandingConfig,
 } from '../types/demand';
+import { getDisplayBrandName } from '../utils/documentBranding';
 import { copyTextToClipboard } from '../utils/clipboard';
 import {
   formatDisplayDate,
   formatDisplayDateTime,
+  getDemandMetaEntry,
   localDateIso,
   parseUnitWeightKg,
 } from '../utils/demandEngine';
@@ -49,14 +53,37 @@ function triggerIsolatedModalPrint(): void {
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
   document.body.classList.add('gd-printing-modal');
   let cleaned = false;
+  let mql: MediaQueryList | null = null;
+  let safetyTimer: number | null = null;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
     document.body.classList.remove('gd-printing-modal');
     window.removeEventListener('afterprint', cleanup);
+    if (mql) {
+      try {
+        mql.removeEventListener('change', onMediaChange);
+      } catch {
+        // Ignore
+      }
+    }
+    if (safetyTimer !== null) {
+      window.clearTimeout(safetyTimer);
+    }
+  };
+  const onMediaChange = (e: MediaQueryListEvent) => {
+    if (!e.matches) cleanup();
   };
   window.addEventListener('afterprint', cleanup);
-  setTimeout(cleanup, 3000);
+  if (typeof window.matchMedia === 'function') {
+    mql = window.matchMedia('print');
+    try {
+      mql.addEventListener('change', onMediaChange);
+    } catch {
+      // Ignore
+    }
+  }
+  safetyTimer = window.setTimeout(cleanup, 120000);
   requestAnimationFrame(() => {
     try {
       window.print();
@@ -96,9 +123,9 @@ export const ReverseLoadingSlipModal: React.FC<ReverseLoadingSlipModalProps> = (
   const totalBags = stops.reduce((s, x) => s + x.totalBags, 0);
   const totalMt = stops.reduce((s, x) => s + x.totalMt, 0);
 
-  return (
-    <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
+  const modalContent = (
+    <div className="gd-print-modal-root fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
+      <div className="gd-print-modal-dialog bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden">
         <div className="no-print px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 bg-slate-50">
           <div>
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
@@ -125,7 +152,7 @@ export const ReverseLoadingSlipModal: React.FC<ReverseLoadingSlipModalProps> = (
             </button>
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={triggerIsolatedModalPrint}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -142,7 +169,7 @@ export const ReverseLoadingSlipModal: React.FC<ReverseLoadingSlipModalProps> = (
           </div>
         </div>
 
-        <div className="p-5 overflow-y-auto space-y-4 text-xs">
+        <div className="gd-print-modal-scroll p-5 overflow-y-auto space-y-4 text-xs">
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 bg-slate-50 border border-slate-200 rounded-lg p-3">
             <div>
               <div className="text-[11px] text-slate-500">Vehicle No</div>
@@ -262,6 +289,8 @@ export const ReverseLoadingSlipModal: React.FC<ReverseLoadingSlipModalProps> = (
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
 
 /* =========================================================
@@ -274,6 +303,7 @@ interface A5DriverChallanModalProps {
   logisticsMeta?: DemandLogisticsMeta;
   archive: ArchiveRecord[];
   defaultBagWeightKg: number;
+  branding?: WorkspaceBrandingConfig;
 }
 
 export const A5DriverChallanModal: React.FC<A5DriverChallanModalProps> = ({
@@ -283,6 +313,7 @@ export const A5DriverChallanModal: React.FC<A5DriverChallanModalProps> = ({
   logisticsMeta,
   archive,
   defaultBagWeightKg,
+  branding,
 }) => {
   const [realQrDataUrl, setRealQrDataUrl] = useState<string>('');
   const [qrFailedMsg, setQrFailedMsg] = useState<string>('');
@@ -372,7 +403,7 @@ export const A5DriverChallanModal: React.FC<A5DriverChallanModalProps> = ({
   const maxBarX =
     challanData.bars.length > 0 ? challanData.bars[challanData.bars.length - 1].x + 2 : 100;
 
-  return (
+  const modalContent = (
     <div className="gd-print-modal-root fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
       <div className="gd-print-modal-dialog bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden">
         <div className="no-print px-5 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
@@ -408,7 +439,7 @@ export const A5DriverChallanModal: React.FC<A5DriverChallanModalProps> = ({
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-300 pb-3">
               <div className="space-y-1">
                 <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
-                  DISPATCH GATE CHALLAN / TRIP SHEET
+                  {(branding?.companyLegalName || '').trim() || getDisplayBrandName(branding)} · DISPATCH GATE CHALLAN / TRIP SHEET
                 </div>
                 <div className="text-lg font-bold font-mono-num text-slate-900">
                   {matrix.vehicleNo}{' '}
@@ -523,16 +554,42 @@ export const A5DriverChallanModal: React.FC<A5DriverChallanModalProps> = ({
             </table>
 
             {/* Sign-off Footer */}
-            <div className="grid grid-cols-3 gap-4 pt-5 text-[11px] text-slate-600">
+            <div className="grid grid-cols-3 gap-4 pt-4 text-[11px] text-slate-600 items-end">
               <div className="border-t border-slate-400 pt-1 text-center">Godown Loader Sign</div>
               <div className="border-t border-slate-400 pt-1 text-center">Kanta / Weighbridge</div>
-              <div className="border-t border-slate-400 pt-1 text-center">Driver / Security Gate</div>
+              <div className="text-center flex flex-col items-center justify-end">
+                {branding?.showStampOnChallan && (branding.stampDataUrl || branding.signatureDataUrl) && (
+                  <div className="flex items-center justify-center gap-1.5 mb-1">
+                    {branding.stampDataUrl && (
+                      <img
+                        src={branding.stampDataUrl}
+                        alt="Digital Stamp"
+                        className="h-12 w-auto object-contain"
+                      />
+                    )}
+                    {branding.signatureDataUrl && (
+                      <img
+                        src={branding.signatureDataUrl}
+                        alt="Digital Signature"
+                        className="h-9 max-w-[90px] object-contain"
+                      />
+                    )}
+                  </div>
+                )}
+                <div className="border-t border-slate-400 pt-1 w-full">
+                  {branding?.showStampOnChallan && branding.signatoryName?.trim()
+                    ? `${branding.signatoryName.trim()} / Gate Sign`
+                    : 'Driver / Security Gate'}
+                </div>
+              </div>
             </div>
           </div>
         </div>
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
 
 /* =========================================================
@@ -576,8 +633,8 @@ export const TruckDowngradeModal: React.FC<TruckDowngradeModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0">
           <div>
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <Scale className="w-4 h-4 text-amber-600" />
@@ -598,7 +655,7 @@ export const TruckDowngradeModal: React.FC<TruckDowngradeModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-4 text-xs">
+        <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label className="block font-medium text-slate-700 mb-1">New Truck Cap (MT)</label>
@@ -772,8 +829,8 @@ export const BorrowStockModal: React.FC<BorrowStockModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0">
           <div>
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <ArrowRightLeft className="w-4 h-4 text-blue-700" />
@@ -794,7 +851,7 @@ export const BorrowStockModal: React.FC<BorrowStockModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-4 text-xs">
+        <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
           <div>
             <label className="block font-medium text-slate-700 mb-1">Select Short Material</label>
             <select
@@ -920,8 +977,8 @@ export const SapBulkObdPasteModal: React.FC<SapBulkObdPasteModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0">
           <div>
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <ClipboardCheck className="w-4 h-4 text-emerald-700" />
@@ -942,7 +999,7 @@ export const SapBulkObdPasteModal: React.FC<SapBulkObdPasteModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-4 text-xs">
+        <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
           <textarea
             rows={5}
             value={rawText}
@@ -1065,7 +1122,7 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
           route: r.route,
           qty: 0,
           punched: rowPunched,
-          stage: demandMeta[r.demandId]?.dockStage || 'PLANNED',
+          stage: getDemandMetaEntry(demandMeta, r.demandId)?.dockStage || 'PLANNED',
         };
         demandMap.set(r.demandId, d);
       } else {
@@ -1112,8 +1169,8 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
-      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between">
+      <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between shrink-0">
           <div>
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 text-blue-700" />
@@ -1134,7 +1191,7 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
           </button>
         </div>
 
-        <div className="p-5 space-y-4 text-xs">
+        <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
           {/* Step 1: SAP OBD Check */}
           <div className="border border-slate-200 rounded-lg p-3.5 space-y-2">
             <div className="flex items-center justify-between">
@@ -1466,6 +1523,7 @@ interface BatchA5ChallanModalProps {
   demandMeta: Record<string, DemandLogisticsMeta>;
   archive: ArchiveRecord[];
   defaultBagWeightKg: number;
+  branding?: WorkspaceBrandingConfig;
 }
 
 export const BatchA5ChallanModal: React.FC<BatchA5ChallanModalProps> = ({
@@ -1475,6 +1533,7 @@ export const BatchA5ChallanModal: React.FC<BatchA5ChallanModalProps> = ({
   demandMeta,
   archive,
   defaultBagWeightKg,
+  branding,
 }) => {
   const [filterMode, setFilterMode] = useState<'TODAY' | 'ALL'>('TODAY');
   const [qrMap, setQrMap] = useState<Record<string, string>>({});
@@ -1506,7 +1565,7 @@ export const BatchA5ChallanModal: React.FC<BatchA5ChallanModalProps> = ({
         const res = await generateDemandDownloadQr({
           matrix: m,
           obdNo: obd,
-          logisticsMeta: demandMeta[m.demandId],
+          logisticsMeta: getDemandMetaEntry(demandMeta, m.demandId),
         });
         const url =
           res.dataUrl ||
@@ -1528,7 +1587,7 @@ export const BatchA5ChallanModal: React.FC<BatchA5ChallanModalProps> = ({
 
   if (!open) return null;
 
-  return (
+  const modalContent = (
     <div className="gd-print-modal-root fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
       <div className="gd-print-modal-dialog bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden">
         <div className="no-print px-5 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
@@ -1586,7 +1645,7 @@ export const BatchA5ChallanModal: React.FC<BatchA5ChallanModalProps> = ({
             </div>
           ) : (
             visibleMatrices.map((matrix) => {
-              const meta = demandMeta[matrix.demandId];
+              const meta = getDemandMetaEntry(demandMeta, matrix.demandId);
               const obd =
                 archive.find((r) => r.demandId === matrix.demandId && r.sapObdNo?.trim())
                   ?.sapObdNo || '';
@@ -1628,7 +1687,7 @@ export const BatchA5ChallanModal: React.FC<BatchA5ChallanModalProps> = ({
                   <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-300 pb-3">
                     <div className="space-y-1">
                       <div className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
-                        DISPATCH GATE CHALLAN / TRIP SHEET
+                        {(branding?.companyLegalName || '').trim() || getDisplayBrandName(branding)} · DISPATCH GATE CHALLAN / TRIP SHEET
                       </div>
                       <div className="text-base font-bold font-mono-num text-slate-900">
                         {matrix.vehicleNo}{' '}
@@ -1716,6 +1775,23 @@ export const BatchA5ChallanModal: React.FC<BatchA5ChallanModalProps> = ({
                       ))}
                     </tbody>
                   </table>
+
+                  {branding?.showStampOnChallan && (branding.stampDataUrl || branding.signatureDataUrl) && (
+                    <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-200">
+                      {branding.stampDataUrl && (
+                        <img src={branding.stampDataUrl} alt="Stamp" className="h-12 w-auto object-contain" />
+                      )}
+                      {branding.signatureDataUrl && (
+                        <img src={branding.signatureDataUrl} alt="Signature" className="h-9 max-w-[100px] object-contain" />
+                      )}
+                      <div className="text-[10px] text-slate-700 text-right">
+                        <div className="font-bold">
+                          {branding.signatoryName?.trim() || 'Authorized Signatory'}
+                        </div>
+                        <div>{branding.signatoryDesignation || 'Dispatch Authorized'}</div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               );
             })
@@ -1724,6 +1800,8 @@ export const BatchA5ChallanModal: React.FC<BatchA5ChallanModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
 
 /* =========================================================
@@ -1742,6 +1820,17 @@ export interface SmartReconcileDemandOption {
 interface SmartPendingReconcileModalProps {
   open: boolean;
   pendingCount: number;
+  currentPendingBags?: number;
+  newFileTotalBags?: number;
+  fromWatch?: boolean;
+  diffPreview?: {
+    addedCount: number;
+    removedCount: number;
+    addedQty: number;
+    removedQty: number;
+    netDeltaQty: number;
+  } | null;
+  alreadyReducedDemandIds?: string[];
   archiveDemands: SmartReconcileDemandOption[];
   onConfirmSelective: (selectedDemandIds: string[]) => void;
   onSkipReconcile: () => void;
@@ -1751,12 +1840,21 @@ interface SmartPendingReconcileModalProps {
 export const SmartPendingReconcileModal: React.FC<SmartPendingReconcileModalProps> = ({
   open,
   pendingCount,
+  currentPendingBags,
+  newFileTotalBags,
+  fromWatch = false,
+  diffPreview = null,
+  alreadyReducedDemandIds = [],
   archiveDemands,
   onConfirmSelective,
   onSkipReconcile,
   onCancel,
 }) => {
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const alreadyReducedSet = useMemo(
+    () => new Set(alreadyReducedDemandIds.map((id) => id.trim().toUpperCase())),
+    [alreadyReducedDemandIds]
+  );
 
   useEffect(() => {
     if (!open) return;
@@ -1765,17 +1863,19 @@ export const SmartPendingReconcileModal: React.FC<SmartPendingReconcileModalProp
       const isPunched =
         Boolean(d.sapObdNo?.trim()) ||
         (d.status || '').trim().toUpperCase().startsWith('SAP PUNCHED');
-      if (!isPunched) defaultSet.add(d.demandId);
+      const isAutoReduced = alreadyReducedSet.has(d.demandId.trim().toUpperCase());
+      if (!isPunched && !isAutoReduced) defaultSet.add(d.demandId);
     }
     setSelectedIds(defaultSet);
-  }, [open, archiveDemands]);
+  }, [open, archiveDemands, alreadyReducedSet]);
 
   if (!open) return null;
 
   const unpunchedDemands = archiveDemands.filter(
     (d) =>
       !d.sapObdNo?.trim() &&
-      !(d.status || '').trim().toUpperCase().startsWith('SAP PUNCHED')
+      !(d.status || '').trim().toUpperCase().startsWith('SAP PUNCHED') &&
+      !alreadyReducedSet.has(d.demandId.trim().toUpperCase())
   );
 
   const toggleId = (id: string) => {
@@ -1794,11 +1894,11 @@ export const SmartPendingReconcileModal: React.FC<SmartPendingReconcileModalProp
           <div>
             <h2 className="text-base font-semibold text-amber-950 flex items-center gap-2">
               <AlertTriangle className="w-4 h-4 text-amber-700" />
-              Smart Pending Re-upload Reconciliation ({pendingCount} new lines)
+              Smart Pending Re-upload Reconciliation ({pendingCount} new lines{fromWatch ? ' · Auto-Watch' : ''})
             </h2>
             <p className="text-xs text-amber-900 mt-0.5">
               Jis truck ka SAP bill (OBD) ban chuka hai usse SAP ne khud minus kar diya hai — sirf jo gaadiyan abhi SAP mein{' '}
-              <strong>Un-punched (Pending)</strong> hain unhi ko tick rakhkar deduct karein.
+              <strong>Un-punched (Pending)</strong> hain unhi ko tick rakhkar deduct karein, ya poori nayi file bina minus kiye load karein.
             </p>
           </div>
           <button
@@ -1812,6 +1912,52 @@ export const SmartPendingReconcileModal: React.FC<SmartPendingReconcileModalProp
         </div>
 
         <div className="p-4 overflow-y-auto space-y-3 text-xs">
+          {typeof newFileTotalBags === 'number' && (() => {
+            const selectedDeductBags = archiveDemands
+              .filter((d) => selectedIds.has(d.demandId))
+              .reduce((s, d) => s + (Number(d.totalQty) || 0), 0);
+            const netAfterDeductBags = Math.max(0, newFileTotalBags - selectedDeductBags);
+            return (
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 bg-blue-50/70 border border-blue-200 rounded-md px-3 py-2 text-[11px]">
+                  <div>
+                    <div className="text-slate-500">Current Pending</div>
+                    <div className="font-mono-num font-bold text-slate-800">
+                      {(currentPendingBags ?? 0).toLocaleString()} bags
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">New File (As-Is)</div>
+                    <div className="font-mono-num font-bold text-blue-800">
+                      {newFileTotalBags.toLocaleString()} bags
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">Selected Deduct</div>
+                    <div className="font-mono-num font-bold text-amber-800">
+                      -{selectedDeductBags.toLocaleString()} bags
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-slate-500">After Deduct</div>
+                    <div className="font-mono-num font-bold text-emerald-800">
+                      {netAfterDeductBags.toLocaleString()} bags
+                    </div>
+                  </div>
+                </div>
+                {diffPreview && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-md px-3 py-1.5 text-[11px]">
+                    <span className="text-emerald-800 font-medium">
+                      + Naye Orders Added: <strong className="font-mono-num">{diffPreview.addedCount}</strong> (+{diffPreview.addedQty.toLocaleString()} bags)
+                    </span>
+                    <span className="text-rose-800 font-medium">
+                      − Purane Closed/Removed: <strong className="font-mono-num">{diffPreview.removedCount}</strong> (−{diffPreview.removedQty.toLocaleString()} bags)
+                    </span>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
           <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
             <span className="text-slate-700">
               Archived Trucks Today: <strong className="font-mono-num">{archiveDemands.length}</strong> ·{' '}
@@ -1877,6 +2023,10 @@ export const SmartPendingReconcileModal: React.FC<SmartPendingReconcileModalProp
                     {isPunched ? (
                       <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
                         SAP Punched {d.sapObdNo ? `(${d.sapObdNo})` : ''}
+                      </span>
+                    ) : alreadyReducedSet.has(d.demandId.trim().toUpperCase()) ? (
+                      <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px] font-semibold">
+                        SAP Already Reduced
                       </span>
                     ) : (
                       <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">

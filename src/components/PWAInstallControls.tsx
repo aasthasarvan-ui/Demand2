@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Download, RefreshCw, WifiOff, X } from 'lucide-react';
+import { Download, FileCode2, RefreshCw, WifiOff, X } from 'lucide-react';
 import { useRegisterSW } from 'virtual:pwa-register/react';
 
 interface BeforeInstallPromptEvent extends Event {
@@ -81,7 +81,19 @@ export function useOnlineStatus() {
   return isOnline;
 }
 
-export const PWAInstallButton: React.FC = () => {
+interface PWAInstallButtonProps {
+  brandName?: string;
+  onDownloadOfflineHtml?: (includeData: boolean) => void;
+  onDownloadWindowsPortableKit?: (includeData: boolean) => void;
+  onDownloadExeBuilderKit?: (includeData: boolean) => void;
+}
+
+export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
+  brandName = 'GaadiDispatch',
+  onDownloadOfflineHtml,
+  onDownloadWindowsPortableKit,
+  onDownloadExeBuilderKit,
+}) => {
   const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
   const [showIOSGuide, setShowIOSGuide] = useState(false);
   const [showBrowserGuide, setShowBrowserGuide] = useState(false);
@@ -119,7 +131,7 @@ export const PWAInstallButton: React.FC = () => {
         type="button"
         onClick={() => void install()}
         className="no-print inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md shadow-sm transition-colors whitespace-nowrap"
-        title="Install GaadiDispatch as a Desktop / Offline App"
+        title={`Install ${brandName} as a Desktop / Offline App`}
       >
         <Download className="w-3.5 h-3.5" />
         Install App
@@ -187,10 +199,10 @@ export const PWAInstallButton: React.FC = () => {
 
       {showBrowserGuide && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
-          <div className="w-full max-w-sm rounded-xl bg-white border border-slate-200 p-5 shadow-xl">
+          <div className="w-full max-w-md rounded-xl bg-white border border-slate-200 p-5 shadow-xl space-y-3.5">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-semibold text-slate-900">
-                Windows / Desktop Offline App Install
+                Windows / Desktop Offline App &amp; HTML Copy
               </h3>
               <button
                 type="button"
@@ -200,18 +212,92 @@ export const PWAInstallButton: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <p className="mt-2.5 text-xs text-slate-600 leading-relaxed">
-              Chrome ya Edge ke address bar ke right side mein{' '}
-              <strong>Install GaadiDispatch</strong> icon par click karein (ya Menu →{' '}
-              <strong>Cast, save, and share → Install page as app</strong>). Iske baad yeh bina
-              internet ke bhi Desktop icon se khulega aur LocalStorage + Offline Cache par chalega.
+            <p className="text-xs text-slate-600 leading-relaxed">
+              <strong>Option 1 (PWA Desktop App):</strong> Chrome ya Edge ke address bar ke right
+              side mein <strong>Install {brandName}</strong> icon par click karein (ya Menu →{' '}
+              <strong>Cast, save, and share → Install page as app</strong>).
             </p>
+            {onDownloadOfflineHtml && (
+              <div className="p-3 rounded-lg bg-sky-50 border border-sky-200 space-y-2">
+                <div className="text-xs font-semibold text-sky-950 flex items-center gap-1.5">
+                  <FileCode2 className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                  Option 2: Exact Offline HTML File (.html) · Ctrl+Alt+O
+                </div>
+                <p className="text-[11px] text-sky-900/85 leading-relaxed">
+                  Yeh app khud apni exact single-file <strong className="font-mono-num">.html</strong>{' '}
+                  copy download karke dega — double-click karke bina internet kisi bhi PC browser me
+                  chalayein.
+                </p>
+                <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBrowserGuide(false);
+                      onDownloadOfflineHtml(true);
+                    }}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-md bg-sky-700 hover:bg-sky-800 px-3 py-2 text-xs font-semibold text-white whitespace-nowrap"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Offline HTML (+ Data)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowBrowserGuide(false);
+                      onDownloadOfflineHtml(false);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-md bg-white border border-sky-300 hover:bg-sky-100 px-3 py-2 text-xs font-medium text-sky-900 whitespace-nowrap"
+                  >
+                    <FileCode2 className="w-3.5 h-3.5 text-sky-700" />
+                    Blank App
+                  </button>
+                </div>
+              </div>
+            )}
+            {(onDownloadWindowsPortableKit || onDownloadExeBuilderKit) && (
+              <div className="p-3 rounded-lg bg-indigo-50 border border-indigo-200 space-y-2">
+                <div className="text-xs font-semibold text-indigo-950">
+                  Option 3 &amp; 4: Windows Portable Kit &amp; .exe Builder (.zip)
+                </div>
+                <p className="text-[11px] text-indigo-900/85 leading-relaxed">
+                  Local PC folder storage (<strong className="font-mono-num">GaadiDispatch_Data</strong>) aur dedicated desktop window ke liye:
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onDownloadWindowsPortableKit && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBrowserGuide(false);
+                        onDownloadWindowsPortableKit(true);
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-md bg-indigo-700 hover:bg-indigo-800 px-3 py-2 text-xs font-semibold text-white whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Win Portable (.zip)
+                    </button>
+                  )}
+                  {onDownloadExeBuilderKit && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowBrowserGuide(false);
+                        onDownloadExeBuilderKit(true);
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-md bg-amber-700 hover:bg-amber-800 px-3 py-2 text-xs font-semibold text-white whitespace-nowrap"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      .exe Builder (.zip)
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
             <button
               type="button"
               onClick={() => setShowBrowserGuide(false)}
-              className="mt-4 w-full rounded-md bg-blue-700 py-2 text-xs font-semibold text-white hover:bg-blue-800"
+              className="w-full rounded-md bg-slate-900 py-2 text-xs font-semibold text-white hover:bg-slate-800"
             >
-              Got it
+              Close
             </button>
           </div>
         </div>

@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   ClipboardCheck,
   FileSpreadsheet,
@@ -95,7 +96,7 @@ export const WhatsAppOrderParserModal: React.FC<WhatsAppOrderParserModalProps> =
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 flex items-center justify-center p-4 no-print">
       <div className="bg-white border border-slate-200 rounded-lg shadow-xl max-w-2xl w-full max-h-[90vh] flex flex-col overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2">
             <MessageSquare className="w-4 h-4 text-emerald-700" />
             <div>
@@ -117,7 +118,7 @@ export const WhatsAppOrderParserModal: React.FC<WhatsAppOrderParserModalProps> =
           </button>
         </div>
 
-        <div className="p-5 space-y-4 overflow-y-auto text-xs">
+        <div className="p-5 space-y-4 overflow-y-auto flex-1 text-xs">
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <label htmlFor="wa-modal-input" className="font-semibold text-slate-700">
@@ -287,11 +288,21 @@ export const WhatsAppOrderParserModal: React.FC<WhatsAppOrderParserModalProps> =
    2. SAP VL06O / BILLING EXCEL AUTO-RECONCILER MODAL
    ========================================================= */
 
+export interface SapBillingMismatchSyncItem {
+  demandId: string;
+  salesOrder: string;
+  drCode: string;
+  materialCode: string;
+  sapBilledQty: number;
+  obdNo?: string;
+}
+
 interface SapBillingReconcilerModalProps {
   open: boolean;
   onClose: () => void;
   archive: ArchiveRecord[];
   onApplyMatchedObds: (pairs: Array<{ demandId: string; obdNo: string }>) => void;
+  onSyncMismatchPlannedQty?: (items: SapBillingMismatchSyncItem[]) => void;
   onLoadDemand?: (demandId: string) => void;
 }
 
@@ -300,13 +311,59 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
   onClose,
   archive,
   onApplyMatchedObds,
+  onSyncMismatchPlannedQty,
   onLoadDemand,
 }) => {
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const [parsedPayload, setParsedPayload] = useState<{
+    lines: Awaited<ReturnType<typeof parseSapBillingReportFile>>['lines'];
+    fileName: string;
+    detectedSoHeader: string;
+    detectedObdHeader: string;
+    detectedMatHeader: string;
+    qtyColumnOptions: Array<{ colIndex: number; header: string; sampleTotal: number }>;
+  } | null>(null);
+  const [selectedQtyCol, setSelectedQtyCol] = useState<number>(-1);
   const [result, setResult] = useState<SapBillingReconcileResult | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
   const [activeSubTab, setActiveSubTab] = useState<'matches' | 'mismatches' | 'unmatched'>('matches');
   const [selectedDemands, setSelectedDemands] = useState<Set<string>>(() => new Set());
+
+  const runReconcileForQtyCol = (
+    payload: {
+      lines: Awaited<ReturnType<typeof parseSapBillingReportFile>>['lines'];
+      fileName: string;
+      detectedSoHeader: string;
+      detectedObdHeader: string;
+      detectedMatHeader: string;
+      qtyColumnOptions: Array<{ colIndex: number; header: string; sampleTotal: number }>;
+    },
+    qtyColIndex: number
+  ) => {
+    const chosenOpt = payload.qtyColumnOptions.find((o) => o.colIndex === qtyColIndex);
+    const adjustedLines =
+      qtyColIndex >= 0
+        ? payload.lines.map((ln) => ({
+            ...ln,
+            billedQty: ln.numericByCol ? ln.numericByCol[qtyColIndex] ?? 0 : ln.billedQty,
+          }))
+        : payload.lines;
+
+    const rec = reconcileSapBillingAgainstArchive(adjustedLines, archive, payload.fileName, {
+      detectedQtyHeader: chosenOpt?.header || '',
+      detectedSoHeader: payload.detectedSoHeader,
+      detectedObdHeader: payload.detectedObdHeader,
+      detectedMatHeader: payload.detectedMatHeader,
+    });
+    setResult(rec);
+    const autoCheck = new Set<string>();
+    for (const m of rec.demandMatches) {
+      if (m.suggestedObdNos.length > 0 && !m.existingObdNo) {
+        autoCheck.add(m.demandId);
+      }
+    }
+    setSelectedDemands(autoCheck);
+  };
 
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -314,16 +371,18 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
     if (!file) return;
     setErrorMsg('');
     try {
-      const { lines, fileName } = await parseSapBillingReportFile(file);
-      const rec = reconcileSapBillingAgainstArchive(lines, archive, fileName);
-      setResult(rec);
-      const autoCheck = new Set<string>();
-      for (const m of rec.demandMatches) {
-        if (m.suggestedObdNos.length > 0 && !m.existingObdNo) {
-          autoCheck.add(m.demandId);
-        }
-      }
-      setSelectedDemands(autoCheck);
+      const parsed = await parseSapBillingReportFile(file);
+      const payload = {
+        lines: parsed.lines,
+        fileName: parsed.fileName,
+        detectedSoHeader: parsed.detectedSoHeader,
+        detectedObdHeader: parsed.detectedObdHeader,
+        detectedMatHeader: parsed.detectedMatHeader,
+        qtyColumnOptions: parsed.qtyColumnOptions,
+      };
+      setParsedPayload(payload);
+      setSelectedQtyCol(parsed.detectedQtyColIndex);
+      runReconcileForQtyCol(payload, parsed.detectedQtyColIndex);
       setActiveSubTab('matches');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to parse SAP VL06O/Billing file.');
@@ -367,7 +426,7 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
         className="hidden"
       />
       <div className="bg-white border border-slate-200 rounded-lg shadow-xl max-w-5xl w-full max-h-[90vh] flex flex-col overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+        <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3 shrink-0">
           <div className="flex items-center gap-2.5">
             <FileSpreadsheet className="w-5 h-5 text-blue-700 shrink-0" />
             <div>
@@ -375,7 +434,7 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
                 SAP VL06O / Billing Excel Auto-Reconciler
               </h2>
               <p className="text-[11px] text-slate-500">
-                SAP Delivery / VL06O / VF05N sheet upload karein — Sales Order + Material match karke OBD punch karein aur short-bill difference pakdein.
+                SAP Delivery / VL06O / VF05N sheet upload karein — Delivery/Dispatch Qty (Order Qty nahi) match karke OBD punch aur short-bill difference pakdein.
               </p>
             </div>
           </div>
@@ -415,7 +474,7 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
               <p className="text-xs text-slate-500 max-w-lg mx-auto">
                 Supported columns: <strong>Delivery / OBD No</strong>,{' '}
                 <strong>Reference / Sales Order</strong>, <strong>Material Code</strong>,{' '}
-                <strong>Delivery Qty / Billed Qty</strong>, Sold-to / DR Code, Vehicle No.
+                <strong>Delivery Qty / Actual Deliv. Qty / Picked Qty / GI Qty / Billed Qty</strong> (Order Qty automatically ignored).
               </p>
               <button
                 type="button"
@@ -428,6 +487,43 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
             </div>
           ) : (
             <>
+              {/* Detected VL06O Columns & Qty Column Switcher */}
+              {parsedPayload && (
+                <div className="bg-blue-50/70 border border-blue-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700">
+                    <span>
+                      OBD Col: <strong className="font-mono-num text-slate-900">{result.detectedObdHeader || 'Auto'}</strong>
+                    </span>
+                    <span>
+                      SO Col: <strong className="font-mono-num text-slate-900">{result.detectedSoHeader || '—'}</strong>
+                    </span>
+                    <span>
+                      Material Col: <strong className="font-mono-num text-slate-900">{result.detectedMatHeader || '—'}</strong>
+                    </span>
+                  </div>
+                  {parsedPayload.qtyColumnOptions.length > 0 && (
+                    <label className="inline-flex items-center gap-2 font-semibold text-blue-900">
+                      <span>VL06O Qty Column:</span>
+                      <select
+                        value={selectedQtyCol}
+                        onChange={(e) => {
+                          const nextCol = Number(e.target.value);
+                          setSelectedQtyCol(nextCol);
+                          runReconcileForQtyCol(parsedPayload, nextCol);
+                        }}
+                        className="px-2 py-1 text-[11px] font-mono-num bg-white border border-blue-300 rounded text-slate-900 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      >
+                        {parsedPayload.qtyColumnOptions.map((opt) => (
+                          <option key={opt.colIndex} value={opt.colIndex}>
+                            {opt.header} (Total: {opt.sampleTotal})
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  )}
+                </div>
+              )}
+
               {/* Summary KPIs */}
               <div className="grid grid-cols-2 sm:grid-cols-5 border border-slate-200 rounded-lg divide-y sm:divide-y-0 sm:divide-x divide-slate-200 bg-slate-50">
                 <div className="p-3">
@@ -588,53 +684,132 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
               )}
 
               {activeSubTab === 'mismatches' && (
-                <div className="border border-slate-200 rounded-md overflow-x-auto">
-                  <table className="w-full border-collapse text-xs">
-                    <thead>
-                      <tr className="bg-red-900 text-white">
-                        <th className="py-2 px-2.5 text-left">Demand / Gaadi</th>
-                        <th className="py-2 px-2.5 text-left">Sales Order</th>
-                        <th className="py-2 px-2.5 text-left">Party</th>
-                        <th className="py-2 px-2.5 text-left">Material</th>
-                        <th className="py-2 px-2.5 text-right">Planned</th>
-                        <th className="py-2 px-2.5 text-right">SAP Billed</th>
-                        <th className="py-2 px-2.5 text-right">Diff</th>
-                        <th className="py-2 px-2.5 text-left">OBD</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-200">
-                      {result.mismatches.length === 0 ? (
-                        <tr>
-                          <td colSpan={8} className="py-8 text-center text-emerald-700 font-medium">
-                            All matched SAP billed quantities match your Planned Demand 100%!
-                          </td>
+                <div className="space-y-3">
+                  <div className="p-3 bg-amber-50 border border-amber-200 rounded-md flex flex-wrap items-center justify-between gap-3 text-[11px] text-amber-950">
+                    <div className="space-y-1 max-w-3xl">
+                      <div className="font-bold text-amber-900">
+                        VL06O Difference Guide (e.g. Planned 80 vs SAP 100 = +20, ya Planned 100 vs SAP 80 = -20)
+                      </div>
+                      <p>
+                        <strong>Agar SAP Billed 100 dikh raha hai jabki SAP mein 80 bill hua:</strong> Upar{' '}
+                        <strong>&ldquo;VL06O Qty Column&rdquo;</strong> dropdown check karein — kahin Excel mein Order/Req/Delivery Qty (`100`) ki jagah{' '}
+                        <strong>Actual GI / Picked / Billed Qty (`80`)</strong> alag column mein toh nahi hai (ya 1 click mein column badlein). Neeche{' '}
+                        <strong>SAP Excel Rows</strong> column mein exact rows bhi dikh rahi hain.
+                      </p>
+                      <p>
+                        <strong>Agar Demand 100 tha aur SAP 80 bill hua (-20 diff):</strong>{' '}
+                        <strong>Sync → 80</strong> dabate hi Archive 80 update hokar bacha 20 Remaining Balance mein khul jayega.
+                      </p>
+                    </div>
+                    {onSyncMismatchPlannedQty && result.mismatches.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSyncMismatchPlannedQty(
+                            result.mismatches.map((mm) => ({
+                              demandId: mm.demandId,
+                              salesOrder: mm.salesOrder,
+                              drCode: mm.drCode,
+                              materialCode: mm.materialCode,
+                              sapBilledQty: mm.sapBilledQty,
+                              obdNo: mm.obdNo,
+                            }))
+                          );
+                          onClose();
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md whitespace-nowrap shrink-0"
+                      >
+                        <Check className="w-3.5 h-3.5" />
+                        Sync All ({result.mismatches.length}) → SAP Billed Qty
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="border border-slate-200 rounded-md overflow-x-auto">
+                    <table className="w-full border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-red-900 text-white">
+                          <th className="py-2 px-2.5 text-left">Demand / Gaadi</th>
+                          <th className="py-2 px-2.5 text-left">Sales Order</th>
+                          <th className="py-2 px-2.5 text-left">Party</th>
+                          <th className="py-2 px-2.5 text-left">Material</th>
+                          <th className="py-2 px-2.5 text-right">Demand Planned</th>
+                          <th className="py-2 px-2.5 text-right">SAP Billed</th>
+                          <th className="py-2 px-2.5 text-right">Diff</th>
+                          <th className="py-2 px-2.5 text-left">OBD &amp; Excel Rows</th>
+                          {onSyncMismatchPlannedQty && (
+                            <th className="py-2 px-2.5 text-center">Fix / Sync</th>
+                          )}
                         </tr>
-                      ) : (
-                        result.mismatches.map((mm, idx) => (
-                          <tr key={`${mm.demandId}_${mm.salesOrder}_${idx}`} className="bg-red-50/30">
-                            <td className="py-2 px-2.5 font-mono-num">
-                              <strong>{mm.demandId}</strong> · {mm.vehicleNo}
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {result.mismatches.length === 0 ? (
+                          <tr>
+                            <td
+                              colSpan={onSyncMismatchPlannedQty ? 9 : 8}
+                              className="py-8 text-center text-emerald-700 font-medium"
+                            >
+                              All matched SAP billed quantities match your Planned Demand 100%!
                             </td>
-                            <td className="py-2 px-2.5 font-mono-num">{mm.salesOrder}</td>
-                            <td className="py-2 px-2.5">
-                              {mm.drCode} · {mm.partyName}
-                            </td>
-                            <td className="py-2 px-2.5">
-                              {mm.productDescription} ({mm.materialCode})
-                            </td>
-                            <td className="py-2 px-2.5 text-right font-mono-num">{mm.plannedQty}</td>
-                            <td className="py-2 px-2.5 text-right font-mono-num font-bold">
-                              {mm.sapBilledQty}
-                            </td>
-                            <td className="py-2 px-2.5 text-right font-mono-num font-bold text-red-700">
-                              {mm.diffQty > 0 ? `+${mm.diffQty}` : mm.diffQty}
-                            </td>
-                            <td className="py-2 px-2.5 font-mono-num">{mm.obdNo || '—'}</td>
                           </tr>
-                        ))
-                      )}
-                    </tbody>
-                  </table>
+                        ) : (
+                          result.mismatches.map((mm, idx) => (
+                            <tr key={`${mm.demandId}_${mm.salesOrder}_${idx}`} className="bg-red-50/30">
+                              <td className="py-2 px-2.5 font-mono-num">
+                                <strong>{mm.demandId}</strong> · {mm.vehicleNo}
+                              </td>
+                              <td className="py-2 px-2.5 font-mono-num">{mm.salesOrder}</td>
+                              <td className="py-2 px-2.5">
+                                {mm.drCode} · {mm.partyName}
+                              </td>
+                              <td className="py-2 px-2.5">
+                                {mm.productDescription} ({mm.materialCode})
+                              </td>
+                              <td className="py-2 px-2.5 text-right font-mono-num">{mm.plannedQty}</td>
+                              <td className="py-2 px-2.5 text-right font-mono-num font-bold">
+                                {mm.sapBilledQty}
+                              </td>
+                              <td className="py-2 px-2.5 text-right font-mono-num font-bold text-red-700">
+                                {mm.diffQty > 0 ? `+${mm.diffQty}` : mm.diffQty}
+                              </td>
+                              <td className="py-2 px-2.5 font-mono-num">
+                                <div>{mm.obdNo || '—'}</div>
+                                {mm.matchedRowDetails && (
+                                  <div className="text-[10px] text-slate-500 font-sans">
+                                    {mm.matchedRowDetails}
+                                  </div>
+                                )}
+                              </td>
+                              {onSyncMismatchPlannedQty && (
+                                <td className="py-2 px-2.5 text-center whitespace-nowrap">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onSyncMismatchPlannedQty([
+                                        {
+                                          demandId: mm.demandId,
+                                          salesOrder: mm.salesOrder,
+                                          drCode: mm.drCode,
+                                          materialCode: mm.materialCode,
+                                          sapBilledQty: mm.sapBilledQty,
+                                          obdNo: mm.obdNo,
+                                        },
+                                      ]);
+                                      onClose();
+                                    }}
+                                    title={`Update ${mm.demandId} archive qty from ${mm.plannedQty} to SAP ${mm.sapBilledQty} & mark OBD punched`}
+                                    className="px-2 py-1 text-[11px] font-semibold text-blue-800 bg-blue-50 hover:bg-blue-100 border border-blue-300 rounded"
+                                  >
+                                    Sync → {mm.sapBilledQty}
+                                  </button>
+                                </td>
+                              )}
+                            </tr>
+                          ))
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
               )}
 

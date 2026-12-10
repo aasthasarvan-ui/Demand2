@@ -115,6 +115,10 @@
     --gd-thead: #1e3a3a;
   }
 
+  html {
+    font-size: calc(16px * var(--gd-ui-scale, 1));
+  }
+
   body {
     font-family: var(--font-sans);
     color: var(--gd-text);
@@ -287,16 +291,123 @@ html.dark thead tr.bg-\[\#1F4E78\] {
     padding-bottom: 0.15rem !important;
     font-size: 11px !important;
   }
+
+  /* Global Sub-Window / Modal Size Presets & Overflow Safety */
+  .fixed.inset-0.z-50 > div {
+    max-width: min(95vw, var(--gd-dialog-max-w, 100%));
+  }
+
+  html[data-modal-size="compact"] .fixed.inset-0.z-50 > div {
+    max-width: min(92vw, 40rem) !important;
+    max-height: 84vh !important;
+  }
+
+  html[data-modal-size="wide"] .fixed.inset-0.z-50 > div {
+    max-width: min(94vw, 76rem) !important;
+    max-height: 92vh !important;
+  }
+
+  html[data-modal-size="fullscreen"] .fixed.inset-0.z-50 {
+    padding: 0.5rem !important;
+  }
+
+  .gd-main-viewport {
+    max-width: var(--gd-main-max-w, 1600px);
+  }
+
+  @media (min-width: 1024px) {
+    .gd-sidebar {
+      width: var(--gd-sidebar-w, 248px) !important;
+    }
+  }
+
+  html[data-modal-size="fullscreen"] .fixed.inset-0.z-50 > div {
+    max-width: 97vw !important;
+    width: 97vw !important;
+    max-height: 95vh !important;
+  }
 }
 
 /* Ink-saving Black & White A4 Landscape 1-Page Auto-Fit Print Mode */
-.gd-print-only {
+.gd-sku-subtags {
+  line-height: 1.05;
+}
+
+.gd-line-item-tag,
+.gd-plant-tag {
+  display: inline-block;
+  font-size: 9px;
+  line-height: 1.1;
+  font-family: var(--font-mono);
+  color: #475569;
+  margin-top: 1px;
+  margin-bottom: 2px;
+}
+
+.gd-plant-tag {
+  color: #1e3a8a;
+  font-weight: 600;
+}
+
+.gd-print-only,
+.gd-print-only-block {
   display: none;
 }
 
+/* Live column / item visibility & bold number formatting on Active Screen + Print */
+.gd-hide-veh .gd-col-veh,
+.gd-hide-route .gd-col-route,
+.gd-hide-ag .gd-col-ag,
+.gd-hide-dr .gd-col-dr,
+.gd-hide-so .gd-col-so,
+.gd-hide-so-date .gd-col-so-date,
+.gd-hide-dist-ch .gd-col-dist-ch,
+.gd-hide-plant .gd-col-plant,
+.gd-hide-plant .gd-plant-tag,
+.gd-hide-line-item .gd-line-item-tag,
+.gd-hide-remark .gd-col-remark,
+.gd-print-hide-veh-route .gd-col-veh,
+.gd-print-hide-veh-route .gd-col-route {
+  display: none !important;
+}
+
+/* Demand Sheet Font Family Options (Active Screen + Print) */
+.gd-demand-font-sans .gd-demand-matrix-print,
+.gd-demand-font-sans .gd-demand-matrix-print table,
+.gd-demand-font-sans .gd-demand-matrix-print input {
+  font-family: 'DM Sans', system-ui, -apple-system, sans-serif !important;
+}
+
+.gd-demand-font-arial .gd-demand-matrix-print,
+.gd-demand-font-arial .gd-demand-matrix-print * {
+  font-family: Arial, 'Helvetica Neue', Helvetica, sans-serif !important;
+}
+
+.gd-demand-font-mono .gd-demand-matrix-print,
+.gd-demand-font-mono .gd-demand-matrix-print * {
+  font-family: 'JetBrains Mono', ui-monospace, Consolas, monospace !important;
+}
+
+.gd-demand-font-serif .gd-demand-matrix-print,
+.gd-demand-font-serif .gd-demand-matrix-print * {
+  font-family: Georgia, 'Times New Roman', Times, serif !important;
+}
+
+.gd-demand-font-condensed .gd-demand-matrix-print,
+.gd-demand-font-condensed .gd-demand-matrix-print * {
+  font-family: 'Arial Narrow', 'Roboto Condensed', 'Liberation Sans Narrow', Arial, sans-serif !important;
+  letter-spacing: -0.015em;
+}
+
+.gd-print-bold-nums .gd-col-sku-cell,
+.gd-print-bold-nums .gd-col-sku-cell input,
+.gd-print-bold-nums .gd-col-total {
+  font-weight: 700 !important;
+}
+
 .gd-measuring-print {
-  width: 1045px !important;
-  max-width: 1045px !important;
+  width: var(--print-sheet-w, var(--print-measure-w, 1045px)) !important;
+  max-width: none !important;
 }
 
 .gd-measuring-print .no-print {
@@ -311,79 +422,280 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   display: inline !important;
 }
 
+.gd-measuring-print .gd-print-only-block {
+  display: flex !important;
+  justify-content: space-between !important;
+  align-items: center !important;
+  padding: 4px 8px !important;
+  font-size: 7.5pt !important;
+}
+
 .gd-measuring-print .overflow-x-auto {
   overflow: visible !important;
+}
+
+.gd-measuring-print .gd-demand-matrix-print .gd-matrix-meta-bar {
+  font-size: var(--print-meta-pt, 9pt) !important;
+  padding: var(--print-meta-pad-y, 5px) 8px !important;
 }
 
 .gd-measuring-print .gd-demand-matrix-print table,
 .gd-measuring-print table {
   width: 100% !important;
+  table-layout: auto !important;
   border-collapse: collapse !important;
   font-size: var(--print-font-pt, 10pt) !important;
-  line-height: 1.25 !important;
+  line-height: var(--print-line-h, 1.22) !important;
 }
 
 .gd-measuring-print .gd-demand-matrix-print th,
 .gd-measuring-print .gd-demand-matrix-print td {
   min-width: 0 !important;
+  padding: var(--print-row-pad-y, 4px) 3px !important;
 }
 
 .gd-measuring-print .gd-demand-matrix-print .gd-col-sr {
-  width: 24px !important;
-  padding: 4px 2px !important;
+  width: 22px !important;
+  padding: var(--print-row-pad-y, 4px) 2px !important;
 }
 .gd-measuring-print .gd-demand-matrix-print .gd-col-veh {
-  width: 74px !important;
+  width: 68px !important;
   white-space: nowrap !important;
 }
 .gd-measuring-print .gd-demand-matrix-print .gd-col-route {
-  width: 34px !important;
+  width: 32px !important;
 }
 .gd-measuring-print .gd-demand-matrix-print .gd-col-ag {
-  width: 34px !important;
+  width: 32px !important;
 }
 .gd-measuring-print .gd-demand-matrix-print .gd-col-dr {
-  width: 58px !important;
+  width: 54px !important;
   white-space: nowrap !important;
 }
 .gd-measuring-print .gd-demand-matrix-print .gd-col-so {
-  width: 74px !important;
+  width: 70px !important;
+  white-space: nowrap !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-so-date {
+  width: 62px !important;
+  text-align: center !important;
+  white-space: nowrap !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-dist-ch {
+  width: 42px !important;
+  text-align: center !important;
+  white-space: nowrap !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-plant {
+  width: 42px !important;
+  text-align: center !important;
   white-space: nowrap !important;
 }
 .gd-measuring-print .gd-demand-matrix-print .gd-col-party {
-  min-width: 110px !important;
-  max-width: 155px !important;
+  min-width: 82px !important;
+  width: var(--print-party-w, auto) !important;
+  max-width: 240px !important;
   white-space: normal !important;
   word-break: break-word !important;
 }
 .gd-measuring-print .gd-demand-matrix-print .gd-col-sku-code,
 .gd-measuring-print .gd-demand-matrix-print .gd-col-sku-desc,
 .gd-measuring-print .gd-demand-matrix-print .gd-col-sku-cell {
-  min-width: 44px !important;
-  max-width: 64px !important;
+  min-width: 26px !important;
+  width: var(--print-sku-col-w, auto) !important;
+  max-width: var(--print-sku-max-w, none) !important;
   white-space: normal !important;
   overflow-wrap: break-word !important;
   word-break: break-word !important;
-  font-size: 8.5pt !important;
-  line-height: 1.15 !important;
-  padding: 4px 3px !important;
+  font-size: var(--print-sku-hdr-pt, 8.2pt) !important;
+  line-height: 1.12 !important;
+  padding: var(--print-row-pad-y, 4px) 3px !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-col-sku-cell {
+  font-size: var(--print-font-pt, 10pt) !important;
 }
 .gd-measuring-print .gd-demand-matrix-print .gd-col-sku-code {
   overflow-wrap: anywhere !important;
   word-break: break-all !important;
 }
 .gd-measuring-print .gd-demand-matrix-print .gd-col-total {
-  width: 48px !important;
+  width: 44px !important;
   white-space: nowrap !important;
 }
 .gd-measuring-print .gd-demand-matrix-print .gd-col-remark {
-  max-width: 92px !important;
+  width: 78px !important;
+  max-width: 96px !important;
   white-space: normal !important;
   word-break: break-word !important;
-  font-size: 8.5pt !important;
+  font-size: 8pt !important;
 }
 .gd-measuring-print .gd-demand-matrix-print .gd-remark-empty {
   display: none !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-sku-subtags {
+  display: flex !important;
+  flex-wrap: wrap !important;
+  justify-content: center !important;
+  gap: 3px !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+.gd-measuring-print .gd-demand-matrix-print .gd-line-item-tag,
+.gd-measuring-print .gd-demand-matrix-print .gd-plant-tag {
+  font-size: 6.8pt !important;
+  line-height: 1.05 !important;
+  text-align: center !important;
+  padding: 0 !important;
+  margin: 0 !important;
+}
+.gd-measuring-print .gd-hide-veh .gd-col-veh,
+.gd-measuring-print .gd-hide-route .gd-col-route,
+.gd-measuring-print .gd-hide-ag .gd-col-ag,
+.gd-measuring-print .gd-hide-dr .gd-col-dr,
+.gd-measuring-print .gd-hide-so .gd-col-so,
+.gd-measuring-print .gd-hide-so-date .gd-col-so-date,
+.gd-measuring-print .gd-hide-dist-ch .gd-col-dist-ch,
+.gd-measuring-print .gd-hide-plant .gd-col-plant,
+.gd-measuring-print .gd-hide-plant .gd-plant-tag,
+.gd-measuring-print .gd-hide-line-item .gd-line-item-tag,
+.gd-measuring-print .gd-hide-remark .gd-col-remark,
+.gd-measuring-print .gd-print-hide-veh-route .gd-col-veh,
+.gd-measuring-print .gd-print-hide-veh-route .gd-col-route {
+  display: none !important;
+}
+
+.gd-half-page-cut-line {
+  margin-top: 8px;
+  border-top: 1.5px dashed #64748b;
+  padding-top: 3px;
+  text-align: center;
+  font-size: 9px;
+  font-family: var(--font-mono);
+  letter-spacing: 0.08em;
+  color: #475569;
+}
+
+/* =========================================================
+   Control-Tower Motion & Visual Feedback Primitives
+   ========================================================= */
+@keyframes gdTabEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes gdToastEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(12px, 6px, 0) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes gdRowFlash {
+  0% {
+    box-shadow: inset 0 0 0 2px rgba(14, 165, 233, 0.72);
+    filter: brightness(1.04);
+  }
+  100% {
+    box-shadow: inset 0 0 0 0 rgba(14, 165, 233, 0);
+    filter: brightness(1);
+  }
+}
+
+@keyframes gdRadarPulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(220, 38, 38, 0);
+  }
+}
+
+@keyframes gdMilestonePop {
+  0% {
+    opacity: 0;
+    transform: scale(0.92);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.04);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes gdGaugeSheen {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.gd-tab-enter {
+  animation: gdTabEnter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.gd-toast-enter {
+  animation: gdToastEnter 190ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.gd-row-flash {
+  animation: gdRowFlash 1100ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.gd-radar-pulse {
+  animation: gdRadarPulse 2.1s ease-in-out infinite;
+}
+
+.gd-milestone-pop {
+  animation: gdMilestonePop 260ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.gd-gauge-fill {
+  position: relative;
+  overflow: hidden;
+  transition: width 320ms cubic-bezier(0.16, 1, 0.3, 1), background-color 200ms ease;
+}
+
+.gd-gauge-fill-active::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+  animation: gdGaugeSheen 2.4s ease-in-out infinite;
+}
+
+.gd-truck-track-marker {
+  transition: left 360ms cubic-bezier(0.16, 1, 0.3, 1), color 200ms ease;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .gd-tab-enter,
+  .gd-toast-enter,
+  .gd-row-flash,
+  .gd-radar-pulse,
+  .gd-milestone-pop,
+  .gd-gauge-fill-active::after {
+    animation: none !important;
+  }
+  .gd-gauge-fill,
+  .gd-truck-track-marker {
+    transition: none !important;
+  }
 }
 
 @media print {
@@ -394,6 +706,7 @@ html.dark thead tr.bg-\[\#1F4E78\] {
 
   html,
   body {
+    font-size: 16px !important;
     width: 100% !important;
     margin: 0 !important;
     padding: 0 !important;
@@ -403,11 +716,15 @@ html.dark thead tr.bg-\[\#1F4E78\] {
     print-color-adjust: economy;
   }
 
+  .gd-app-shell,
+  .gd-app-shell > div,
   main {
+    display: block !important;
     padding: 0 !important;
     margin: 0 !important;
     max-width: none !important;
     width: 100% !important;
+    overflow: visible !important;
   }
 
   .no-print {
@@ -422,9 +739,24 @@ html.dark thead tr.bg-\[\#1F4E78\] {
     display: inline !important;
   }
 
+  .gd-print-only-block {
+    display: flex !important;
+    justify-content: space-between !important;
+    align-items: center !important;
+    padding: 4px 8px !important;
+    border-top: 1px solid #cbd5e1 !important;
+    background-color: #f8fafc !important;
+    color: #475569 !important;
+    font-size: 7.5pt !important;
+    font-weight: 600 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
   .print-a4-single-page {
     zoom: var(--print-fit-scale, 1);
-    width: 100% !important;
+    width: var(--print-sheet-w, 100%) !important;
+    max-width: none !important;
     break-inside: avoid !important;
     page-break-inside: avoid !important;
   }
@@ -468,57 +800,176 @@ html.dark thead tr.bg-\[\#1F4E78\] {
 
   .print-bw table {
     width: 100% !important;
+    table-layout: auto !important;
     border-collapse: collapse !important;
     font-size: var(--print-font-pt, 10pt) !important;
-    line-height: 1.25 !important;
+    line-height: var(--print-line-h, 1.22) !important;
   }
 
   .print-bw th,
   .print-bw td {
-    padding: var(--print-row-pad-y, 5px) 4px !important;
+    padding: var(--print-row-pad-y, 5px) 3px !important;
     min-width: 0 !important;
   }
 
-  .gd-demand-matrix-print .gd-matrix-meta-bar {
-    font-size: 9.5pt !important;
-    padding: 6px 10px !important;
+  /* Demand PDF-Grade Slate Hierarchy for Direct Browser Print (Active, Merged, Individual) */
+  .gd-demand-matrix-print,
+  .gd-demand-matrix-print * {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+    font-variant-numeric: tabular-nums !important;
+    border-color: #94a3b8 !important;
+  }
+
+  .gd-demand-matrix-print.print-bw {
+    background-color: #ffffff !important;
+    border: 1.5px solid #64748b !important;
+    color: #0f172a !important;
+  }
+
+  .gd-demand-matrix-print .gd-matrix-meta-bar,
+  .gd-demand-matrix-print.print-bw .gd-matrix-meta-bar {
+    background-color: #f1f5f9 !important;
+    color: #0f172a !important;
+    border-bottom: 1.5px solid #94a3b8 !important;
+    font-size: var(--print-meta-pt, 9pt) !important;
+    padding: var(--print-meta-pad-y, 5px) 8px !important;
+  }
+
+  .gd-demand-matrix-print .gd-matrix-meta-bar *,
+  .gd-demand-matrix-print.print-bw .gd-matrix-meta-bar * {
+    background-color: transparent !important;
+    color: #0f172a !important;
+  }
+
+  .gd-demand-matrix-print.print-bw thead tr:first-child th,
+  .gd-demand-matrix-print thead tr:first-child th {
+    background-color: #f1f5f9 !important;
+    color: #1e293b !important;
+    border-bottom: 1px solid #94a3b8 !important;
+    font-weight: 700 !important;
+  }
+
+  .gd-demand-matrix-print.print-bw thead tr:nth-child(2) th,
+  .gd-demand-matrix-print thead tr:nth-child(2) th {
+    background-color: #e2e8f0 !important;
+    color: #0f172a !important;
+    border-bottom: 1.5px solid #64748b !important;
+    font-weight: 700 !important;
+  }
+
+  .gd-demand-matrix-print.print-bw tbody tr[data-demand-row="true"]:nth-child(odd) td,
+  .gd-demand-matrix-print tbody tr[data-demand-row="true"]:nth-child(odd) td {
+    background-color: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  .gd-demand-matrix-print.print-bw tbody tr[data-demand-row="true"]:nth-child(even) td,
+  .gd-demand-matrix-print tbody tr[data-demand-row="true"]:nth-child(even) td {
+    background-color: #f8fafc !important;
+    color: #0f172a !important;
+  }
+
+  .gd-demand-matrix-print.print-bw tbody tr[data-demand-row="true"] td *,
+  .gd-demand-matrix-print tbody tr[data-demand-row="true"] td * {
+    background-color: transparent !important;
+  }
+
+  .gd-demand-matrix-print.print-bw tbody tr.gd-matrix-total-row td,
+  .gd-demand-matrix-print tbody tr.gd-matrix-total-row td {
+    background-color: #e2e8f0 !important;
+    color: #0f172a !important;
+    font-weight: 800 !important;
+    border-top: 2px solid #475569 !important;
+    border-bottom: 1.5px solid #475569 !important;
+  }
+
+  .gd-demand-matrix-print.print-bw tbody tr.gd-matrix-total-row td.gd-col-total,
+  .gd-demand-matrix-print tbody tr.gd-matrix-total-row td.gd-col-total {
+    background-color: #cbd5e1 !important;
+  }
+
+  .gd-demand-matrix-print.print-bw .gd-matrix-print-footer,
+  .gd-demand-matrix-print .gd-matrix-print-footer {
+    background-color: #f8fafc !important;
+    color: #475569 !important;
+    border-top: 1px solid #cbd5e1 !important;
+  }
+
+  .gd-demand-matrix-print.print-bw .gd-matrix-print-footer *,
+  .gd-demand-matrix-print .gd-matrix-print-footer * {
+    background-color: transparent !important;
+    color: #475569 !important;
   }
 
   .gd-demand-matrix-print .gd-col-sr {
-    width: 24px !important;
+    width: 22px !important;
     padding-left: 2px !important;
     padding-right: 2px !important;
     text-align: center !important;
   }
 
   .gd-demand-matrix-print .gd-col-veh {
-    width: 76px !important;
+    width: 68px !important;
     white-space: nowrap !important;
   }
 
   .gd-demand-matrix-print .gd-col-route {
-    width: 34px !important;
+    width: 32px !important;
     text-align: center !important;
   }
 
   .gd-demand-matrix-print .gd-col-ag {
-    width: 34px !important;
+    width: 32px !important;
     text-align: center !important;
   }
 
   .gd-demand-matrix-print .gd-col-dr {
-    width: 58px !important;
+    width: 54px !important;
     white-space: nowrap !important;
   }
 
   .gd-demand-matrix-print .gd-col-so {
-    width: 76px !important;
+    width: 70px !important;
     white-space: nowrap !important;
   }
 
+  .gd-demand-matrix-print .gd-col-so-date {
+    width: 62px !important;
+    text-align: center !important;
+    white-space: nowrap !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-dist-ch {
+    width: 42px !important;
+    text-align: center !important;
+    white-space: nowrap !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-plant {
+    width: 42px !important;
+    text-align: center !important;
+    white-space: nowrap !important;
+  }
+
+  .gd-demand-matrix-print table {
+    width: 100% !important;
+    table-layout: auto !important;
+    border-collapse: collapse !important;
+    font-size: var(--print-font-pt, 10pt) !important;
+    line-height: var(--print-line-h, 1.22) !important;
+  }
+
+  .gd-demand-matrix-print th,
+  .gd-demand-matrix-print td {
+    padding: var(--print-row-pad-y, 5px) 3px !important;
+    min-width: 0 !important;
+  }
+
   .gd-demand-matrix-print .gd-col-party {
-    min-width: 115px !important;
-    max-width: 165px !important;
+    min-width: 82px !important;
+    width: var(--print-party-w, auto) !important;
+    max-width: 240px !important;
     white-space: normal !important;
     word-break: break-word !important;
     text-align: left !important;
@@ -527,8 +978,9 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   .gd-demand-matrix-print .gd-col-sku-code,
   .gd-demand-matrix-print .gd-col-sku-desc,
   .gd-demand-matrix-print .gd-col-sku-cell {
-    min-width: 44px !important;
-    max-width: 66px !important;
+    min-width: 26px !important;
+    width: var(--print-sku-col-w, auto) !important;
+    max-width: var(--print-sku-max-w, none) !important;
     white-space: normal !important;
     overflow-wrap: break-word !important;
     word-break: break-word !important;
@@ -536,17 +988,17 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   }
 
   .gd-demand-matrix-print .gd-col-sku-code {
-    font-size: 8.5pt !important;
-    line-height: 1.12 !important;
+    font-size: var(--print-sku-hdr-pt, 8.2pt) !important;
+    line-height: 1.1 !important;
     overflow-wrap: anywhere !important;
     word-break: break-all !important;
-    padding: 4px 2px !important;
+    padding: var(--print-row-pad-y, 4px) 2px !important;
   }
 
   .gd-demand-matrix-print .gd-col-sku-desc {
-    font-size: 8.5pt !important;
-    line-height: 1.15 !important;
-    padding: 5px 3px !important;
+    font-size: var(--print-sku-hdr-pt, 8.2pt) !important;
+    line-height: 1.12 !important;
+    padding: var(--print-row-pad-y, 4px) 3px !important;
     vertical-align: middle !important;
   }
 
@@ -557,18 +1009,24 @@ html.dark thead tr.bg-\[\#1F4E78\] {
     padding: var(--print-row-pad-y, 5px) 3px !important;
   }
 
+  .gd-print-bold-nums .gd-col-sku-cell,
+  .gd-print-bold-nums .gd-col-total {
+    font-weight: 800 !important;
+  }
+
   .gd-demand-matrix-print .gd-col-total {
-    width: 48px !important;
+    width: 44px !important;
     white-space: nowrap !important;
     font-weight: 700 !important;
     text-align: right !important;
   }
 
   .gd-demand-matrix-print .gd-col-remark {
+    width: 78px !important;
     max-width: 96px !important;
     white-space: normal !important;
     word-break: break-word !important;
-    font-size: 8.5pt !important;
+    font-size: 8pt !important;
   }
 
   .gd-demand-matrix-print .gd-remark-empty {
@@ -588,31 +1046,117 @@ html.dark thead tr.bg-\[\#1F4E78\] {
     margin: 0 !important;
   }
 
+  .gd-demand-matrix-print .gd-sku-subtags {
+    display: flex !important;
+    flex-wrap: wrap !important;
+    justify-content: center !important;
+    align-items: center !important;
+    gap: 3px !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .gd-demand-matrix-print .gd-line-item-tag,
+  .gd-demand-matrix-print .gd-plant-tag {
+    font-size: 6.8pt !important;
+    line-height: 1.05 !important;
+    font-weight: 500 !important;
+    color: #475569 !important;
+    text-align: center !important;
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+
+  .gd-demand-matrix-print.print-bw .gd-plant-tag,
+  .gd-demand-matrix-print .gd-plant-tag {
+    color: #1e293b !important;
+    font-weight: 600 !important;
+  }
+
+  .gd-hide-veh .gd-col-veh,
+  .gd-hide-route .gd-col-route,
+  .gd-hide-ag .gd-col-ag,
+  .gd-hide-dr .gd-col-dr,
+  .gd-hide-so .gd-col-so,
+  .gd-hide-so-date .gd-col-so-date,
+  .gd-hide-dist-ch .gd-col-dist-ch,
+  .gd-hide-plant .gd-col-plant,
+  .gd-hide-plant .gd-plant-tag,
+  .gd-hide-line-item .gd-line-item-tag,
+  .gd-hide-remark .gd-col-remark,
+  .gd-print-hide-veh-route .gd-col-veh,
+  .gd-print-hide-veh-route .gd-col-route {
+    display: none !important;
+  }
+
+  .gd-half-page-cut-line {
+    border-top: 1px dashed #000000 !important;
+    color: #000000 !important;
+    margin-top: 6px !important;
+    padding-top: 2px !important;
+  }
+
   tr {
     break-inside: avoid;
     page-break-inside: avoid;
   }
 
-  /* Clean modal print isolation (Print QR Card / Print A5 Driver Challan) */
-  body.gd-printing-modal #root > *:not(.gd-print-modal-root),
-  body.gd-printing-modal .gd-app-shell > *:not(.gd-print-modal-root) {
+  /* Clean modal print isolation (User Guide / Print QR Card / A5 Driver Challan) */
+  @page gd-portrait-page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  body.gd-printing-modal {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  body.gd-printing-modal > *:not(.gd-print-modal-root):not(:has(.gd-print-modal-root)),
+  body.gd-printing-modal #root:not(:has(.gd-print-modal-root)),
+  body.gd-printing-modal #root > *:not(.gd-print-modal-root):not(:has(.gd-print-modal-root)),
+  body.gd-printing-modal .gd-app-shell > *:not(.gd-print-modal-root):not(:has(.gd-print-modal-root)) {
     display: none !important;
+  }
+
+  body.gd-printing-modal #root,
+  body.gd-printing-modal .gd-app-shell {
+    display: block !important;
+    position: static !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
   }
 
   body.gd-printing-modal .gd-print-modal-root {
     position: static !important;
     inset: auto !important;
+    width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+    min-height: 0 !important;
     background: #ffffff !important;
     padding: 0 !important;
     margin: 0 !important;
     display: block !important;
+    overflow: visible !important;
     backdrop-filter: none !important;
   }
 
+  body.gd-print-portrait .gd-print-modal-root {
+    page: gd-portrait-page;
+  }
+
   body.gd-printing-modal .gd-print-modal-dialog {
+    display: block !important;
     position: static !important;
     max-width: none !important;
     max-height: none !important;
+    height: auto !important;
     width: 100% !important;
     overflow: visible !important;
     border: none !important;
@@ -621,8 +1165,325 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   }
 
   body.gd-printing-modal .gd-print-modal-scroll {
+    display: block !important;
     overflow: visible !important;
     max-height: none !important;
+    height: auto !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+  }
+
+  body.gd-printing-modal .gd-print-modal-scroll .print\:block {
+    display: block !important;
+  }
+
+  body.gd-print-portrait .gd-print-modal-scroll section {
+    break-inside: auto !important;
+    page-break-inside: auto !important;
+    margin-bottom: 10px !important;
+    border-color: #475569 !important;
+  }
+
+  body.gd-print-portrait .gd-print-modal-scroll section > div:first-child {
+    background: #f1f5f9 !important;
+    color: #0f172a !important;
+    border-bottom: 1.5px solid #0f172a !important;
+  }
+
+  body.gd-print-portrait .gd-print-modal-scroll section > div:first-child * {
+    color: #0f172a !important;
+  }
+
+  /* 80mm Thermal Gate Token & Bag-Bundle Tag Print */
+  @page gd-thermal-80mm {
+    size: 80mm auto;
+    margin: 2mm;
+  }
+
+  body.gd-print-thermal-80mm .gd-print-modal-root {
+    page: gd-thermal-80mm;
+  }
+
+  body.gd-print-thermal-80mm .gd-print-modal-scroll {
+    width: 76mm !important;
+    max-width: 76mm !important;
+    margin: 0 !important;
     padding: 0 !important;
   }
+
+  body.gd-print-thermal-80mm .gd-thermal-paper {
+    width: 76mm !important;
+    max-width: 76mm !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 1.5mm !important;
+  }
+
+  /* A4 Printer Mode for 80mm Slips & Bag-Bundle Tags (Cut-Sheet / 2-Column Grid) */
+  @page gd-thermal-a4 {
+    size: A4 portrait;
+    margin: 8mm;
+  }
+
+  body.gd-print-thermal-a4 .gd-print-modal-root {
+    page: gd-thermal-a4;
+  }
+
+  body.gd-print-thermal-a4 .gd-print-modal-scroll {
+    width: 100% !important;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+
+  body.gd-print-thermal-a4 .gd-thermal-a4-sheet {
+    width: 100% !important;
+    max-width: none !important;
+    border: none !important;
+    box-shadow: none !important;
+    padding: 0 !important;
+  }
+
+  /* Truck Loading Sequence Slip — Single-Page Autofit A4 Landscape Print */
+  @page gd-seq-landscape {
+    size: A4 landscape;
+    margin: 5mm;
+  }
+
+  body.gd-printing-seq {
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body.gd-printing-seq > *:not(#gd-seq-printable-slip):not(:has(#gd-seq-printable-slip)),
+  body.gd-printing-seq #root > *:not(#gd-seq-printable-slip):not(:has(#gd-seq-printable-slip)),
+  body.gd-printing-seq .gd-app-shell > *:not(#gd-seq-printable-slip):not(:has(#gd-seq-printable-slip)),
+  body.gd-printing-seq main > *:not(#gd-seq-printable-slip):not(:has(#gd-seq-printable-slip)) {
+    display: none !important;
+  }
+
+  body.gd-printing-seq #root,
+  body.gd-printing-seq .gd-app-shell,
+  body.gd-printing-seq main,
+  body.gd-printing-seq main > div {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+
+  body.gd-printing-seq #gd-seq-printable-slip {
+    page: gd-seq-landscape;
+    display: block !important;
+    position: static !important;
+    width: var(--seq-print-w, 100%) !important;
+    max-width: none !important;
+    zoom: var(--seq-print-zoom, 1) !important;
+    border: 1.5px solid #0f172a !important;
+    border-radius: 4px !important;
+    padding: 12px 14px !important;
+    margin: 0 !important;
+    box-shadow: none !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+    break-inside: avoid !important;
+    page-break-inside: avoid !important;
+  }
+
+  body.gd-printing-seq #gd-seq-printable-slip .overflow-x-auto {
+    overflow: visible !important;
+    max-width: none !important;
+  }
+
+  body.gd-printing-seq #gd-seq-printable-slip .gd-seq-solid-table {
+    border: 1.5px solid #0f172a !important;
+    border-collapse: collapse !important;
+    width: 100% !important;
+  }
+
+  body.gd-printing-seq #gd-seq-printable-slip .gd-seq-solid-table th,
+  body.gd-printing-seq #gd-seq-printable-slip .gd-seq-solid-table td {
+    border: 1px solid #334155 !important;
+    padding: 4px 5px !important;
+  }
+
+  body.gd-printing-seq #gd-seq-printable-slip .gd-seq-solid-table td[data-seq-qty] {
+    padding: 4px 5px 14px 5px !important;
+    vertical-align: top !important;
+  }
+
+  body.gd-printing-seq #gd-seq-printable-slip .gd-seq-flow-svg {
+    display: block !important;
+    overflow: visible !important;
+  }
+
+  /* Pure B&W Clear (No-Color) Print Mode for Truck Loading Sequence Slip */
+  body.gd-printing-seq.gd-printing-seq-bw #gd-seq-printable-slip,
+  body.gd-printing-seq #gd-seq-printable-slip.gd-seq-bw-slip {
+    border-color: #000000 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+
+  body.gd-printing-seq.gd-printing-seq-bw #gd-seq-printable-slip *,
+  body.gd-printing-seq #gd-seq-printable-slip.gd-seq-bw-slip * {
+    background-color: transparent !important;
+    color: #000000 !important;
+    border-color: #000000 !important;
+  }
+
+  body.gd-printing-seq.gd-printing-seq-bw #gd-seq-printable-slip thead th,
+  body.gd-printing-seq #gd-seq-printable-slip.gd-seq-bw-slip thead th {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    border-bottom: 2px solid #000000 !important;
+  }
+
+  body.gd-printing-seq.gd-printing-seq-bw #gd-seq-printable-slip td[data-seq-qty='0'] span,
+  body.gd-printing-seq #gd-seq-printable-slip.gd-seq-bw-slip td[data-seq-qty='0'] span {
+    color: #666666 !important;
+  }
+
+  body.gd-printing-seq.gd-printing-seq-bw #gd-seq-printable-slip .gd-seq-flow-svg path,
+  body.gd-printing-seq #gd-seq-printable-slip.gd-seq-bw-slip .gd-seq-flow-svg path {
+    stroke: #000000 !important;
+  }
+
+  body.gd-printing-seq.gd-printing-seq-bw #gd-seq-printable-slip .gd-seq-flow-svg circle,
+  body.gd-printing-seq #gd-seq-printable-slip.gd-seq-bw-slip .gd-seq-flow-svg circle {
+    fill: #000000 !important;
+    stroke: #ffffff !important;
+  }
+
+  body.gd-printing-seq.gd-printing-seq-bw #gd-seq-printable-slip .gd-seq-flow-svg marker path,
+  body.gd-printing-seq #gd-seq-printable-slip.gd-seq-bw-slip .gd-seq-flow-svg marker path {
+    fill: #000000 !important;
+  }
 }
+
+/* On-screen preview styling for B&W Clear (No-Color) Loading Sequence Slip */
+.gd-seq-printable-slip.gd-seq-bw-slip {
+  background: #ffffff !important;
+  color: #000000 !important;
+  border-color: #000000 !important;
+}
+
+.gd-seq-printable-slip.gd-seq-bw-slip *:not(svg):not(path):not(circle):not(text):not(span) {
+  background-color: #ffffff !important;
+  color: #000000 !important;
+  border-color: #000000 !important;
+}
+
+.gd-seq-printable-slip.gd-seq-bw-slip span {
+  background-color: transparent !important;
+  color: #000000 !important;
+  border-color: #000000 !important;
+}
+
+.gd-seq-printable-slip.gd-seq-bw-slip thead th {
+  border-bottom: 2px solid #000000 !important;
+}
+
+.gd-seq-printable-slip.gd-seq-bw-slip td[data-seq-qty='0'] span {
+  color: #666666 !important;
+}
+
+.gd-seq-printable-slip.gd-seq-bw-slip .gd-seq-flow-svg path {
+  stroke: #000000 !important;
+  stroke-dasharray: 5 3;
+}
+
+.gd-seq-printable-slip.gd-seq-bw-slip .gd-seq-flow-svg circle,
+.gd-seq-printable-slip.gd-seq-bw-slip .gd-seq-flow-svg marker path {
+  fill: #000000 !important;
+}
+
+.gd-seq-printable-slip.gd-seq-bw-slip .gd-seq-flow-svg text {
+  fill: #000000 !important;
+}
+
+/* Screen-only Excel-Style Freeze Panes for Demand Matrix (never active in print/PDF measurement) */
+@media screen {
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes {
+    max-height: 70vh;
+    overflow: auto;
+    position: relative;
+  }
+
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes thead {
+    position: sticky;
+    top: 0;
+    z-index: 30;
+  }
+
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes thead th {
+    background-color: inherit;
+    box-shadow: inset 0 -1px 0 rgba(148, 163, 184, 0.45);
+  }
+
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes th.gd-col-sr,
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes td.gd-col-sr {
+    position: sticky;
+    left: 0;
+    z-index: 12;
+    background-color: inherit;
+  }
+
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes thead th.gd-col-sr {
+    z-index: 34;
+  }
+
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes th.gd-col-party,
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes td.gd-col-party {
+    position: sticky;
+    left: 0;
+    z-index: 15;
+    background-color: inherit;
+    box-shadow: 2px 0 6px -3px rgba(15, 23, 42, 0.22);
+  }
+
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes thead th.gd-col-party {
+    z-index: 36;
+  }
+
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes th.gd-col-total,
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes td.gd-col-total {
+    position: sticky;
+    right: 0;
+    z-index: 14;
+    background-color: inherit;
+    box-shadow: -2px 0 6px -3px rgba(15, 23, 42, 0.18);
+  }
+
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes thead th.gd-col-total {
+    z-index: 35;
+  }
+
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes tbody tr.gd-matrix-total-row td {
+    position: sticky;
+    bottom: 0;
+    z-index: 25;
+    background-color: inherit;
+    box-shadow: inset 0 2px 0 rgba(100, 116, 139, 0.65);
+  }
+
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes tbody tr.gd-matrix-total-row td.gd-col-party,
+  .gd-demand-matrix-print:not(.gd-measuring-print) .gd-freeze-panes tbody tr.gd-matrix-total-row td.gd-col-total {
+    z-index: 28;
+  }
+}
+

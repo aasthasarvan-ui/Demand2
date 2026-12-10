@@ -245,6 +245,13 @@ async function encodePayloadToToken(payload: AnyCompactQrPayload): Promise<{
 
 export function getAppBaseUrlForQr(): string {
   if (typeof window === 'undefined') return 'https://gaadidispatch.app/';
+  if (
+    window.location.protocol === 'file:' ||
+    !window.location.origin ||
+    window.location.origin === 'null'
+  ) {
+    return 'https://gaadidispatch.app/';
+  }
   return `${window.location.origin}${window.location.pathname}`;
 }
 

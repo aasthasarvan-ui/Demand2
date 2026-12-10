@@ -1,7 +1,10 @@
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
+  Calendar,
   Check,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   Copy,
   DatabaseBackup,
@@ -11,9 +14,13 @@ import {
   Keyboard,
   Layers,
   MinusCircle,
+  Pencil,
+  Plus,
   Printer,
   RotateCcw,
   Search,
+  SlidersHorizontal,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -21,6 +28,8 @@ import {
   ArchiveRecord,
   CleanedOrderRow,
   DemandMatrixData,
+  PendingDiffSummary,
+  PendingUploadBatch,
   ProductTallyRow,
   RemainingBalanceRow,
   SapPunchLine,
@@ -29,14 +38,24 @@ import {
 import { copyTextToClipboard, uniqueNonEmpty } from '../utils/clipboard';
 import { getDemandColorTheme } from '../utils/colorEngine';
 import {
+  buildArchiveBatchBreakdown,
   buildSapVl01nGridText,
   buildSapVl01nVbsScript,
+  computeOrderAgeDays,
   formatDispatchChannelLabel,
+  formatDisplayDate,
   formatDisplayDateTime,
   getDistinctDemandSummaries,
   normalizeSkuKey,
+  parseUnitWeightKg,
+  UNBATCHED_ARCHIVE_KEY,
 } from '../utils/demandEngine';
 import { computeSapCollectiveClusters } from '../utils/opsEngine';
+import {
+  getSoCopyProgress,
+  normalizeSalesOrderKey,
+  useCopiedSalesOrders,
+} from '../utils/soCopyTracker';
 import { CopyableValue, QuickCopyButton } from './CopyableValue';
 
 /* =========================================================
@@ -67,6 +86,7 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
   const [groupBySloc, setGroupBySloc] = useState(false);
   const [stepperActive, setStepperActive] = useState(false);
   const [cursorIdx, setCursorIdx] = useState(0);
+  const { copiedSos, markCopied, markManyCopied, resetCopied } = useCopiedSalesOrders();
 
   const getLineSloc = (materialCode: string) =>
     materialSlocs[materialCode.trim().toUpperCase()] ||
@@ -85,6 +105,9 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
             l.salesOrder.toLowerCase().includes(q) ||
             l.materialCode.toLowerCase().includes(q) ||
             l.productDescription.toLowerCase().includes(q) ||
+            (l.lineItemNo || '').toLowerCase().includes(q) ||
+            (l.distributionChannel || '').toLowerCase().includes(q) ||
+            (l.plantCode || '').toLowerCase().includes(q) ||
             (l.posCode || '').toLowerCase().includes(q) ||
             (l.channel || '').toLowerCase().includes(q)
         );
@@ -124,7 +147,9 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
           void copyTextToClipboard(
             `${cur.salesOrder}\t${cur.materialCode}\t${cur.dispatchQty}`,
             `Line #${cursorIdx + 1} (SO ${cur.salesOrder})`
-          );
+          ).then((ok) => {
+            if (ok && cur.salesOrder) markCopied(cur.salesOrder);
+          });
         }
         setCursorIdx((prev) => (prev + 1) % filtered.length);
       } else if (e.key === 'ArrowUp') {
@@ -154,6 +179,22 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
     return list;
   }, [filtered]);
 
+  const soCopyProgress = useMemo(
+    () => getSoCopyProgress(uniqueSalesOrders, copiedSos),
+    [uniqueSalesOrders, copiedSos]
+  );
+
+  const handleCopyNextSo = async () => {
+    if (!soCopyProgress.nextSo) return;
+    const ok = await copyTextToClipboard(
+      soCopyProgress.nextSo,
+      `Next Sales Order (${soCopyProgress.copiedCount + 1}/${soCopyProgress.totalCount})`
+    );
+    if (ok) {
+      markCopied(soCopyProgress.nextSo);
+    }
+  };
+
   const uniqueMaterials = useMemo(
     () => uniqueNonEmpty(filtered.map((l) => l.materialCode)),
     [filtered]
@@ -171,6 +212,9 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
   ) => {
     const ok = await copyTextToClipboard(text, label);
     if (ok) {
+      if (mode === 'so') {
+        markManyCopied(uniqueSalesOrders);
+      }
       setCopiedMode(mode);
       setTimeout(() => setCopiedMode('none'), 1900);
     }
@@ -224,7 +268,10 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
       'AG No',
       'DR Code',
       'Sales Order',
+      'Dist. Chl',
+      'Plant',
       'Material Code',
+      'Item #',
       'Product Description',
       'Dispatch Qty',
       'Channel / Market',
@@ -239,7 +286,10 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
           l.agNo,
           l.drCode,
           l.salesOrder,
+          l.distributionChannel || '',
+          l.plantCode || '',
           l.materialCode,
+          l.lineItemNo || '',
           l.productDescription,
           l.dispatchQty,
           formatDispatchChannelLabel(l.channel, l.posCode),
@@ -295,7 +345,7 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
           <button
             type="button"
             onClick={handleCopyVl10bSalesOrders}
-            title="Copy unique Sales Orders (1 per line) to paste directly into SAP VL10B Multiple Selection"
+            title="Copy unique Sales Orders (1 per line) to paste directly into SAP VL10B Multiple Selection [Alt+C]"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md transition-colors whitespace-nowrap"
           >
             {copiedMode === 'so' ? (
@@ -303,9 +353,14 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
             ) : (
               <Copy className="w-3.5 h-3.5 text-amber-700" />
             )}
-            {copiedMode === 'so'
-              ? `Copied ${uniqueSalesOrders.length} SOs`
-              : `Copy SO List (VL10B · ${uniqueSalesOrders.length})`}
+            <span>
+              {copiedMode === 'so'
+                ? `Copied ${uniqueSalesOrders.length} SOs`
+                : `Copy SO List (VL10B · ${uniqueSalesOrders.length})`}
+            </span>
+            <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-75 bg-white/70 border border-amber-400 rounded">
+              Alt+C
+            </kbd>
           </button>
           <button
             type="button"
@@ -413,11 +468,14 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
             <button
               type="button"
               onClick={onOpenSapBillingReconciler}
-              title="Upload SAP VL06O / Billing Excel to auto-match OBDs & detect short-billed qty"
+              title="Upload SAP VL06O / Billing Excel to auto-match OBDs & detect short-billed qty [Alt+V]"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              Reconcile SAP VL06O
+              <span>Reconcile SAP VL06O</span>
+              <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-75 bg-white/70 border border-blue-300 rounded">
+                Alt+V
+              </kbd>
             </button>
           )}
           <button
@@ -435,21 +493,82 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
           <button
             type="button"
             onClick={() => window.print()}
+            title="Print B&W [Ctrl+P]"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
           >
             <Printer className="w-3.5 h-3.5" />
-            Print B&amp;W
+            <span>Print B&amp;W</span>
+            <kbd className="px-1 text-[10px] font-mono-num bg-slate-100 border border-slate-300 rounded">
+              Ctrl+P
+            </kbd>
           </button>
           <button
             type="button"
             onClick={onExportExcel}
+            title="Export SAP Punch .xlsx [Ctrl+Alt+E]"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
-            Export Punch .xlsx
+            <span>Export Punch .xlsx</span>
+            <kbd className="px-1 text-[10px] font-mono-num bg-blue-900/50 border border-blue-400/50 text-white rounded">
+              Ctrl+Alt+E
+            </kbd>
           </button>
         </div>
       </div>
+
+      {/* Sales Order Copy Progress & Next-SO Highlight Tracker */}
+      {uniqueSalesOrders.length > 0 && (
+        <div className="no-print bg-amber-50/75 border border-amber-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="font-semibold text-slate-700">
+              SO Copy Tracker:{' '}
+              <strong className="font-mono-num text-emerald-700">
+                {soCopyProgress.copiedCount} / {soCopyProgress.totalCount}
+              </strong>{' '}
+              copied
+            </span>
+            {soCopyProgress.nextSo ? (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-200 border border-amber-500 text-amber-950 font-semibold">
+                <span>Next Order to Copy:</span>
+                <strong className="font-mono-num">{soCopyProgress.nextSo}</strong>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 border border-emerald-400 text-emerald-900 font-semibold">
+                <Check className="w-3.5 h-3.5" />
+                All {soCopyProgress.totalCount} Sales Orders Copied
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {soCopyProgress.nextSo && (
+              <button
+                type="button"
+                onClick={() => void handleCopyNextSo()}
+                title="Copy next uncopied Sales Order & move highlight [Alt+N]"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-amber-950 bg-amber-200 hover:bg-amber-300 border border-amber-500 rounded-md transition-colors whitespace-nowrap"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy Next SO ({soCopyProgress.nextSo})</span>
+                <kbd className="px-1 text-[10px] font-mono-num bg-white/75 border border-amber-500/60 rounded">
+                  Alt+N
+                </kbd>
+              </button>
+            )}
+            {soCopyProgress.copiedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => resetCopied(uniqueSalesOrders)}
+                title="Reset copied SO marks for this punch sheet"
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+              >
+                <RotateCcw className="w-3 h-3" />
+                Reset SO Marks
+              </button>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Keyboard Rapid-Punch Stepper Bar */}
       {stepperActive && filtered.length > 0 && (
@@ -527,8 +646,11 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
               <th className="px-3 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">AG No</th>
               <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 min-w-[105px] whitespace-nowrap">DR Code</th>
               <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 min-w-[125px] whitespace-nowrap">Sales Order</th>
+              <th className="px-2.5 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">Dist. Chl</th>
+              <th className="px-2.5 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">Plant</th>
               <th className="px-2.5 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">SLoc</th>
               <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 min-w-[120px] whitespace-nowrap">Material Code</th>
+              <th className="px-2 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">Item #</th>
               <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 min-w-[205px]">Product Description</th>
               <th className="px-3 py-2.5 text-right font-semibold border-r border-white/15 whitespace-nowrap">Dispatch Qty</th>
               <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 min-w-[125px] whitespace-nowrap">Channel / POS</th>
@@ -539,13 +661,29 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
             {filtered.map((line, idx) => {
               const isStepped = stepperActive && idx === cursorIdx;
               const sloc = getLineSloc(line.materialCode);
+              const normSo = normalizeSalesOrderKey(line.salesOrder);
+              const soStatus: 'copied' | 'next' | null = !normSo
+                ? null
+                : copiedSos.has(normSo)
+                ? 'copied'
+                : soCopyProgress.nextSo === normSo
+                ? 'next'
+                : null;
               return (
               <tr
                 key={`${line.sr}_${line.salesOrder}_${line.materialCode}_${idx}`}
                 onClick={() => {
                   if (stepperActive) setCursorIdx(idx);
                 }}
-                className={isStepped ? 'bg-amber-100/80 ring-1 ring-inset ring-amber-400' : 'hover:bg-slate-50'}
+                className={
+                  isStepped
+                    ? 'bg-amber-100/80 ring-1 ring-inset ring-amber-400'
+                    : soStatus === 'next'
+                    ? 'bg-amber-50/70 ring-1 ring-inset ring-amber-400/70'
+                    : soStatus === 'copied'
+                    ? 'bg-emerald-50/35 hover:bg-emerald-50/60'
+                    : 'hover:bg-slate-50'
+                }
               >
                 <td className="px-3 py-2 text-center font-mono-num text-slate-500">{line.sr}</td>
                 <td className="px-3 py-2 font-mono-num font-medium text-slate-900 whitespace-nowrap">
@@ -558,14 +696,37 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
                 <td className="px-3 py-2 font-mono-num text-slate-700 whitespace-nowrap">
                   <CopyableValue value={line.drCode} label="DR Code" nowrap />
                 </td>
-                <td className="px-3 py-2 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
-                  <CopyableValue value={line.salesOrder} label="Sales Order" iconAlwaysVisible nowrap />
+                <td
+                  className={`px-3 py-2 font-mono-num font-semibold text-slate-900 whitespace-nowrap ${
+                    soStatus === 'next'
+                      ? 'border-l-4 border-l-amber-500'
+                      : soStatus === 'copied'
+                      ? 'border-l-4 border-l-emerald-500'
+                      : ''
+                  }`}
+                >
+                  <CopyableValue
+                    value={line.salesOrder}
+                    label="Sales Order"
+                    iconAlwaysVisible
+                    nowrap
+                    soStatus={soStatus}
+                  />
+                </td>
+                <td className="px-2.5 py-2 text-center font-mono-num text-[11px] font-medium text-slate-700 whitespace-nowrap">
+                  {line.distributionChannel || '—'}
+                </td>
+                <td className="px-2.5 py-2 text-center font-mono-num text-[11px] font-semibold text-slate-700 whitespace-nowrap">
+                  {line.plantCode || '—'}
                 </td>
                 <td className="px-2.5 py-2 text-center font-mono-num text-[11px] font-semibold text-teal-800 whitespace-nowrap">
                   {sloc}
                 </td>
                 <td className="px-3 py-2 font-mono-num text-slate-700 whitespace-nowrap">
                   <CopyableValue value={line.materialCode} label="Material Code" iconAlwaysVisible nowrap />
+                </td>
+                <td className="px-2 py-2 text-center font-mono-num text-[11px] text-slate-700 whitespace-nowrap">
+                  {line.lineItemNo ? `#${line.lineItemNo}` : '—'}
                 </td>
                 <td className="px-3 py-2 text-slate-800 whitespace-normal leading-snug">{line.productDescription}</td>
                 <td className="px-3 py-2 text-right font-mono-num font-semibold text-slate-900">
@@ -581,7 +742,9 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
                       void copyTextToClipboard(
                         `${line.salesOrder}\t${line.materialCode}\t${line.dispatchQty}`,
                         'SAP Line (SO + Mat + Qty)'
-                      )
+                      ).then((ok) => {
+                        if (ok && line.salesOrder) markCopied(line.salesOrder);
+                      })
                     }
                     title={`Copy line: ${line.salesOrder} / ${line.materialCode} / ${line.dispatchQty}`}
                     className="inline-flex items-center justify-center p-1 rounded text-slate-500 hover:text-blue-700 hover:bg-blue-50 transition-colors"
@@ -593,7 +756,7 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
               );
             })}
             <tr className="bg-slate-50 font-bold border-t-2 border-slate-300">
-              <td colSpan={9} className="px-3 py-2.5 text-right text-slate-800">
+              <td colSpan={12} className="px-3 py-2.5 text-right text-slate-800">
                 TOTAL QTY
               </td>
               <td className="px-3 py-2.5 text-right font-mono-num text-slate-900">{totalQty}</td>
@@ -612,6 +775,8 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
    ========================================================= */
 interface DemandArchiveViewProps {
   archive: ArchiveRecord[];
+  pendingBatches?: PendingUploadBatch[];
+  defaultBagWeightKg?: number;
   onLoadDemand: (demandId: string) => void;
   onMarkObdForId: (demandId: string) => void;
   onBulkMarkObd?: (demandIds: string[], obdNo: string) => void;
@@ -623,8 +788,17 @@ interface DemandArchiveViewProps {
   onGoToQuickInput: () => void;
 }
 
+const toLocalYmd = (isoOrStr: string): string => {
+  const dt = new Date(isoOrStr);
+  if (Number.isNaN(dt.getTime())) return '';
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+};
+
 export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
   archive,
+  pendingBatches = [],
+  defaultBagWeightKg = 50,
   onLoadDemand,
   onMarkObdForId,
   onBulkMarkObd,
@@ -637,41 +811,80 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
-  const [viewMode, setViewMode] = useState<'demands' | 'lines'>('demands');
+  const [viewMode, setViewMode] = useState<'demands' | 'lines' | 'calendar'>('demands');
+  const [selectedBatchFilter, setSelectedBatchFilter] = useState<string>('ALL');
   const [selectedDemandIds, setSelectedDemandIds] = useState<Set<string>>(() => new Set());
   const [bulkObdNo, setBulkObdNo] = useState('');
   const [linesPage, setLinesPage] = useState(1);
   const [showAllArchiveLines, setShowAllArchiveLines] = useState(false);
+  const [calendarMonth, setCalendarMonth] = useState<Date>(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
+  const [selectedCalendarDay, setSelectedCalendarDay] = useState<string | null>(null);
+
+  const batchBreakdown = useMemo(
+    () => buildArchiveBatchBreakdown(archive, pendingBatches, defaultBagWeightKg),
+    [archive, pendingBatches, defaultBagWeightKg]
+  );
+
+  useEffect(() => {
+    if (
+      selectedBatchFilter !== 'ALL' &&
+      !batchBreakdown.items.some((b) => b.batchId === selectedBatchFilter)
+    ) {
+      setSelectedBatchFilter('ALL');
+    }
+  }, [batchBreakdown.items, selectedBatchFilter]);
 
   useEffect(() => {
     setLinesPage(1);
-  }, [deferredSearch, viewMode]);
+  }, [deferredSearch, viewMode, selectedBatchFilter]);
 
   const demandSummaries = useMemo(() => getDistinctDemandSummaries(archive), [archive]);
 
+  useEffect(() => {
+    const validSet = new Set(demandSummaries.map((d) => d.demandId));
+    setSelectedDemandIds((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set(Array.from(prev).filter((id) => validSet.has(id)));
+      return next.size === prev.size ? prev : next;
+    });
+  }, [demandSummaries]);
+
   const filteredSummaries = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
-    if (!q) return [...demandSummaries].reverse();
     return [...demandSummaries]
       .reverse()
-      .filter(
-        (d) =>
+      .filter((d) => {
+        if (selectedBatchFilter !== 'ALL') {
+          const itemBatch = (d.pendingBatchId || '').trim() || UNBATCHED_ARCHIVE_KEY;
+          if (itemBatch !== selectedBatchFilter) return false;
+        }
+        if (!q) return true;
+        return (
           d.demandId.toLowerCase().includes(q) ||
           d.vehicleNo.toLowerCase().includes(q) ||
           d.colorCode.toLowerCase().includes(q) ||
           d.route.toLowerCase().includes(q) ||
           (d.posCode || '').toLowerCase().includes(q) ||
           (d.planChannel || '').toLowerCase().includes(q) ||
+          (d.pendingBatchLabel || '').toLowerCase().includes(q) ||
           d.status.toLowerCase().includes(q) ||
           d.sapObdNo.toLowerCase().includes(q)
-      );
-  }, [demandSummaries, deferredSearch]);
+        );
+      });
+  }, [demandSummaries, deferredSearch, selectedBatchFilter]);
 
   const filteredLines = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
-    if (!q) return archive;
-    return archive.filter(
-      (r) =>
+    return archive.filter((r) => {
+      if (selectedBatchFilter !== 'ALL') {
+        const recBatch = (r.pendingBatchId || '').trim() || UNBATCHED_ARCHIVE_KEY;
+        if (recBatch !== selectedBatchFilter) return false;
+      }
+      if (!q) return true;
+      return (
         r.demandId.toLowerCase().includes(q) ||
         r.vehicleNo.toLowerCase().includes(q) ||
         r.colorCode.toLowerCase().includes(q) ||
@@ -680,12 +893,15 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
         r.salesOrder.toLowerCase().includes(q) ||
         r.partyName.toLowerCase().includes(q) ||
         r.materialCode.toLowerCase().includes(q) ||
+        (r.plantCode || '').toLowerCase().includes(q) ||
         (r.posCode || '').toLowerCase().includes(q) ||
         (r.channel || '').toLowerCase().includes(q) ||
+        (r.pendingBatchLabel || '').toLowerCase().includes(q) ||
         r.status.toLowerCase().includes(q) ||
         r.sapObdNo.toLowerCase().includes(q)
-    );
-  }, [archive, deferredSearch]);
+      );
+    });
+  }, [archive, deferredSearch, selectedBatchFilter]);
 
   const ARCHIVE_PAGE_SIZE = 100;
   const totalLinesPages = Math.max(1, Math.ceil(filteredLines.length / ARCHIVE_PAGE_SIZE));
@@ -728,6 +944,72 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
       return next;
     });
   };
+
+  const selectedStatusSummary = useMemo(() => {
+    if (selectedDemandIds.size === 0) return null;
+    const bagKg = defaultBagWeightKg > 0 ? defaultBagWeightKg : 50;
+    let bags = 0;
+    let totalKg = 0;
+    for (const r of archive) {
+      if (selectedDemandIds.has(r.demandId)) {
+        const q = Number(r.qty) || 0;
+        bags += q;
+        totalKg += q * parseUnitWeightKg(r.productDescription, bagKg).kg;
+      }
+    }
+    return {
+      count: selectedDemandIds.size,
+      bags,
+      mt: totalKg / 1000,
+    };
+  }, [selectedDemandIds, archive, defaultBagWeightKg]);
+
+  const calendarGroupedByDay = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        demands: typeof filteredSummaries;
+        totalQty: number;
+      }
+    >();
+    for (const d of filteredSummaries) {
+      const ymd = toLocalYmd(d.dateTime);
+      if (!ymd) continue;
+      const bucket = map.get(ymd) || { demands: [], totalQty: 0 };
+      bucket.demands.push(d);
+      bucket.totalQty += Number(d.totalQty) || 0;
+      map.set(ymd, bucket);
+    }
+    return map;
+  }, [filteredSummaries]);
+
+  const calendarCells = useMemo(() => {
+    const year = calendarMonth.getFullYear();
+    const month = calendarMonth.getMonth();
+    const firstDay = new Date(year, month, 1);
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    // Monday = 0 ... Sunday = 6
+    const startOffset = (firstDay.getDay() + 6) % 7;
+    const totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const cells: Array<{
+      ymd: string;
+      dayNum: number;
+      inMonth: boolean;
+    }> = [];
+    for (let i = 0; i < totalCells; i++) {
+      const cellDate = new Date(year, month, 1 - startOffset + i);
+      const ymd = `${cellDate.getFullYear()}-${pad(cellDate.getMonth() + 1)}-${pad(
+        cellDate.getDate()
+      )}`;
+      cells.push({
+        ymd,
+        dayNum: cellDate.getDate(),
+        inMonth: cellDate.getMonth() === month,
+      });
+    }
+    return cells;
+  }, [calendarMonth]);
 
   const handleApplyBulkObd = (e: React.FormEvent) => {
     e.preventDefault();
@@ -790,6 +1072,18 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
             >
               All Lines ({archive.length})
             </button>
+            <button
+              type="button"
+              onClick={() => setViewMode('calendar')}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                viewMode === 'calendar'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              <Calendar className="w-3.5 h-3.5" />
+              Calendar View
+            </button>
           </div>
 
           <div className="relative">
@@ -826,18 +1120,18 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
           <QuickCopyButton
             getText={() => {
               if (viewMode === 'demands') {
-                const hdr = ['Colour Code', 'Demand ID', 'Date Time', 'Vehicle No', 'Route', 'Channel / POS', 'Total Qty', 'Status', 'SAP OBD'].join('\t');
+                const hdr = ['Colour Code', 'Demand ID', 'Upload Batch', 'Date Time', 'Vehicle No', 'Route', 'Channel / POS', 'Total Qty', 'Status', 'SAP OBD'].join('\t');
                 const body = filteredSummaries
                   .map((d) =>
-                    [d.colorCode, d.demandId, formatDisplayDateTime(d.dateTime), d.vehicleNo, d.route || 'ALL', formatDispatchChannelLabel(d.planChannel, d.posCode), d.totalQty, d.status, d.sapObdNo].join('\t')
+                    [d.colorCode, d.demandId, d.pendingBatchLabel || (d.pendingBatchSeq ? `Upload #${d.pendingBatchSeq}` : 'Earlier/Manual'), formatDisplayDateTime(d.dateTime), d.vehicleNo, d.route || 'ALL', formatDispatchChannelLabel(d.planChannel, d.posCode), d.totalQty, d.status, d.sapObdNo].join('\t')
                   )
                   .join('\n');
                 return `${hdr}\n${body}`;
               }
-              const hdr = ['Colour', 'Demand ID', 'Date Time', 'Vehicle', 'Route', 'AG', 'DR Code', 'Sales Order', 'Party Name', 'Material', 'Description', 'Qty', 'Channel / POS', 'Status', 'SAP OBD'].join('\t');
+              const hdr = ['Colour', 'Demand ID', 'Upload Batch', 'Date Time', 'Vehicle', 'Route', 'AG', 'DR Code', 'Sales Order', 'Plant', 'Party Name', 'Material', 'Description', 'Qty', 'Channel / POS', 'Status', 'SAP OBD'].join('\t');
               const body = filteredLines
                 .map((r) =>
-                  [r.colorCode, r.demandId, formatDisplayDateTime(r.dateTime), r.vehicleNo, r.route, r.agNo, r.drCode, r.salesOrder, r.partyName, r.materialCode, r.productDescription, r.qty, formatDispatchChannelLabel(r.channel, r.posCode), r.status, r.sapObdNo].join('\t')
+                  [r.colorCode, r.demandId, r.pendingBatchLabel || (r.pendingBatchSeq ? `Upload #${r.pendingBatchSeq}` : 'Earlier/Manual'), formatDisplayDateTime(r.dateTime), r.vehicleNo, r.route, r.agNo, r.drCode, r.salesOrder, r.plantCode || '', r.partyName, r.materialCode, r.productDescription, r.qty, formatDispatchChannelLabel(r.channel, r.posCode), r.status, r.sapObdNo].join('\t')
                 )
                 .join('\n');
               return `${hdr}\n${body}`;
@@ -861,10 +1155,14 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
             <button
               type="button"
               onClick={onOpenSapBillingReconciler}
+              title="Reconcile SAP VL06O [Alt+V]"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              Reconcile SAP VL06O
+              <span>Reconcile SAP VL06O</span>
+              <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-75 bg-white border border-blue-200 rounded">
+                Alt+V
+              </kbd>
             </button>
           )}
 
@@ -889,6 +1187,132 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
           </button>
         </div>
       </div>
+
+      {/* Pending Upload Batch-Wise Archive Quantity + Combined Total Panel */}
+      {batchBreakdown.items.length > 0 && (
+        <div className="no-print bg-white border border-slate-200 rounded-lg p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-bold uppercase tracking-wide text-slate-800 flex items-center gap-1.5">
+                <Layers className="w-3.5 h-3.5 text-blue-700" />
+                Pending File Upload-Wise Archive Quantity &amp; Combined Total
+              </h2>
+              <p className="text-[11px] text-slate-500 mt-0.5">
+                Har Pending Orders file (#1, #2, ...) se jo planning &amp; archive hua uski alag quantity aur dono ka Combined Total — kisi bhi batch par click karke filter karein.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSelectedBatchFilter('ALL')}
+              className={`px-2.5 py-1 text-[11px] font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                selectedBatchFilter === 'ALL'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              All Uploads Combined ({batchBreakdown.totalArchivedBags.toLocaleString()} Bags)
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2.5">
+            {batchBreakdown.items.map((item) => {
+              const isSelected = selectedBatchFilter === item.batchId;
+              const isUnbatched = item.batchId === UNBATCHED_ARCHIVE_KEY;
+              return (
+                <button
+                  key={item.batchId}
+                  type="button"
+                  onClick={() =>
+                    setSelectedBatchFilter((prev) =>
+                      prev === item.batchId ? 'ALL' : item.batchId
+                    )
+                  }
+                  className={`text-left p-2.5 rounded-lg border transition-all ${
+                    isSelected
+                      ? 'bg-blue-50 border-blue-600 ring-2 ring-blue-200'
+                      : isUnbatched
+                      ? 'bg-slate-50 border-slate-200 hover:border-slate-300'
+                      : 'bg-white border-slate-200 hover:border-blue-400 hover:bg-slate-50/70'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={`px-1.5 py-0.5 rounded text-[10px] font-mono-num font-bold ${
+                        isUnbatched
+                          ? 'bg-slate-200 text-slate-800'
+                          : 'bg-blue-100 text-blue-900'
+                      }`}
+                    >
+                      {item.label}
+                    </span>
+                    <span className="text-[10px] font-medium text-slate-500">
+                      {item.source === 'WATCH'
+                        ? 'Watch Sync'
+                        : item.source === 'MANUAL'
+                        ? 'Manual Import'
+                        : 'Earlier'}
+                    </span>
+                  </div>
+                  <div
+                    className="text-[11px] font-semibold text-slate-800 truncate mt-1"
+                    title={item.fileName}
+                  >
+                    {item.fileName}
+                  </div>
+                  <div className="mt-1.5 flex items-baseline justify-between gap-2">
+                    <span className="text-sm font-bold font-mono-num text-slate-900">
+                      {item.archivedBags.toLocaleString()} Bags
+                    </span>
+                    <span className="text-[11px] font-mono-num font-semibold text-emerald-700">
+                      {item.archivedMt.toFixed(2)} MT
+                    </span>
+                  </div>
+                  <div className="mt-1 pt-1 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-600 font-mono-num">
+                    <span>{item.demandsCount} truck(s)</span>
+                    {item.pendingFileBags > 0 && (
+                      <span>File: {item.pendingFileBags.toLocaleString()}</span>
+                    )}
+                    <span className="text-emerald-700">
+                      OBD: {item.punchedBags.toLocaleString()}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="px-3 py-2 rounded-md bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+              <span className="font-bold text-amber-300 whitespace-nowrap">Combined Total:</span>
+              {batchBreakdown.items.filter((i) => i.archivedBags > 0 || i.batchSeq > 0).length > 1 && (
+                <span className="text-[11px] text-slate-300 font-mono-num truncate">
+                  {batchBreakdown.items
+                    .filter((i) => i.archivedBags > 0 || i.batchSeq > 0)
+                    .map((i) => `${i.batchSeq > 0 ? `#${i.batchSeq}` : 'Earlier'} (${i.archivedBags.toLocaleString()})`)
+                    .join(' + ')}{' '}
+                  =
+                </span>
+              )}
+              <span className="font-mono-num font-bold text-white">
+                {batchBreakdown.totalArchivedBags.toLocaleString()} Bags
+              </span>
+              <span className="text-slate-400">·</span>
+              <span className="font-mono-num font-semibold text-emerald-300">
+                {batchBreakdown.totalArchivedMt.toFixed(2)} MT
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono-num text-slate-300">
+              <span>{batchBreakdown.totalDemandsCount} Demand(s)</span>
+              <span className="text-emerald-300">
+                Punched: {batchBreakdown.totalPunchedBags.toLocaleString()}
+              </span>
+              <span className="text-amber-300">
+                Open: {batchBreakdown.totalUnpunchedBags.toLocaleString()}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
 
       {viewMode === 'demands' && onBulkMarkObd && selectedDemandIds.size > 0 && (
         <form
@@ -943,6 +1367,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
                 )}
                 <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">Colour Code</th>
                 <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 min-w-[165px] whitespace-nowrap">Demand ID</th>
+                <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">Upload Batch</th>
                 <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">Date Time</th>
                 <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 min-w-[115px] whitespace-nowrap">Vehicle No</th>
                 <th className="px-3 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">Route</th>
@@ -984,6 +1409,18 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
                     </td>
                     <td className="px-3 py-2 font-mono-num font-medium text-slate-900 whitespace-nowrap">
                       <CopyableValue value={d.demandId} label="Demand ID" nowrap />
+                    </td>
+                    <td className="px-3 py-2 whitespace-nowrap">
+                      {d.pendingBatchSeq ? (
+                        <span
+                          title={d.pendingBatchLabel || `Upload #${d.pendingBatchSeq}`}
+                          className="inline-block px-1.5 py-0.5 rounded bg-blue-50 text-blue-900 border border-blue-200 font-mono-num text-[10px] font-bold"
+                        >
+                          Upload #{d.pendingBatchSeq}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-slate-400 font-medium">Earlier</span>
+                      )}
                     </td>
                     <td className="px-3 py-2 font-mono-num text-slate-600 whitespace-nowrap">
                       {formatDisplayDateTime(d.dateTime)}
@@ -1054,6 +1491,182 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
             </tbody>
           </table>
         </div>
+      ) : viewMode === 'calendar' ? (
+        <div className="space-y-3">
+          <div className="bg-white border border-slate-200 rounded-lg p-3 sm:p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-blue-700" />
+                <h2 className="text-sm font-bold text-slate-900">
+                  {calendarMonth.toLocaleDateString('en-IN', {
+                    month: 'long',
+                    year: 'numeric',
+                  })}
+                </h2>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCalendarMonth((d) => new Date(d.getFullYear(), d.getMonth() - 1, 1))
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white border border-slate-300 rounded hover:bg-slate-50"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const now = new Date();
+                    setCalendarMonth(new Date(now.getFullYear(), now.getMonth(), 1));
+                    setSelectedCalendarDay(toLocalYmd(now.toISOString()));
+                  }}
+                  className="px-2.5 py-1 text-xs font-semibold bg-blue-50 text-blue-800 border border-blue-200 rounded hover:bg-blue-100"
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCalendarMonth((d) => new Date(d.getFullYear(), d.getMonth() + 1, 1))
+                  }
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium bg-white border border-slate-300 rounded hover:bg-slate-50"
+                >
+                  Next
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-7 gap-1.5 text-[11px]">
+              {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((wd) => (
+                <div
+                  key={wd}
+                  className="py-1 text-center font-bold uppercase tracking-wider text-slate-500 bg-slate-50 rounded"
+                >
+                  {wd}
+                </div>
+              ))}
+              {calendarCells.map((cell) => {
+                const bucket = calendarGroupedByDay.get(cell.ymd);
+                const isSelectedDay = selectedCalendarDay === cell.ymd;
+                const mt = bucket
+                  ? ((bucket.totalQty * (defaultBagWeightKg > 0 ? defaultBagWeightKg : 50)) / 1000).toFixed(1)
+                  : '0';
+                return (
+                  <div
+                    key={cell.ymd}
+                    onClick={() => setSelectedCalendarDay(cell.ymd)}
+                    className={`min-h-[86px] rounded-md border p-1.5 cursor-pointer transition-colors flex flex-col justify-between ${
+                      isSelectedDay
+                        ? 'border-blue-600 ring-2 ring-blue-200 bg-blue-50/40'
+                        : cell.inMonth
+                        ? 'border-slate-200 bg-white hover:bg-slate-50'
+                        : 'border-slate-100 bg-slate-50/60 text-slate-400'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span
+                        className={`font-mono-num text-[11px] font-bold ${
+                          cell.inMonth ? 'text-slate-800' : 'text-slate-400'
+                        }`}
+                      >
+                        {cell.dayNum}
+                      </span>
+                      {bucket && (
+                        <span className="px-1 py-0.2 rounded bg-emerald-100 text-emerald-900 font-mono-num text-[9px] font-bold">
+                          {bucket.demands.length}T · {mt}MT
+                        </span>
+                      )}
+                    </div>
+                    {bucket && (
+                      <div className="mt-1 space-y-0.5 overflow-hidden">
+                        {bucket.demands.slice(0, 3).map((d) => {
+                          const th = getDemandColorTheme(d.colorCode);
+                          return (
+                            <button
+                              key={d.demandId}
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onLoadDemand(d.demandId);
+                              }}
+                              style={{ backgroundColor: th.rowFill, color: th.rowFont }}
+                              title={`Load ${d.demandId} (${d.vehicleNo}) · ${d.totalQty} bags`}
+                              className="w-full text-left px-1 py-0.5 rounded text-[9px] font-mono-num font-bold truncate border border-black/15 hover:brightness-95"
+                            >
+                              {d.colorCode} · {d.vehicleNo}
+                            </button>
+                          );
+                        })}
+                        {bucket.demands.length > 3 && (
+                          <div className="text-[9px] font-semibold text-blue-700 pl-0.5">
+                            +{bucket.demands.length - 3} more
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {selectedCalendarDay && (
+            <div className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-bold text-slate-900 font-mono-num">
+                  Dispatches on {selectedCalendarDay}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSelectedCalendarDay(null)}
+                  className="text-slate-500 hover:text-slate-900 text-[11px]"
+                >
+                  Close
+                </button>
+              </div>
+              {!(calendarGroupedByDay.get(selectedCalendarDay)?.demands.length) ? (
+                <p className="text-xs text-slate-500">No vehicle demands recorded on this date.</p>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+                  {calendarGroupedByDay.get(selectedCalendarDay)!.demands.map((d) => {
+                    const th = getDemandColorTheme(d.colorCode);
+                    return (
+                      <div
+                        key={d.demandId}
+                        className="border border-slate-200 rounded-md p-2.5 flex items-center justify-between gap-2 text-xs bg-slate-50/70"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className="w-2.5 h-2.5 rounded-xs border border-black/20 shrink-0"
+                              style={{ backgroundColor: th.rowFill }}
+                            />
+                            <span className="font-mono-num font-bold text-slate-900">
+                              {d.colorCode} · {d.vehicleNo}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-600 font-mono-num mt-0.5">
+                            {d.demandId} · {d.totalQty} bags · {d.status}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onLoadDemand(d.demandId)}
+                          className="px-2.5 py-1 text-[11px] font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded shrink-0"
+                        >
+                          Open
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
       ) : (
         <div className="space-y-3">
         <div className="print-bw bg-white border border-slate-200 rounded-lg overflow-x-auto">
@@ -1068,13 +1681,15 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
                 <th className="px-2.5 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">AG</th>
                 <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[105px] whitespace-nowrap">DR Code</th>
                 <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[125px] whitespace-nowrap">Sales Order</th>
+                <th className="px-2.5 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">Plant</th>
                 <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[215px]">Party Name</th>
                 <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[115px] whitespace-nowrap">Material</th>
                 <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[195px]">Description</th>
                 <th className="px-2.5 py-2.5 text-right font-semibold border-r border-white/15 whitespace-nowrap">Qty</th>
                 <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[125px] whitespace-nowrap">Channel / POS</th>
                 <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">Status</th>
-                <th className="px-2.5 py-2.5 text-left font-semibold min-w-[105px] whitespace-nowrap">SAP OBD</th>
+                <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[105px] whitespace-nowrap">SAP OBD</th>
+                <th className="no-print px-2.5 py-2.5 text-center font-semibold whitespace-nowrap">Edit</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
@@ -1110,6 +1725,9 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
                     <td className="px-2.5 py-1.5 font-mono-num whitespace-nowrap">
                       <CopyableValue value={rec.salesOrder} label="Sales Order" iconAlwaysVisible nowrap className="font-semibold" />
                     </td>
+                    <td className="px-2.5 py-1.5 text-center font-mono-num font-semibold text-slate-700 whitespace-nowrap">
+                      {rec.plantCode || '—'}
+                    </td>
                     <td className="px-2.5 py-1.5 text-slate-800">
                       <CopyableValue value={rec.partyName} label="Party Name" />
                     </td>
@@ -1131,6 +1749,17 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
                     <td className="px-2.5 py-1.5 whitespace-nowrap text-slate-700">{rec.status}</td>
                     <td className="px-2.5 py-1.5 font-mono-num text-slate-700 whitespace-nowrap">
                       <CopyableValue value={rec.sapObdNo} label="SAP OBD" nowrap />
+                    </td>
+                    <td className="no-print px-2 py-1.5 text-center whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => onLoadDemand(rec.demandId)}
+                        title={`Edit ${rec.demandId} in Demand View`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-blue-800 bg-white hover:bg-blue-50 border border-blue-300 rounded transition-colors"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Edit
+                      </button>
                     </td>
                   </tr>
                 );
@@ -1186,6 +1815,34 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
             </div>
           </div>
         )}
+        </div>
+      )}
+
+      {viewMode === 'demands' && selectedStatusSummary && (
+        <div className="no-print sticky bottom-2 z-30 bg-slate-900 text-white rounded-lg shadow-lg px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs border border-slate-700">
+          <div className="flex flex-wrap items-center gap-3 font-mono-num">
+            <span className="px-2 py-0.5 rounded bg-emerald-600 font-bold text-[11px]">
+              ARCHIVE STATUS BAR
+            </span>
+            <span>
+              Selected: <strong>{selectedStatusSummary.count} demands</strong>
+            </span>
+            <span>·</span>
+            <span>
+              <strong>{selectedStatusSummary.bags.toLocaleString()}</strong> Bags
+            </span>
+            <span>·</span>
+            <span>
+              <strong>{selectedStatusSummary.mt.toFixed(2)}</strong> MT
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedDemandIds(new Set())}
+            className="px-2.5 py-1 text-[11px] font-semibold bg-white/10 hover:bg-white/20 rounded"
+          >
+            Clear Selection
+          </button>
         </div>
       )}
     </div>
@@ -1256,18 +1913,26 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
           <button
             type="button"
             onClick={() => window.print()}
+            title="Print B&W [Ctrl+P]"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
           >
             <Printer className="w-3.5 h-3.5" />
-            Print B&amp;W
+            <span>Print B&amp;W</span>
+            <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
+              Ctrl+P
+            </kbd>
           </button>
           <button
             type="button"
             onClick={onExportWorkbook}
+            title="Export Full Workbook [Alt+E]"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-            Export .xlsx
+            <span>Export .xlsx</span>
+            <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
+              Alt+E
+            </kbd>
           </button>
         </div>
       </div>
@@ -1474,26 +2139,38 @@ export const ProductTallyView: React.FC<ProductTallyViewProps> = ({
           <button
             type="button"
             onClick={() => window.print()}
+            title="Print B&W [Ctrl+P]"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
           >
             <Printer className="w-3.5 h-3.5" />
-            Print B&amp;W
+            <span>Print B&amp;W</span>
+            <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
+              Ctrl+P
+            </kbd>
           </button>
           <button
             type="button"
             onClick={onExportTallyExcel}
+            title="Export Product Tally .xlsx [Ctrl+Alt+E]"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-rose-700 hover:bg-rose-800 rounded-md transition-colors whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
-            Export Tally .xlsx
+            <span>Export Tally .xlsx</span>
+            <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num bg-rose-800 text-rose-100 border border-rose-500 rounded">
+              Ctrl+Alt+E
+            </kbd>
           </button>
           <button
             type="button"
             onClick={onExportWorkbook}
+            title="Export Full Workbook [Alt+E]"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-            Full Workbook
+            <span>Full Workbook</span>
+            <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
+              Alt+E
+            </kbd>
           </button>
         </div>
       </div>
@@ -1575,39 +2252,86 @@ export const ProductTallyView: React.FC<ProductTallyViewProps> = ({
    ========================================================= */
 interface RemainingBalanceViewProps {
   rows: RemainingBalanceRow[];
+  cleanedData?: CleanedOrderRow[];
   onDeductArchived: () => void;
+  onQuickAddSkippedTokens?: (tokens: string[]) => void;
+  onOpenSkippedDrawer?: () => void;
+  activeVehicleLabel?: string;
 }
 
 export const RemainingBalanceView: React.FC<RemainingBalanceViewProps> = ({
   rows,
+  cleanedData = [],
   onDeductArchived,
+  onQuickAddSkippedTokens,
+  onOpenSkippedDrawer,
+  activeVehicleLabel,
 }) => {
   const [filterAlert, setFilterAlert] = useState<'ALL' | RemainingBalanceRow['alert']>('ALL');
+  const [ageFilter, setAgeFilter] = useState<'ALL' | 'FRESH' | 'AGING' | 'URGENT'>('ALL');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [remPage, setRemPage] = useState(1);
   const [showAllRem, setShowAllRem] = useState(false);
+  const [selectedSkipKeys, setSelectedSkipKeys] = useState<Set<string>>(new Set());
 
   useEffect(() => {
     setRemPage(1);
-  }, [filterAlert, deferredSearch]);
+  }, [filterAlert, ageFilter, deferredSearch]);
+
+  const orderAgeLookup = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const c of cleanedData) {
+      const age = computeOrderAgeDays(c.orderDate);
+      if (age === null) continue;
+      const key = `${c.drCode.trim().toUpperCase()}||${c.salesOrder.trim().toUpperCase()}||${c.productCode.trim().toUpperCase()}`;
+      const prev = map.get(key);
+      if (prev === undefined || age > prev) {
+        map.set(key, age);
+      }
+    }
+    return map;
+  }, [cleanedData]);
+
+  const getRowAgeDays = (r: RemainingBalanceRow): number | null => {
+    const key = `${r.drCode.trim().toUpperCase()}||${r.salesOrder.trim().toUpperCase()}||${r.materialCode.trim().toUpperCase()}`;
+    return orderAgeLookup.get(key) ?? null;
+  };
 
   const counts = useMemo(() => {
     let over = 0;
     let full = 0;
     let avail = 0;
+    let fresh = 0;
+    let aging = 0;
+    let urgent = 0;
     for (const r of rows) {
       if (r.alert === 'OVER PLANNED!') over += 1;
       else if (r.alert === 'FULLY PLANNED') full += 1;
       else avail += 1;
+      const key = `${r.drCode.trim().toUpperCase()}||${r.salesOrder.trim().toUpperCase()}||${r.materialCode.trim().toUpperCase()}`;
+      const age = orderAgeLookup.get(key);
+      if (age !== undefined) {
+        if (age <= 1) fresh += 1;
+        else if (age <= 3) aging += 1;
+        else urgent += 1;
+      }
     }
-    return { over, full, avail };
-  }, [rows]);
+    return { over, full, avail, fresh, aging, urgent };
+  }, [rows, orderAgeLookup]);
 
   const filtered = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
     return rows.filter((r) => {
       if (filterAlert !== 'ALL' && r.alert !== filterAlert) return false;
+      if (ageFilter !== 'ALL') {
+        const key = `${r.drCode.trim().toUpperCase()}||${r.salesOrder.trim().toUpperCase()}||${r.materialCode.trim().toUpperCase()}`;
+        const age = orderAgeLookup.get(key);
+        if (age === undefined) return false;
+        if (ageFilter === 'FRESH' && age > 1) return false;
+        if (ageFilter === 'AGING' && (age < 2 || age > 3)) return false;
+        if (ageFilter === 'URGENT' && age < 4) return false;
+      }
       if (!q) return true;
       return (
         r.drCode.toLowerCase().includes(q) ||
@@ -1618,7 +2342,7 @@ export const RemainingBalanceView: React.FC<RemainingBalanceViewProps> = ({
         r.route.toLowerCase().includes(q)
       );
     });
-  }, [rows, filterAlert, deferredSearch]);
+  }, [rows, filterAlert, ageFilter, orderAgeLookup, deferredSearch]);
 
   const REM_PAGE_SIZE = 100;
   const totalRemPages = Math.max(1, Math.ceil(filtered.length / REM_PAGE_SIZE));
@@ -1669,6 +2393,55 @@ export const RemainingBalanceView: React.FC<RemainingBalanceViewProps> = ({
             ))}
           </div>
 
+          {(counts.fresh > 0 || counts.aging > 0 || counts.urgent > 0) && (
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md text-[11px]">
+              <button
+                type="button"
+                onClick={() => setAgeFilter('ALL')}
+                className={`px-2 py-0.5 font-semibold rounded transition-colors ${
+                  ageFilter === 'ALL'
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                All Age
+              </button>
+              <button
+                type="button"
+                onClick={() => setAgeFilter((v) => (v === 'FRESH' ? 'ALL' : 'FRESH'))}
+                className={`px-2 py-0.5 font-semibold rounded transition-colors ${
+                  ageFilter === 'FRESH'
+                    ? 'bg-emerald-700 text-white'
+                    : 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                }`}
+              >
+                0–1d Fresh ({counts.fresh})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAgeFilter((v) => (v === 'AGING' ? 'ALL' : 'AGING'))}
+                className={`px-2 py-0.5 font-semibold rounded transition-colors ${
+                  ageFilter === 'AGING'
+                    ? 'bg-amber-600 text-white'
+                    : 'bg-amber-50 text-amber-900 hover:bg-amber-100'
+                }`}
+              >
+                2–3d Aging ({counts.aging})
+              </button>
+              <button
+                type="button"
+                onClick={() => setAgeFilter((v) => (v === 'URGENT' ? 'ALL' : 'URGENT'))}
+                className={`px-2 py-0.5 font-semibold rounded transition-colors ${
+                  ageFilter === 'URGENT'
+                    ? 'bg-red-700 text-white'
+                    : 'bg-red-50 text-red-800 hover:bg-red-100'
+                }`}
+              >
+                4+d Urgent ({counts.urgent})
+              </button>
+            </div>
+          )}
+
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
@@ -1705,13 +2478,58 @@ export const RemainingBalanceView: React.FC<RemainingBalanceViewProps> = ({
             disabled={filtered.length === 0}
           />
 
+          {onOpenSkippedDrawer && (
+            <button
+              type="button"
+              onClick={onOpenSkippedDrawer}
+              title="Open Fast Skipped Orders Drawer [Ctrl+Alt+S]"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Fast Skipped Drawer</span>
+              <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num bg-white border border-amber-200 rounded">
+                Ctrl+Alt+S
+              </kbd>
+            </button>
+          )}
+
+          {onQuickAddSkippedTokens && selectedSkipKeys.size > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                const tokens = Array.from(
+                  new Set(
+                    filtered
+                      .filter((r) =>
+                        selectedSkipKeys.has(`${r.drCode}_${r.salesOrder}_${r.materialCode}_${r.sr}`)
+                      )
+                      .map((r) => r.salesOrder || r.drCode)
+                      .filter(Boolean)
+                  )
+                );
+                if (tokens.length > 0) {
+                  onQuickAddSkippedTokens(tokens);
+                  setSelectedSkipKeys(new Set());
+                }
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors whitespace-nowrap"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Add Selected ({selectedSkipKeys.size}) {activeVehicleLabel ? `→ ${activeVehicleLabel}` : 'to Demand'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onDeductArchived}
+            title="Deduct Archived Qty from Pending Orders [Alt+D]"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
           >
             <MinusCircle className="w-3.5 h-3.5" />
-            6. Deduct Archived Qty
+            <span>6. Deduct Archived Qty</span>
+            <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
+              Alt+D
+            </kbd>
           </button>
         </div>
       </div>
@@ -1720,6 +2538,36 @@ export const RemainingBalanceView: React.FC<RemainingBalanceViewProps> = ({
         <table className="w-full border-collapse text-xs">
           <thead>
             <tr className="bg-[#1F4E78] text-white">
+              {onQuickAddSkippedTokens && (
+                <th className="no-print px-2 py-2.5 text-center border-r border-white/15 w-8">
+                  <input
+                    type="checkbox"
+                    aria-label="Select all available rows"
+                    checked={
+                      renderedFiltered.some((r) => r.alert === 'BALANCE AVAILABLE') &&
+                      renderedFiltered
+                        .filter((r) => r.alert === 'BALANCE AVAILABLE')
+                        .every((r) =>
+                          selectedSkipKeys.has(`${r.drCode}_${r.salesOrder}_${r.materialCode}_${r.sr}`)
+                        )
+                    }
+                    onChange={(e) => {
+                      if (e.target.checked) {
+                        setSelectedSkipKeys(
+                          new Set(
+                            renderedFiltered
+                              .filter((r) => r.alert === 'BALANCE AVAILABLE')
+                              .map((r) => `${r.drCode}_${r.salesOrder}_${r.materialCode}_${r.sr}`)
+                          )
+                        );
+                      } else {
+                        setSelectedSkipKeys(new Set());
+                      }
+                    }}
+                    className="rounded border-white/40"
+                  />
+                </th>
+              )}
               <th className="px-2.5 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">SR</th>
               <th className="px-2.5 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">Route</th>
               <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[105px] whitespace-nowrap">DR Code</th>
@@ -1730,17 +2578,38 @@ export const RemainingBalanceView: React.FC<RemainingBalanceViewProps> = ({
               <th className="px-2.5 py-2.5 text-right font-semibold border-r border-white/15 whitespace-nowrap">SAP Open Qty</th>
               <th className="px-2.5 py-2.5 text-right font-semibold border-r border-white/15 whitespace-nowrap">Archived Planned</th>
               <th className="px-2.5 py-2.5 text-right font-semibold border-r border-white/15 whitespace-nowrap">Remaining</th>
-              <th className="px-2.5 py-2.5 text-left font-semibold min-w-[140px]">Alert</th>
+              <th className="px-2.5 py-2.5 text-left font-semibold min-w-[150px]">Alert / Action</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-200">
             {renderedFiltered.map((row) => {
               const isOver = row.alert === 'OVER PLANNED!';
+              const isAvail = row.alert === 'BALANCE AVAILABLE';
+              const rowKey = `${row.drCode}_${row.salesOrder}_${row.materialCode}_${row.sr}`;
               return (
                 <tr
-                  key={`${row.drCode}_${row.salesOrder}_${row.materialCode}_${row.sr}`}
+                  key={rowKey}
                   className={isOver ? 'bg-red-100/80 text-red-950' : 'hover:bg-slate-50'}
                 >
+                  {onQuickAddSkippedTokens && (
+                    <td className="no-print px-2 py-2 text-center">
+                      {isAvail && (
+                        <input
+                          type="checkbox"
+                          checked={selectedSkipKeys.has(rowKey)}
+                          onChange={() => {
+                            setSelectedSkipKeys((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(rowKey)) next.delete(rowKey);
+                              else next.add(rowKey);
+                              return next;
+                            });
+                          }}
+                          className="rounded border-slate-300 text-blue-700"
+                        />
+                      )}
+                    </td>
+                  )}
                   <td className="px-2.5 py-2 text-center font-mono-num">{row.sr}</td>
                   <td className="px-2.5 py-2 text-center font-mono-num">{row.route || '—'}</td>
                   <td className="px-2.5 py-2 font-mono-num font-medium whitespace-nowrap">
@@ -1750,7 +2619,26 @@ export const RemainingBalanceView: React.FC<RemainingBalanceViewProps> = ({
                     <CopyableValue value={row.salesOrder} label="Sales Order" iconAlwaysVisible nowrap className="font-semibold" />
                   </td>
                   <td className="px-2.5 py-2">
-                    <CopyableValue value={row.partyName} label="Party Name" />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <CopyableValue value={row.partyName} label="Party Name" />
+                      {(() => {
+                        const age = getRowAgeDays(row);
+                        if (age === null) return null;
+                        return (
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-mono-num font-bold ${
+                              age >= 4
+                                ? 'bg-red-100 text-red-800 border border-red-200'
+                                : age >= 2
+                                ? 'bg-amber-100 text-amber-900 border border-amber-200'
+                                : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                            }`}
+                          >
+                            {age}d
+                          </span>
+                        );
+                      })()}
+                    </div>
                   </td>
                   <td className="px-2.5 py-2 font-mono-num whitespace-nowrap">
                     <CopyableValue value={row.materialCode} label="Material Code" nowrap />
@@ -1774,7 +2662,24 @@ export const RemainingBalanceView: React.FC<RemainingBalanceViewProps> = ({
                         : 'text-slate-600'
                     }`}
                   >
-                    {row.alert}
+                    <div className="inline-flex items-center gap-2">
+                      <span>{row.alert}</span>
+                      {onQuickAddSkippedTokens && isAvail && (
+                        <button
+                          type="button"
+                          onClick={() => onQuickAddSkippedTokens([row.salesOrder || row.drCode])}
+                          title={
+                            activeVehicleLabel
+                              ? `Add SO ${row.salesOrder || row.drCode} directly to ${activeVehicleLabel}`
+                              : 'Queue this skipped order in Quick Input / Active Demand'
+                          }
+                          className="no-print inline-flex items-center gap-0.5 px-2 py-0.5 text-[10px] font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded"
+                        >
+                          <Plus className="w-2.5 h-2.5" />
+                          Add
+                        </button>
+                      )}
+                    </div>
                   </td>
                 </tr>
               );
@@ -1840,21 +2745,31 @@ export const RemainingBalanceView: React.FC<RemainingBalanceViewProps> = ({
 interface CleanedDataViewProps {
   rows: CleanedOrderRow[];
   isDemoData: boolean;
+  lastFileName?: string;
+  pendingDiff?: PendingDiffSummary | null;
+  onOpenPendingDiff?: () => void;
   onTriggerImport: () => void;
   onDownloadTemplate: () => void;
   onLoadSampleData: () => void;
   onClearCleanedData: () => void;
   onDeductArchived: () => void;
+  onManualCleanSalesOrders?: () => void;
+  onOpenSapSummary?: (tab: 'routes' | 'summary' | 'mapping') => void;
 }
 
 export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
   rows,
   isDemoData,
+  lastFileName = '',
+  pendingDiff = null,
+  onOpenPendingDiff,
   onTriggerImport,
   onDownloadTemplate,
   onLoadSampleData,
   onClearCleanedData,
   onDeductArchived,
+  onManualCleanSalesOrders,
+  onOpenSapSummary,
 }) => {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -1881,11 +2796,16 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
       if (!q) return true;
       return (
         r.salesOrder.toLowerCase().includes(q) ||
+        (r.orderDate || '').toLowerCase().includes(q) ||
+        formatDisplayDate(r.orderDate || '').toLowerCase().includes(q) ||
         r.drCode.toLowerCase().includes(q) ||
         r.agency.toLowerCase().includes(q) ||
         r.partyName.toLowerCase().includes(q) ||
         r.productCode.toLowerCase().includes(q) ||
         r.productDescription.toLowerCase().includes(q) ||
+        (r.lineItemNo || '').toLowerCase().includes(q) ||
+        (r.distributionChannel || '').toLowerCase().includes(q) ||
+        (r.plantCode || '').toLowerCase().includes(q) ||
         (r.posCode || '').toLowerCase().includes(q) ||
         (r.channel || '').toLowerCase().includes(q)
       );
@@ -1908,6 +2828,33 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
     [filtered]
   );
 
+  const hasCreditColumns = useMemo(
+    () =>
+      rows.some(
+        (r) =>
+          Boolean(r.creditBlock?.trim()) ||
+          (Number(r.overdueDays) || 0) > 0 ||
+          (Number(r.overdueAmount) || 0) > 0
+      ),
+    [rows]
+  );
+
+  const creditAlertCount = useMemo(
+    () =>
+      filtered.filter(
+        (r) =>
+          Boolean(r.creditBlock?.trim()) ||
+          (Number(r.overdueDays) || 0) > 0 ||
+          (Number(r.overdueAmount) || 0) > 0
+      ).length,
+    [filtered]
+  );
+
+  const missingRouteCount = useMemo(
+    () => rows.filter((r) => (r.route || '').trim() === '#').length,
+    [rows]
+  );
+
   return (
     <div className="space-y-4">
       <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -1915,9 +2862,29 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
           <h1 className="text-base font-semibold text-slate-900">
             Cleaned Data — SAP Pending Orders
           </h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            {filtered.length} rows shown · Open Quantity total: {totalOpen.toLocaleString()}
-          </p>
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5">
+            <span>
+              {filtered.length} rows shown · Open Quantity total: <strong className="font-mono-num text-slate-800">{totalOpen.toLocaleString()}</strong>
+              {creditAlertCount > 0 ? ` · ${creditAlertCount} Credit/Overdue Alert(s)` : ''}
+            </span>
+            {lastFileName && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono-num text-[10px]">
+                File: {lastFileName}
+              </span>
+            )}
+            {pendingDiff && (pendingDiff.addedCount > 0 || pendingDiff.removedCount > 0 || pendingDiff.changedCount > 0) && (
+              <button
+                type="button"
+                onClick={onOpenPendingDiff}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-blue-50 border border-blue-200 hover:bg-blue-100 text-[10px] font-semibold text-blue-900"
+                title="View newly added & closed SAP orders from last file sync"
+              >
+                <span className="text-emerald-700">+{pendingDiff.addedCount} new (+{pendingDiff.addedQty.toLocaleString()})</span>
+                <span>·</span>
+                <span className="text-rose-700">-{pendingDiff.removedCount} closed (-{pendingDiff.removedQty.toLocaleString()})</span>
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -1957,10 +2924,10 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
 
           <QuickCopyButton
             getText={() => {
-              const hdr = ['Sales Order', 'Sold-to Party (DR)', 'Sold to Party Name', 'Route', 'Agency', 'Product', 'Product Description', 'Open Quantity', 'Channel / POS'].join('\t');
+              const hdr = ['Sales Order', 'SO Date', 'Dist. Chl', 'Plant', 'Sold-to Party (DR)', 'Sold to Party Name', 'Route', 'Agency', 'Product', 'Item #', 'Product Description', 'Open Quantity', 'Channel / POS'].join('\t');
               const body = filtered
                 .map((r) =>
-                  [r.salesOrder, r.drCode, r.partyName, r.route, r.agency, r.productCode, r.productDescription, r.openQuantity, formatDispatchChannelLabel(r.channel, r.posCode)].join('\t')
+                  [r.salesOrder, r.orderDate ? formatDisplayDate(r.orderDate) : '', r.distributionChannel || '', r.plantCode || '', r.drCode, r.partyName, r.route, r.agency, r.productCode, r.lineItemNo || '', r.productDescription, r.openQuantity, formatDispatchChannelLabel(r.channel, r.posCode)].join('\t')
                 )
                 .join('\n');
               return `${hdr}\n${body}`;
@@ -2002,19 +2969,74 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
           <button
             type="button"
             onClick={onDeductArchived}
+            title="Deduct Archived Qty [Alt+D]"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
           >
             <MinusCircle className="w-3.5 h-3.5" />
-            Deduct Archived
+            <span>Deduct Archived</span>
+            <kbd className="px-1 text-[10px] font-mono-num bg-slate-100 border border-slate-300 rounded">
+              Alt+D
+            </kbd>
           </button>
+
+          {onManualCleanSalesOrders && rows.length > 0 && (
+            <button
+              type="button"
+              onClick={onManualCleanSalesOrders}
+              title="Manual Sale Order Clean: 0 qty / junk rows hatayein, duplicate partial SO clean karein, aur route/date normalize karein"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-900 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded-md transition-colors whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-teal-700" />
+              <span>Sale Order Clean</span>
+            </button>
+          )}
+
+          {onOpenSapSummary && (
+            <>
+              {rows.length > 0 && missingRouteCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSapSummary('routes')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-950 bg-amber-100 border border-amber-400 hover:bg-amber-200 rounded-md transition-colors whitespace-nowrap"
+                >
+                  <Pencil className="w-3.5 h-3.5" />
+                  Fix {missingRouteCount} Route(s) (#)
+                </button>
+              )}
+              {rows.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => onOpenSapSummary('summary')}
+                  title="View Nestle Route & OpenMarket (03) Summary Report + Export"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-md transition-colors whitespace-nowrap"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                  Summary Report
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onOpenSapSummary('mapping')}
+                title="SAP Column Mapping & Partial-Dispatch Duplicate Rule"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-slate-50 border border-slate-300 hover:bg-slate-100 rounded-md transition-colors whitespace-nowrap"
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-slate-600" />
+                Col Map / Rules
+              </button>
+            </>
+          )}
 
           <button
             type="button"
             onClick={onTriggerImport}
+            title="Import Pending File [Alt+I]"
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5" />
-            11. Import File
+            <span>11. Import File</span>
+            <kbd className="px-1 text-[10px] font-mono-num bg-blue-900/50 border border-blue-400/50 text-white rounded">
+              Alt+I
+            </kbd>
           </button>
         </div>
       </div>
@@ -2030,10 +3052,14 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
             <button
               type="button"
               onClick={onTriggerImport}
+              title="Import Pending File [Alt+I]"
               className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap"
             >
               <Upload className="w-3.5 h-3.5" />
-              11. Import Pending File
+              <span>11. Import Pending File</span>
+              <kbd className="px-1 text-[10px] font-mono-num bg-blue-900/50 border border-blue-400/50 text-white rounded">
+                Alt+I
+              </kbd>
             </button>
             <button
               type="button"
@@ -2052,14 +3078,21 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
               <tr className="bg-[#1F4E78] text-white">
                 <th className="px-3 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">#</th>
                 <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 min-w-[125px] whitespace-nowrap">Sales Order</th>
+                <th className="px-2.5 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">SO Date</th>
+                <th className="px-2.5 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">Dist. Chl</th>
+                <th className="px-2.5 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">Plant</th>
                 <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 min-w-[110px] whitespace-nowrap">Sold-to Party (DR)</th>
                 <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 min-w-[215px]">Sold to Party Name</th>
                 <th className="px-3 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">Route</th>
                 <th className="px-3 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">Agency</th>
                 <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 min-w-[115px] whitespace-nowrap">Product</th>
+                <th className="px-2 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">Item #</th>
                 <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15 min-w-[195px]">Product Description</th>
                 <th className="px-3 py-2.5 text-right font-semibold border-r border-white/15 whitespace-nowrap">Open Quantity</th>
                 <th className="px-3 py-2.5 text-left font-semibold min-w-[125px] whitespace-nowrap">Channel / POS</th>
+                {hasCreditColumns && (
+                  <th className="px-3 py-2.5 text-left font-semibold min-w-[150px] whitespace-nowrap">Credit / Overdue</th>
+                )}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200">
@@ -2067,14 +3100,33 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
                 const rowNumber = showAllClean
                   ? idx + 1
                   : (safeCleanPage - 1) * CLEAN_PAGE_SIZE + idx + 1;
+                const hasCreditFlag =
+                  Boolean(row.creditBlock?.trim()) ||
+                  (Number(row.overdueDays) || 0) > 0 ||
+                  (Number(row.overdueAmount) || 0) > 0;
                 return (
                 <tr
                   key={row.id}
-                  className={row.openQuantity <= 0 ? 'bg-slate-50 text-slate-400' : 'hover:bg-slate-50'}
+                  className={
+                    row.openQuantity <= 0
+                      ? 'bg-slate-50 text-slate-400'
+                      : hasCreditFlag
+                      ? 'bg-red-50/40 hover:bg-red-50/70'
+                      : 'hover:bg-slate-50'
+                  }
                 >
                   <td className="px-3 py-2 text-center font-mono-num text-slate-400">{rowNumber}</td>
                   <td className="px-3 py-2 font-mono-num font-medium whitespace-nowrap">
                     <CopyableValue value={row.salesOrder} label="Sales Order" iconAlwaysVisible nowrap className="font-semibold" />
+                  </td>
+                  <td className="px-2.5 py-2 text-center font-mono-num text-[11px] font-medium text-slate-700 whitespace-nowrap">
+                    {row.orderDate ? formatDisplayDate(row.orderDate) : '—'}
+                  </td>
+                  <td className="px-2.5 py-2 text-center font-mono-num text-[11px] font-medium text-slate-700 whitespace-nowrap">
+                    {row.distributionChannel || '—'}
+                  </td>
+                  <td className="px-2.5 py-2 text-center font-mono-num text-[11px] font-semibold text-slate-700 whitespace-nowrap">
+                    {row.plantCode || '—'}
                   </td>
                   <td className="px-3 py-2 font-mono-num whitespace-nowrap">
                     <CopyableValue value={row.drCode} label="DR Code" nowrap />
@@ -2089,6 +3141,9 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
                   <td className="px-3 py-2 font-mono-num whitespace-nowrap">
                     <CopyableValue value={row.productCode} label="Material Code" nowrap />
                   </td>
+                  <td className="px-2 py-2 text-center font-mono-num text-[11px] text-slate-700 whitespace-nowrap">
+                    {row.lineItemNo ? `#${row.lineItemNo}` : '—'}
+                  </td>
                   <td className="px-3 py-2 whitespace-normal leading-snug">{row.productDescription}</td>
                   <td className="px-3 py-2 text-right font-mono-num font-bold text-slate-900">
                     {row.openQuantity}
@@ -2098,6 +3153,21 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
                       ? formatDispatchChannelLabel(row.channel, row.posCode)
                       : '—'}
                   </td>
+                  {hasCreditColumns && (
+                    <td className="px-3 py-2 whitespace-nowrap text-[11px]">
+                      {hasCreditFlag ? (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-100 text-red-900 border border-red-300 font-semibold">
+                          {row.creditBlock?.trim() || 'Overdue'}
+                          {(Number(row.overdueDays) || 0) > 0 ? ` · ${row.overdueDays}d` : ''}
+                          {(Number(row.overdueAmount) || 0) > 0
+                            ? ` · ₹${Number(row.overdueAmount).toLocaleString()}`
+                            : ''}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">Clear</span>
+                      )}
+                    </td>
+                  )}
                 </tr>
                 );
               })}

@@ -7,6 +7,24 @@ export type AppThemeId =
   | 'graphite_dark';
 
 export type TableDensityMode = 'comfortable' | 'compact';
+export type SubWindowSizeMode = 'compact' | 'standard' | 'wide' | 'fullscreen';
+export type WorkspaceWidthMode = 'narrow' | 'standard' | 'wide' | 'full';
+
+export interface DisplaySizeSettings {
+  uiScalePct: number; // 85 to 115 (100 = Actual Size)
+  sidebarWidthPx: number; // 190 to 340 (248 = Actual Size)
+  sidebarCollapsed: boolean; // false = Expanded, true = Mini Rail
+  subWindowSize: SubWindowSizeMode; // 'standard' = Actual Size
+  workspaceWidth: WorkspaceWidthMode; // 'standard' (1600px) = Actual Size
+}
+
+export const ACTUAL_NATIVE_DISPLAY_SIZE: DisplaySizeSettings = {
+  uiScalePct: 100,
+  sidebarWidthPx: 248,
+  sidebarCollapsed: false,
+  subWindowSize: 'standard',
+  workspaceWidth: 'standard',
+};
 
 export interface AppThemeDefinition {
   id: AppThemeId;
@@ -121,12 +139,153 @@ export const THEME_STORAGE_KEYS = {
   activeTheme: 'gaadidispatch_v18_active_theme',
   defaultTheme: 'gaadidispatch_v18_default_theme',
   tableDensity: 'gaadidispatch_v18_table_density',
+  displaySize: 'gaadidispatch_v20_display_size',
+  defaultDisplaySize: 'gaadidispatch_v20_default_display_size',
+  themeSchedule: 'gaadidispatch_v21_theme_schedule',
+};
+
+export interface ThemeScheduleSettings {
+  enabled: boolean;
+  dayThemeId: AppThemeId;
+  nightThemeId: AppThemeId;
+  dayStartHour: number; // 0-23 (e.g. 7 = 07:00 AM)
+  nightStartHour: number; // 0-23 (e.g. 19 = 07:00 PM)
+}
+
+export const DEFAULT_THEME_SCHEDULE: ThemeScheduleSettings = {
+  enabled: false,
+  dayThemeId: 'classic_slate',
+  nightThemeId: 'midnight_dark',
+  dayStartHour: 7,
+  nightStartHour: 19,
 };
 
 const VALID_THEME_IDS = new Set<AppThemeId>(APP_THEMES.map((t) => t.id));
 
 export function isValidThemeId(val: unknown): val is AppThemeId {
   return typeof val === 'string' && VALID_THEME_IDS.has(val as AppThemeId);
+}
+
+export function normalizeThemeSchedule(
+  raw: Partial<ThemeScheduleSettings> | null | undefined
+): ThemeScheduleSettings {
+  const dayH = Number(raw?.dayStartHour);
+  const nightH = Number(raw?.nightStartHour);
+  return {
+    enabled: Boolean(raw?.enabled),
+    dayThemeId: isValidThemeId(raw?.dayThemeId)
+      ? raw.dayThemeId
+      : DEFAULT_THEME_SCHEDULE.dayThemeId,
+    nightThemeId: isValidThemeId(raw?.nightThemeId)
+      ? raw.nightThemeId
+      : DEFAULT_THEME_SCHEDULE.nightThemeId,
+    dayStartHour: Number.isFinite(dayH) ? Math.min(23, Math.max(0, Math.round(dayH))) : 7,
+    nightStartHour: Number.isFinite(nightH) ? Math.min(23, Math.max(0, Math.round(nightH))) : 19,
+  };
+}
+
+export function loadThemeSchedule(): ThemeScheduleSettings {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEYS.themeSchedule);
+    if (raw) {
+      return normalizeThemeSchedule(JSON.parse(raw));
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return { ...DEFAULT_THEME_SCHEDULE };
+}
+
+export function saveThemeSchedule(schedule: ThemeScheduleSettings): void {
+  try {
+    localStorage.setItem(
+      THEME_STORAGE_KEYS.themeSchedule,
+      JSON.stringify(normalizeThemeSchedule(schedule))
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function resolveScheduledThemeId(
+  schedule: ThemeScheduleSettings,
+  now: Date = new Date()
+): AppThemeId {
+  const hour = now.getHours();
+  const { dayStartHour, nightStartHour, dayThemeId, nightThemeId } = schedule;
+  let isDay = true;
+  if (dayStartHour < nightStartHour) {
+    isDay = hour >= dayStartHour && hour < nightStartHour;
+  } else if (dayStartHour > nightStartHour) {
+    isDay = hour >= dayStartHour || hour < nightStartHour;
+  }
+  return isDay ? dayThemeId : nightThemeId;
+}
+
+export function normalizeDisplaySizeSettings(raw: Partial<DisplaySizeSettings> | null | undefined): DisplaySizeSettings {
+  const scale = Number(raw?.uiScalePct);
+  const sbWidth = Number(raw?.sidebarWidthPx);
+  const subWin = raw?.subWindowSize;
+  const wsWidth = raw?.workspaceWidth;
+  return {
+    uiScalePct: Number.isFinite(scale) ? Math.min(115, Math.max(85, Math.round(scale))) : 100,
+    sidebarWidthPx: Number.isFinite(sbWidth) ? Math.min(340, Math.max(190, Math.round(sbWidth))) : 248,
+    sidebarCollapsed: Boolean(raw?.sidebarCollapsed),
+    subWindowSize:
+      subWin === 'compact' || subWin === 'standard' || subWin === 'wide' || subWin === 'fullscreen'
+        ? subWin
+        : 'standard',
+    workspaceWidth:
+      wsWidth === 'narrow' || wsWidth === 'standard' || wsWidth === 'wide' || wsWidth === 'full'
+        ? wsWidth
+        : 'standard',
+  };
+}
+
+export function getSavedDefaultDisplaySize(): DisplaySizeSettings {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEYS.defaultDisplaySize);
+    if (raw) {
+      return normalizeDisplaySizeSettings(JSON.parse(raw));
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return { ...ACTUAL_NATIVE_DISPLAY_SIZE };
+}
+
+export function getInitialDisplaySize(): DisplaySizeSettings {
+  try {
+    const raw = localStorage.getItem(THEME_STORAGE_KEYS.displaySize);
+    if (raw) {
+      return normalizeDisplaySizeSettings(JSON.parse(raw));
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return getSavedDefaultDisplaySize();
+}
+
+export function saveDisplaySize(settings: DisplaySizeSettings): void {
+  try {
+    localStorage.setItem(
+      THEME_STORAGE_KEYS.displaySize,
+      JSON.stringify(normalizeDisplaySizeSettings(settings))
+    );
+  } catch {
+    // Ignore storage error
+  }
+}
+
+export function saveDefaultDisplaySize(settings: DisplaySizeSettings): void {
+  try {
+    localStorage.setItem(
+      THEME_STORAGE_KEYS.defaultDisplaySize,
+      JSON.stringify(normalizeDisplaySizeSettings(settings))
+    );
+  } catch {
+    // Ignore storage error
+  }
 }
 
 export function getSavedDefaultThemeId(): AppThemeId {
@@ -187,7 +346,11 @@ export function getThemeDefinition(id: AppThemeId): AppThemeDefinition {
   return APP_THEMES.find((t) => t.id === id) || APP_THEMES[0];
 }
 
-export function applyThemeToDocument(themeId: AppThemeId, density: TableDensityMode): void {
+export function applyThemeToDocument(
+  themeId: AppThemeId,
+  density: TableDensityMode,
+  displaySize?: DisplaySizeSettings
+): void {
   if (typeof document === 'undefined') return;
   const def = getThemeDefinition(themeId);
   const root = document.documentElement;
@@ -198,4 +361,24 @@ export function applyThemeToDocument(themeId: AppThemeId, density: TableDensityM
   } else {
     root.classList.remove('dark');
   }
+  if (displaySize) {
+    const norm = normalizeDisplaySizeSettings(displaySize);
+    root.style.setProperty('--gd-ui-scale', String(norm.uiScalePct / 100));
+    root.setAttribute('data-modal-size', norm.subWindowSize);
+    root.setAttribute('data-workspace-width', norm.workspaceWidth);
+    const maxW =
+      norm.workspaceWidth === 'narrow'
+        ? '1280px'
+        : norm.workspaceWidth === 'wide'
+        ? '1880px'
+        : norm.workspaceWidth === 'full'
+        ? '100%'
+        : '1600px';
+    root.style.setProperty('--gd-main-max-w', maxW);
+    root.style.setProperty(
+      '--gd-sidebar-w',
+      norm.sidebarCollapsed ? '68px' : `${norm.sidebarWidthPx}px`
+    );
+  }
 }
+

@@ -19,12 +19,18 @@ export const TruckCostOptimizerCard: React.FC<TruckCostOptimizerCardProps> = ({
   const [expanded, setExpanded] = useState(false);
 
   const suggestedDefaults = useMemo(() => {
+    const rateToTripInr = (v: VehicleDirectoryEntry) =>
+      v.freightMode === 'PER_MT'
+        ? v.freightRate * v.defaultCapacityMt
+        : v.freightMode === 'PER_BAG'
+        ? v.freightRate * 20 * v.defaultCapacityMt
+        : v.freightRate;
     const heavyRates = vehicleDirectory
       .filter((v) => v.defaultCapacityMt >= 15 && v.freightRate > 0)
-      .map((v) => (v.freightMode === 'PER_MT' ? v.freightRate * v.defaultCapacityMt : v.freightRate));
+      .map(rateToTripInr);
     const smallRates = vehicleDirectory
       .filter((v) => v.defaultCapacityMt > 0 && v.defaultCapacityMt <= 12 && v.freightRate > 0)
-      .map((v) => (v.freightMode === 'PER_MT' ? v.freightRate * v.defaultCapacityMt : v.freightRate));
+      .map(rateToTripInr);
 
     const avgHeavy =
       heavyRates.length > 0

@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   BookOpen,
   CheckCircle2,
@@ -12,6 +13,7 @@ import { downloadUserGuidePdf, USER_GUIDE_CHAPTERS } from '../utils/userGuidePdf
 
 interface UserGuideModalProps {
   open: boolean;
+  brandName?: string;
   onClose: () => void;
   onDownloaded?: () => void;
 }
@@ -20,14 +22,37 @@ function triggerGuideModalPrint(): void {
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
   document.body.classList.add('gd-printing-modal', 'gd-print-portrait');
   let cleaned = false;
+  let mql: MediaQueryList | null = null;
+  let safetyTimer: number | null = null;
   const cleanup = () => {
     if (cleaned) return;
     cleaned = true;
     document.body.classList.remove('gd-printing-modal', 'gd-print-portrait');
     window.removeEventListener('afterprint', cleanup);
+    if (mql) {
+      try {
+        mql.removeEventListener('change', onMediaChange);
+      } catch {
+        // Ignore
+      }
+    }
+    if (safetyTimer !== null) {
+      window.clearTimeout(safetyTimer);
+    }
+  };
+  const onMediaChange = (e: MediaQueryListEvent) => {
+    if (!e.matches) cleanup();
   };
   window.addEventListener('afterprint', cleanup);
-  setTimeout(cleanup, 3000);
+  if (typeof window.matchMedia === 'function') {
+    mql = window.matchMedia('print');
+    try {
+      mql.addEventListener('change', onMediaChange);
+    } catch {
+      // Ignore
+    }
+  }
+  safetyTimer = window.setTimeout(cleanup, 120000);
   requestAnimationFrame(() => {
     try {
       window.print();
@@ -39,9 +64,11 @@ function triggerGuideModalPrint(): void {
 
 export const UserGuideModal: React.FC<UserGuideModalProps> = ({
   open,
+  brandName = 'GaadiDispatch',
   onClose,
   onDownloaded,
 }) => {
+  const cleanBrand = brandName.trim() || 'GaadiDispatch';
   const [selectedChapterId, setSelectedChapterId] = useState<string>('ALL');
   const [search, setSearch] = useState('');
 
@@ -67,11 +94,11 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
   if (!open) return null;
 
   const handleDownloadPdf = () => {
-    downloadUserGuidePdf();
+    downloadUserGuidePdf(cleanBrand);
     if (onDownloaded) onDownloaded();
   };
 
-  return (
+  const modalContent = (
     <div className="gd-print-modal-root fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5">
       <div className="gd-print-modal-dialog bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden">
         {/* Top Header Bar */}
@@ -82,10 +109,10 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
             </div>
             <div>
               <h2 className="text-base font-semibold text-slate-900">
-                GaadiDispatch — Complete User Guide &amp; Operations Manual
+                {cleanBrand} — Complete User Guide &amp; Operations Manual
               </h2>
               <p className="text-xs text-slate-500">
-                Step-by-step Hinglish + English SOP: Morning Setup, Demand Planning, SAP Punch, Gate Queue &amp; Monthly MIS
+                Complete Hinglish + English SOP: Morning &amp; FG Re-Upload Math, Inline Edit, SAP Punch, Gate Queue, MIS &amp; All 50+ Shortcuts
               </p>
             </div>
           </div>
@@ -130,7 +157,7 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
               }`}
             >
-              All 8 Chapters
+              All {USER_GUIDE_CHAPTERS.length} Chapters
             </button>
             {USER_GUIDE_CHAPTERS.map((ch) => (
               <button
@@ -154,8 +181,8 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search guide (e.g. VL06O, PIN, Queue)..."
-              className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-56 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              placeholder="Search (e.g. FG 300, VL06O, Shortcut, QR)..."
+              className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-60 focus:outline-none focus:ring-2 focus:ring-blue-600"
             />
           </div>
         </div>
@@ -164,7 +191,7 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
         <div className="gd-print-modal-scroll p-5 overflow-y-auto space-y-5 text-xs bg-slate-50/50">
           <div className="hidden print:block border-b-2 border-slate-900 pb-3 mb-4">
             <h1 className="text-lg font-bold text-slate-900">
-              GaadiDispatch — Complete User Guide &amp; Dispatch Operations Manual
+              {cleanBrand} — Complete User Guide &amp; Dispatch Operations Manual
             </h1>
             <p className="text-xs text-slate-600 mt-0.5">
               Generated {new Date().toLocaleDateString('en-IN')} · Billing, Godown, Gate &amp; SAP OBD Desk
@@ -226,4 +253,6 @@ export const UserGuideModal: React.FC<UserGuideModalProps> = ({
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };

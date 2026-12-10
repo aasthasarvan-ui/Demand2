@@ -361,7 +361,7 @@ export const ManualExcelUploadModal: React.FC<ManualExcelUploadModalProps> = ({
     >
       <div className="w-full max-w-6xl bg-white border border-slate-200 rounded-lg shadow-xl overflow-hidden flex flex-col max-h-[94vh]">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-4 bg-slate-50">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-4 bg-slate-50 shrink-0">
           <div>
             <h2 className="text-base font-semibold text-slate-900 flex items-center gap-2">
               <FileSpreadsheet className="w-4 h-4 text-teal-700" />

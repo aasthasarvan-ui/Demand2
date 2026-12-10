@@ -5,6 +5,10 @@ service cloud.firestore {
     // =========================================================================
     // Helper Functions (Eight Pillars Security Architecture)
     // =========================================================================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
     function isSignedIn() {
       return request.auth != null;
     }
@@ -22,7 +26,26 @@ service cloud.firestore {
     }
 
     function isAdmin() {
-      return isVerifiedUser() && request.auth.token.email == "sahni.harmesh@gmail.com";
+      return isVerifiedUser() && (
+        request.auth.token.email == "sahni.harmesh@gmail.com" ||
+        (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == "admin" &&
+          (
+            !("accountStatus" in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+            get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == "active"
+          )
+        )
+      );
+    }
+
+    function isAccountEnabled() {
+      return isVerifiedUser() && (
+        request.auth.token.email == "sahni.harmesh@gmail.com" ||
+        !exists(/databases/$(database)/documents/users/$(request.auth.uid)) ||
+        !("accountStatus" in get(/databases/$(database)/documents/users/$(request.auth.uid)).data) ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.accountStatus == "active"
+      );
     }
 
     function incoming() {
@@ -61,14 +84,21 @@ service cloud.firestore {
     // =========================================================================
     function isValidUserCreate(userId) {
       let data = incoming();
-      return data.keys().hasOnly([
+      return data.keys().hasAll([
           'uid', 'displayName', 'email', 'activeWorkspaceId', 'role', 'createdAt', 'updatedAt'
         ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'activeWorkspaceId', 'role', 'accountStatus',
+          'lastLoginAt', 'createdAt', 'updatedAt'
+        ]) &&
         data.uid == userId &&
+        data.uid == request.auth.uid &&
         validStr(data.displayName, 1, 120) &&
         validStr(data.email, 3, 160) &&
         validOptionalStr(data.activeWorkspaceId, 80) &&
-        (data.role == 'operator' || (data.role == 'admin' && isAdmin())) &&
+        (data.role == 'operator' || (data.role in ['supervisor', 'admin'] && isAdmin())) &&
+        (!('accountStatus' in data) || data.accountStatus == 'active' || isAdmin()) &&
+        (!('lastLoginAt' in data) || data.lastLoginAt == request.time) &&
         data.createdAt == request.time &&
         data.updatedAt == request.time;
     }
@@ -76,25 +106,41 @@ service cloud.firestore {
     function isValidUserUpdate(userId) {
       let data = incoming();
       let prev = existing();
-      return data.keys().hasOnly([
+      let statusSame =
+        (!('accountStatus' in data) && !('accountStatus' in prev)) ||
+        (('accountStatus' in data) && ('accountStatus' in prev) && data.accountStatus == prev.accountStatus);
+      return data.keys().hasAll([
           'uid', 'displayName', 'email', 'activeWorkspaceId', 'role', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'activeWorkspaceId', 'role', 'accountStatus',
+          'lastLoginAt', 'createdAt', 'updatedAt'
         ]) &&
         data.uid == prev.uid &&
         data.uid == userId &&
         validStr(data.displayName, 1, 120) &&
         validStr(data.email, 3, 160) &&
         validOptionalStr(data.activeWorkspaceId, 80) &&
+        data.role in ['operator', 'supervisor', 'admin'] &&
         (data.role == prev.role || isAdmin()) &&
+        (!('accountStatus' in data) || data.accountStatus in ['active', 'disabled']) &&
+        (statusSame || isAdmin()) &&
+        (!('lastLoginAt' in data) || data.lastLoginAt == request.time || (('lastLoginAt' in prev) && data.lastLoginAt == prev.lastLoginAt)) &&
         data.createdAt == prev.createdAt &&
         data.updatedAt == request.time;
     }
 
     match /users/{userId} {
-      allow get: if isOwner(userId) || isAdmin();
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create: if isVerifiedOwner(userId) && isValidUserCreate(userId);
-      allow update: if (isVerifiedOwner(userId) || isAdmin()) && isValidUserUpdate(userId);
-      allow delete: if isAdmin();
+      allow create: if isValidId(userId) && isVerifiedOwner(userId) && isValidUserCreate(userId);
+      allow update: if isValidId(userId) && isValidUserUpdate(userId) && (
+        isAdmin() ||
+        (isVerifiedOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'email', 'activeWorkspaceId', 'lastLoginAt', 'updatedAt'
+        ]))
+      );
+      allow delete: if isValidId(userId) && isAdmin();
     }
 
     // =========================================================================
@@ -102,7 +148,12 @@ service cloud.firestore {
     // =========================================================================
     function isValidWorkspaceCreate() {
       let data = incoming();
-      return data.keys().hasOnly([
+      return data.keys().hasAll([
+          'ownerId', 'name', 'joinCode', 'colorCounter', 'defaultBagWeightKg',
+          'pendingShardCount', 'archiveShardCount', 'memberUids', 'lastSyncedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
           'ownerId', 'name', 'joinCode', 'colorCounter', 'defaultBagWeightKg',
           'pendingShardCount', 'archiveShardCount', 'memberUids', 'lastSyncedBy',
           'createdAt', 'updatedAt'
@@ -131,7 +182,12 @@ service cloud.firestore {
       let ownerChangedName = data.name == prev.name ||
         prev.ownerId == request.auth.uid ||
         isAdmin();
-      return data.keys().hasOnly([
+      return data.keys().hasAll([
+          'ownerId', 'name', 'joinCode', 'colorCounter', 'defaultBagWeightKg',
+          'pendingShardCount', 'archiveShardCount', 'memberUids', 'lastSyncedBy',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
           'ownerId', 'name', 'joinCode', 'colorCounter', 'defaultBagWeightKg',
           'pendingShardCount', 'archiveShardCount', 'memberUids', 'lastSyncedBy',
           'createdAt', 'updatedAt'
@@ -151,7 +207,6 @@ service cloud.firestore {
         validStr(data.lastSyncedBy, 1, 120);
     }
 
-    // Hardened Red-Team fix: only allows a verified member who is NOT yet in memberUids to append strictly themselves
     function isValidSelfJoinMemberUidsAppend(workspaceId) {
       let data = incoming();
       let prev = existing();
@@ -166,24 +221,23 @@ service cloud.firestore {
     }
 
     match /workspaces/{workspaceId} {
-      allow get: if isSignedIn() && (
+      allow get: if isValidId(workspaceId) && isSignedIn() && (
         existing().ownerId == request.auth.uid ||
         request.auth.uid in existing().memberUids ||
         isWorkspaceMember(workspaceId) ||
         isAdmin()
       );
-      // Pillar 8: Zero get()/exists() in allow list
       allow list: if isSignedIn() && (
         isAdmin() ||
         resource.data.ownerId == request.auth.uid ||
         request.auth.uid in resource.data.memberUids
       );
-      allow create: if isVerifiedUser() && isValidWorkspaceCreate();
-      allow update: if isVerifiedUser() && (
+      allow create: if isValidId(workspaceId) && isAccountEnabled() && isValidWorkspaceCreate();
+      allow update: if isValidId(workspaceId) && isAccountEnabled() && (
         ((isWorkspaceMember(workspaceId) || existing().ownerId == request.auth.uid || isAdmin()) && isValidWorkspaceMemberUpdate()) ||
         isValidSelfJoinMemberUidsAppend(workspaceId)
       );
-      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(workspaceId) && isAccountEnabled() && (existing().ownerId == request.auth.uid || isAdmin());
 
       // =======================================================================
       // 2a. Workspace Members (/workspaces/{workspaceId}/members/{memberUid})
@@ -195,6 +249,9 @@ service cloud.firestore {
         let isValidOwnerRole = data.role == 'owner' && ws.ownerId == request.auth.uid;
         let isValidOperatorRole = data.role == 'operator' && data.joinCode == ws.joinCode;
         return wsExists &&
+          data.keys().hasAll([
+            'uid', 'workspaceOwnerId', 'displayName', 'role', 'joinCode', 'createdAt', 'updatedAt'
+          ]) &&
           data.keys().hasOnly([
             'uid', 'workspaceOwnerId', 'displayName', 'role', 'joinCode', 'createdAt', 'updatedAt'
           ]) &&
@@ -211,7 +268,10 @@ service cloud.firestore {
       function isValidMemberUpdate(memberUid) {
         let data = incoming();
         let prev = existing();
-        return data.keys().hasOnly([
+        return data.keys().hasAll([
+            'uid', 'workspaceOwnerId', 'displayName', 'role', 'joinCode', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
             'uid', 'workspaceOwnerId', 'displayName', 'role', 'joinCode', 'createdAt', 'updatedAt'
           ]) &&
           data.uid == prev.uid &&
@@ -225,20 +285,20 @@ service cloud.firestore {
       }
 
       match /members/{memberUid} {
-        allow get: if isSignedIn() && (
+        allow get: if isValidId(memberUid) && isSignedIn() && (
           isOwner(memberUid) ||
           isWorkspaceOwner(workspaceId) ||
           isAdmin()
         );
-        // Pillar 8: Zero get()/exists() in allow list
         allow list: if isSignedIn() && (
           isAdmin() ||
           resource.data.workspaceOwnerId == request.auth.uid ||
           resource.data.uid == request.auth.uid
         );
-        allow create: if isVerifiedOwner(memberUid) && isValidMemberCreate(memberUid);
-        allow update: if isVerifiedOwner(memberUid) && isValidMemberUpdate(memberUid);
-        allow delete: if isVerifiedUser() && (
+        allow create: if isValidId(memberUid) && isAccountEnabled() && isVerifiedOwner(memberUid) && isValidMemberCreate(memberUid);
+        allow update: if isValidId(memberUid) && isAccountEnabled() && isVerifiedOwner(memberUid) && isValidMemberUpdate(memberUid) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt']);
+        allow delete: if isValidId(memberUid) && isAccountEnabled() && (
           isOwner(memberUid) ||
           isWorkspaceOwner(workspaceId) ||
           isAdmin()
@@ -250,7 +310,10 @@ service cloud.firestore {
       // =======================================================================
       function isValidShardCreate() {
         let data = incoming();
-        return data.keys().hasOnly([
+        return data.keys().hasAll([
+            'shardType', 'shardIndex', 'itemCount', 'payloadJson', 'updatedBy', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
             'shardType', 'shardIndex', 'itemCount', 'payloadJson', 'updatedBy', 'createdAt', 'updatedAt'
           ]) &&
           data.shardType in ['pending', 'archive', 'meta'] &&
@@ -265,7 +328,10 @@ service cloud.firestore {
       function isValidShardUpdate() {
         let data = incoming();
         let prev = existing();
-        return data.keys().hasOnly([
+        return data.keys().hasAll([
+            'shardType', 'shardIndex', 'itemCount', 'payloadJson', 'updatedBy', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
             'shardType', 'shardIndex', 'itemCount', 'payloadJson', 'updatedBy', 'createdAt', 'updatedAt'
           ]) &&
           data.shardType == prev.shardType &&
@@ -278,19 +344,20 @@ service cloud.firestore {
       }
 
       match /shards/{shardId} {
-        allow get: if isSignedIn() && (
+        allow get: if isValidId(shardId) && isSignedIn() && (
           isWorkspaceMember(workspaceId) ||
           isWorkspaceOwner(workspaceId) ||
           isAdmin()
         );
         allow list: if false;
-        allow create: if isVerifiedUser() &&
+        allow create: if isValidId(shardId) && isAccountEnabled() &&
           (isWorkspaceMember(workspaceId) || isWorkspaceOwner(workspaceId) || isAdmin()) &&
           isValidShardCreate();
-        allow update: if isVerifiedUser() &&
+        allow update: if isValidId(shardId) && isAccountEnabled() &&
           (isWorkspaceMember(workspaceId) || isWorkspaceOwner(workspaceId) || isAdmin()) &&
-          isValidShardUpdate();
-        allow delete: if isVerifiedUser() &&
+          isValidShardUpdate() &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['itemCount', 'payloadJson', 'updatedBy', 'updatedAt']);
+        allow delete: if isValidId(shardId) && isAccountEnabled() &&
           (isWorkspaceMember(workspaceId) || isWorkspaceOwner(workspaceId) || isAdmin());
       }
     }
@@ -300,7 +367,10 @@ service cloud.firestore {
     // =========================================================================
     function isValidInviteCreate(joinCode) {
       let data = incoming();
-      return data.keys().hasOnly([
+      return data.keys().hasAll([
+          'joinCode', 'workspaceId', 'workspaceName', 'ownerId', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
           'joinCode', 'workspaceId', 'workspaceName', 'ownerId', 'createdAt', 'updatedAt'
         ]) &&
         data.joinCode == joinCode &&
@@ -313,15 +383,36 @@ service cloud.firestore {
     }
 
     match /workspaceInvites/{joinCode} {
-      allow get: if isSignedIn();
+      allow get: if isValidId(joinCode) && isSignedIn();
       allow list: if false;
-      allow create: if isVerifiedUser() && isValidInviteCreate(joinCode);
+      allow create: if isValidId(joinCode) && isAccountEnabled() && isValidInviteCreate(joinCode);
       allow update: if false;
-      allow delete: if isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow delete: if isValidId(joinCode) && isAccountEnabled() && (existing().ownerId == request.auth.uid || isAdmin());
     }
 
     // =========================================================================
-    // 4. Default Deny Fallback (Pillar 2)
+    // 4. Global App Auth Policy (/appSettings/authPolicy) — Non-PII, Admin-Only Write
+    // =========================================================================
+    function isValidAppAuthPolicy() {
+      let data = incoming();
+      return data.keys().hasAll(['requireLoginOnStartup', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['requireLoginOnStartup', 'updatedBy', 'updatedAt']) &&
+        data.requireLoginOnStartup is bool &&
+        data.updatedBy == request.auth.uid &&
+        data.updatedAt == request.time;
+    }
+
+    match /appSettings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'authPolicy';
+      allow list: if false;
+      allow create: if isValidId(settingId) && settingId == 'authPolicy' && isAdmin() && isValidAppAuthPolicy();
+      allow update: if isValidId(settingId) && settingId == 'authPolicy' && isAdmin() && isValidAppAuthPolicy() &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['requireLoginOnStartup', 'updatedBy', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 5. Default Deny Fallback (Pillar 2)
     // =========================================================================
     match /{document=**} {
       allow read, write: if false;

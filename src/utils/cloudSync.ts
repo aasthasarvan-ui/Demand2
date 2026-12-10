@@ -1,17 +1,31 @@
 import { User } from 'firebase/auth';
 import {
   arrayUnion,
+  collection,
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
+  limit,
   onSnapshot,
+  query,
   serverTimestamp,
   setDoc,
   Timestamp,
   Unsubscribe,
   updateDoc,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import {
+  CloudQuotaExceededError,
+  db,
+  haltFirestoreWriteBackoff,
+  handleFirestoreError,
+  isQuotaExceededFirestoreError,
+  isTransientOfflineFirestoreError,
+  OperationType,
+  resumeFirestoreNetwork,
+  withFirestoreRetry,
+} from '../firebase';
 import {
   ArchiveRecord,
   CleanedOrderRow,
@@ -22,8 +36,178 @@ import {
 } from '../types/demand';
 import { createEmptyWorkspaceOpsConfig } from './opsEngine';
 
-const MAX_SHARD_CHARS = 340_000;
+const MAX_SHARD_CHARS = 240_000;
+const MAX_SHARD_ITEMS = 500;
 const MAX_SHARDS = 20;
+const QUOTA_PAUSE_STORAGE_KEY = 'gaadidispatch_cloud_quota_paused_until_v2';
+const LEGACY_QUOTA_PAUSE_KEY = 'gaadidispatch_cloud_quota_paused_until_v1';
+export const CLOUD_SYNC_MODE_STORAGE_KEY = 'gaadidispatch_cloud_sync_mode_v1';
+const FALLBACK_QUOTA_PAUSE_MS = 12 * 60 * 60 * 1000;
+
+export type CloudSyncMode = 'SMART' | 'FULL' | 'MANUAL';
+
+export function loadCloudSyncMode(): CloudSyncMode {
+  if (typeof window === 'undefined') return 'SMART';
+  try {
+    const raw = window.localStorage.getItem(CLOUD_SYNC_MODE_STORAGE_KEY);
+    if (raw === 'FULL' || raw === 'MANUAL' || raw === 'SMART') return raw;
+  } catch {
+    // Ignore storage errors
+  }
+  return 'SMART';
+}
+
+export function saveCloudSyncMode(mode: CloudSyncMode): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(CLOUD_SYNC_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+let quotaPausedUntilMs = 0;
+const syncedShardPayloadCache = new Map<string, string>();
+const syncedShardExistenceCache = new Set<string>();
+const syncedWorkspaceHeaderCache = new Map<string, string>();
+
+/**
+ * Firestore free daily quota resets at 00:00 Pacific Time (America/Los_Angeles).
+ * Compute the next Pacific midnight timestamp so auto-sync stays quiet until reset
+ * instead of hammering the backend every 15 minutes and triggering SDK backoff errors.
+ */
+export function computeNextPacificMidnightMs(nowMs = Date.now()): number {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: 'America/Los_Angeles',
+      hour12: false,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    }).formatToParts(new Date(nowMs));
+    const getNum = (type: string) =>
+      Number(parts.find((p) => p.type === type)?.value || '0');
+    const hour = getNum('hour') % 24;
+    const minute = getNum('minute');
+    const second = getNum('second');
+    const elapsedTodayMs = ((hour * 60 + minute) * 60 + second) * 1000;
+    const msUntilMidnight = 24 * 60 * 60 * 1000 - elapsedTodayMs + 2 * 60 * 1000; // +2m buffer
+    // Always pause at least 2 hours and at most 24h05m
+    return nowMs + Math.max(2 * 60 * 60 * 1000, Math.min(24 * 60 * 60 * 1000 + 5 * 60 * 1000, msUntilMidnight));
+  } catch {
+    return nowMs + FALLBACK_QUOTA_PAUSE_MS;
+  }
+}
+
+export function getCloudWritePausedUntilMs(): number {
+  let stored = 0;
+  if (typeof window !== 'undefined') {
+    try {
+      const raw =
+        window.localStorage.getItem(QUOTA_PAUSE_STORAGE_KEY) ||
+        window.localStorage.getItem(LEGACY_QUOTA_PAUSE_KEY);
+      const parsed = raw ? Number(raw) : 0;
+      if (Number.isFinite(parsed) && parsed > 0) stored = parsed;
+    } catch {
+      // Ignore storage access errors
+    }
+  }
+  const effective = Math.max(quotaPausedUntilMs, stored);
+  if (effective > Date.now()) {
+    quotaPausedUntilMs = effective;
+    return effective;
+  }
+  if (quotaPausedUntilMs > 0 || stored > 0) {
+    quotaPausedUntilMs = 0;
+    if (typeof window !== 'undefined') {
+      try {
+        window.localStorage.removeItem(QUOTA_PAUSE_STORAGE_KEY);
+        window.localStorage.removeItem(LEGACY_QUOTA_PAUSE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+    }
+  }
+  return 0;
+}
+
+export function isCloudWritePaused(): boolean {
+  return getCloudWritePausedUntilMs() > Date.now();
+}
+
+export function pauseCloudWritesOnQuota(durationMs?: number): number {
+  const now = Date.now();
+  const until =
+    typeof durationMs === 'number' && durationMs > 0
+      ? now + Math.max(60_000, durationMs)
+      : computeNextPacificMidnightMs(now);
+  quotaPausedUntilMs = Math.max(quotaPausedUntilMs, until);
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.setItem(QUOTA_PAUSE_STORAGE_KEY, String(quotaPausedUntilMs));
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  void haltFirestoreWriteBackoff();
+  return quotaPausedUntilMs;
+}
+
+export async function pauseCloudWritesOnQuotaAsync(durationMs?: number): Promise<number> {
+  const until = pauseCloudWritesOnQuota(durationMs);
+  await haltFirestoreWriteBackoff();
+  return until;
+}
+
+export function clearCloudWriteQuotaPause(): void {
+  quotaPausedUntilMs = 0;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(QUOTA_PAUSE_STORAGE_KEY);
+      window.localStorage.removeItem(LEGACY_QUOTA_PAUSE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  }
+  void resumeFirestoreNetwork();
+}
+
+export function clearWorkspaceSyncCache(workspaceId?: string): void {
+  if (!workspaceId) {
+    syncedShardPayloadCache.clear();
+    syncedShardExistenceCache.clear();
+    syncedWorkspaceHeaderCache.clear();
+    return;
+  }
+  const prefix = `${workspaceId}:`;
+  for (const key of Array.from(syncedShardPayloadCache.keys())) {
+    if (key.startsWith(prefix)) syncedShardPayloadCache.delete(key);
+  }
+  for (const key of Array.from(syncedShardExistenceCache.values())) {
+    if (key.startsWith(prefix)) syncedShardExistenceCache.delete(key);
+  }
+  syncedWorkspaceHeaderCache.delete(workspaceId);
+}
+
+export type UserRole = 'operator' | 'supervisor' | 'admin';
+export type UserAccountStatus = 'active' | 'disabled';
+
+export const BOOTSTRAPPED_ADMIN_EMAIL = 'sahni.harmesh@gmail.com';
+
+export interface AppUserProfile {
+  uid: string;
+  displayName: string;
+  email: string;
+  activeWorkspaceId: string;
+  role: UserRole;
+  accountStatus: UserAccountStatus;
+  lastLoginAtIso: string;
+  createdAtIso: string;
+  updatedAtIso: string;
+}
 
 export interface SyncedWorkspacePayload {
   cleanedData: CleanedOrderRow[];
@@ -56,24 +240,37 @@ function sanitizeEmail(user: User): string {
   return fallback.slice(0, 160);
 }
 
-function serializeOpsConfigSafely(cfg: WorkspaceOpsConfig, maxChars = 440_000): string {
-  let json = JSON.stringify(cfg);
-  if (json.length <= maxChars) return json;
-  let working: WorkspaceOpsConfig = {
+function serializeCoreOpsConfigSafely(cfg: WorkspaceOpsConfig, maxChars = 380_000): string {
+  // Store branding (base64 images) in meta_3 and activityLog in meta_4 so routine edits
+  // never rewrite heavy image payloads or unrelated master tables.
+  const coreWithoutHeavyVolatile: Omit<WorkspaceOpsConfig, 'branding'> & { activityLog: [] } = {
     ...cfg,
-    activityLog: cfg.activityLog.slice(0, 40),
+    activityLog: [],
+    productionReceipts: (cfg.productionReceipts || []).slice(0, 150),
   };
-  json = JSON.stringify(working);
+  delete (coreWithoutHeavyVolatile as Partial<WorkspaceOpsConfig>).branding;
+
+  let json = JSON.stringify(coreWithoutHeavyVolatile);
   if (json.length <= maxChars) return json;
-  working = { ...working, activityLog: [] };
-  json = JSON.stringify(working);
-  if (json.length <= maxChars) return json;
-  working = {
-    ...working,
-    millPipeline: working.millPipeline.filter((b) => b.status !== 'READY' && b.status !== 'CANCELLED'),
-    productionReceipts: working.productionReceipts.slice(0, 80),
+  const trimmed = {
+    ...coreWithoutHeavyVolatile,
+    millPipeline: (coreWithoutHeavyVolatile.millPipeline || []).filter(
+      (b) => b.status !== 'READY' && b.status !== 'CANCELLED'
+    ),
+    productionReceipts: (coreWithoutHeavyVolatile.productionReceipts || []).slice(0, 80),
   };
-  return JSON.stringify(working);
+  return JSON.stringify(trimmed);
+}
+
+function serializeActivityLogSafely(cfg: WorkspaceOpsConfig, maxChars = 60_000): string {
+  const compact = (cfg.activityLog || []).slice(0, 40).map((entry) => ({
+    ...entry,
+    title: String(entry.title || '').slice(0, 100),
+    detail: String(entry.detail || '').slice(0, 180),
+  }));
+  let json = JSON.stringify(compact);
+  if (json.length <= maxChars) return json;
+  return JSON.stringify(compact.slice(0, 15));
 }
 
 function serializeBoundedJson(json: string, maxChars = 440_000): string {
@@ -123,13 +320,14 @@ function chunkArrayIntoJsonShards<T>(items: T[]): Array<{ json: string; count: n
     const serialized = JSON.stringify(item);
     if (
       batch.length > 0 &&
-      (approxLen + serialized.length + 1 > MAX_SHARD_CHARS || batch.length >= 900)
+      (approxLen + serialized.length + 1 > MAX_SHARD_CHARS || batch.length >= MAX_SHARD_ITEMS)
     ) {
       chunks.push({ json: JSON.stringify(batch), count: batch.length });
       batch = [];
       approxLen = 2;
-      if (chunks.length >= MAX_SHARDS - 1) break;
+      if (chunks.length >= MAX_SHARDS) break;
     }
+    if (chunks.length >= MAX_SHARDS) break;
     batch.push(item);
     approxLen += serialized.length + 1;
   }
@@ -141,6 +339,53 @@ function chunkArrayIntoJsonShards<T>(items: T[]): Array<{ json: string; count: n
   return chunks;
 }
 
+export function computePendingOrdersDigest(rows: CleanedOrderRow[]): string {
+  if (!Array.isArray(rows) || rows.length === 0) return '0';
+  let sum = 0;
+  let acc = rows.length;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    sum += Number(r.openQuantity) || 0;
+    const tok = `${r.id}|${r.salesOrder}|${r.lineItemNo || ''}|${r.drCode}|${r.productCode}|${r.openQuantity}|${r.route}|${r.orderDate || ''}|${r.unitRate || 0}|${r.rateUnit || ''}`;
+    for (let j = 0; j < tok.length; j++) {
+      acc = (Math.imul(acc, 31) + tok.charCodeAt(j)) >>> 0;
+    }
+  }
+  return `${rows.length}:${Math.round(sum)}:${acc.toString(16)}`;
+}
+
+export function computeWorkspaceCoreDigest(payload: SyncedWorkspacePayload): string {
+  const ops = payload.opsConfig;
+  const opsWithoutActivity = ops
+    ? {
+        ...ops,
+        activityLog: [],
+      }
+    : undefined;
+  return JSON.stringify({
+    a: payload.archive,
+    cc: payload.colorCounter,
+    bw: payload.defaultBagWeightKg,
+    m: payload.demandMeta,
+    fg: payload.fgStock,
+    ops: opsWithoutActivity,
+  });
+}
+
+export interface PushWorkspaceOptions {
+  bypassQuotaPause?: boolean;
+  forceWriteAll?: boolean;
+  includePendingShards?: boolean;
+  includeActivityLog?: boolean;
+}
+
+export interface PushWorkspaceResult {
+  pendingShardCount: number;
+  archiveShardCount: number;
+  writtenShards: number;
+  skippedDueToQuota?: boolean;
+}
+
 async function upsertShard(
   workspaceId: string,
   shardId: string,
@@ -148,32 +393,71 @@ async function upsertShard(
   shardIndex: number,
   itemCount: number,
   payloadJson: string,
-  uid: string
-): Promise<void> {
+  uid: string,
+  forceWrite = false
+): Promise<boolean> {
+  const safePayload =
+    payloadJson.length <= 450000 ? payloadJson : serializeBoundedJson(payloadJson, 445000);
+  const cacheKey = `${workspaceId}:${shardId}`;
+  if (!forceWrite && syncedShardPayloadCache.get(cacheKey) === safePayload) {
+    return false;
+  }
+
   const ref = doc(db, 'workspaces', workspaceId, 'shards', shardId);
   const path = `workspaces/${workspaceId}/shards/${shardId}`;
-  const safePayload = payloadJson.length <= 450000 ? payloadJson : serializeBoundedJson(payloadJson, 445000);
+  const normalizedCount = Math.min(1000, Math.max(0, Math.floor(itemCount)));
+
   try {
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      await updateDoc(ref, {
-        itemCount: Math.min(1000, Math.max(0, Math.floor(itemCount))),
-        payloadJson: safePayload,
-        updatedBy: uid,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(ref, {
-        shardType,
-        shardIndex,
-        itemCount: Math.min(1000, Math.max(0, Math.floor(itemCount))),
-        payloadJson: safePayload,
-        updatedBy: uid,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await withFirestoreRetry(async () => {
+      if (syncedShardExistenceCache.has(cacheKey)) {
+        try {
+          await updateDoc(ref, {
+            itemCount: normalizedCount,
+            payloadJson: safePayload,
+            updatedBy: uid,
+            updatedAt: serverTimestamp(),
+          });
+          return;
+        } catch (err) {
+          const code =
+            typeof err === 'object' && err !== null && 'code' in err
+              ? String((err as { code?: unknown }).code || '').toLowerCase()
+              : '';
+          if (code !== 'not-found') {
+            throw err;
+          }
+          syncedShardExistenceCache.delete(cacheKey);
+        }
+      }
+
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          itemCount: normalizedCount,
+          payloadJson: safePayload,
+          updatedBy: uid,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, {
+          shardType,
+          shardIndex,
+          itemCount: normalizedCount,
+          payloadJson: safePayload,
+          updatedBy: uid,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
+    syncedShardExistenceCache.add(cacheKey);
+    syncedShardPayloadCache.set(cacheKey, safePayload);
+    return true;
   } catch (err) {
+    if (isQuotaExceededFirestoreError(err)) {
+      await pauseCloudWritesOnQuotaAsync();
+      throw new CloudQuotaExceededError();
+    }
     handleFirestoreError(err, OperationType.WRITE, path);
   }
 }
@@ -183,47 +467,84 @@ export async function pushWorkspaceStateToCloud(
   workspaceId: string,
   payload: SyncedWorkspacePayload,
   prevPendingShardCount = 0,
-  prevArchiveShardCount = 0
-): Promise<{ pendingShardCount: number; archiveShardCount: number }> {
-  const pendingShards = chunkArrayIntoJsonShards(payload.cleanedData);
+  prevArchiveShardCount = 0,
+  options?: PushWorkspaceOptions
+): Promise<PushWorkspaceResult> {
+  if (!options?.bypassQuotaPause && isCloudWritePaused()) {
+    return {
+      pendingShardCount: prevPendingShardCount,
+      archiveShardCount: prevArchiveShardCount,
+      writtenShards: 0,
+      skippedDueToQuota: true,
+    };
+  }
+
+  const includePendingShards = options?.includePendingShards !== false;
+  const includeActivityLog = options?.includeActivityLog !== false;
+  const pendingShards = includePendingShards ? chunkArrayIntoJsonShards(payload.cleanedData) : [];
+  const effectivePendingCount = includePendingShards ? pendingShards.length : prevPendingShardCount;
   const archiveShards = chunkArrayIntoJsonShards(payload.archive);
   const metaJson = JSON.stringify(payload.demandMeta || {});
   const metaCount = Object.keys(payload.demandMeta || {}).length;
+  const forceWrite = Boolean(options?.forceWriteAll);
+  let writtenShards = 0;
 
-  for (let i = 0; i < pendingShards.length; i++) {
-    await upsertShard(
-      workspaceId,
-      `pending_${i}`,
-      'pending',
-      i,
-      pendingShards[i].count,
-      pendingShards[i].json,
-      user.uid
-    );
-  }
-  for (let i = pendingShards.length; i < prevPendingShardCount; i++) {
-    try {
-      await deleteDoc(doc(db, 'workspaces', workspaceId, 'shards', `pending_${i}`));
-    } catch {
-      // Ignore missing stale shard
+  if (includePendingShards) {
+    for (let i = 0; i < pendingShards.length; i++) {
+      const wrote = await upsertShard(
+        workspaceId,
+        `pending_${i}`,
+        'pending',
+        i,
+        pendingShards[i].count,
+        pendingShards[i].json,
+        user.uid,
+        forceWrite
+      );
+      if (wrote) writtenShards++;
+    }
+    for (let i = pendingShards.length; i < prevPendingShardCount; i++) {
+      const sid = `pending_${i}`;
+      try {
+        await deleteDoc(doc(db, 'workspaces', workspaceId, 'shards', sid));
+        syncedShardPayloadCache.delete(`${workspaceId}:${sid}`);
+        syncedShardExistenceCache.delete(`${workspaceId}:${sid}`);
+        writtenShards++;
+      } catch (err) {
+        if (isQuotaExceededFirestoreError(err)) {
+          await pauseCloudWritesOnQuotaAsync();
+          throw new CloudQuotaExceededError();
+        }
+        // Ignore missing stale shard
+      }
     }
   }
 
   for (let i = 0; i < archiveShards.length; i++) {
-    await upsertShard(
+    const wrote = await upsertShard(
       workspaceId,
       `archive_${i}`,
       'archive',
       i,
       archiveShards[i].count,
       archiveShards[i].json,
-      user.uid
+      user.uid,
+      forceWrite
     );
+    if (wrote) writtenShards++;
   }
   for (let i = archiveShards.length; i < prevArchiveShardCount; i++) {
+    const sid = `archive_${i}`;
     try {
-      await deleteDoc(doc(db, 'workspaces', workspaceId, 'shards', `archive_${i}`));
-    } catch {
+      await deleteDoc(doc(db, 'workspaces', workspaceId, 'shards', sid));
+      syncedShardPayloadCache.delete(`${workspaceId}:${sid}`);
+      syncedShardExistenceCache.delete(`${workspaceId}:${sid}`);
+      writtenShards++;
+    } catch (err) {
+      if (isQuotaExceededFirestoreError(err)) {
+        await pauseCloudWritesOnQuotaAsync();
+        throw new CloudQuotaExceededError();
+      }
       // Ignore missing stale shard
     }
   }
@@ -231,37 +552,97 @@ export async function pushWorkspaceStateToCloud(
   const fgJson = JSON.stringify(payload.fgStock || []);
   const fgCount = Math.min(1000, (payload.fgStock || []).length);
 
-  await upsertShard(workspaceId, 'meta_0', 'meta', 0, metaCount, metaJson, user.uid);
-  await upsertShard(workspaceId, 'meta_1', 'meta', 1, fgCount, fgJson, user.uid);
+  if (await upsertShard(workspaceId, 'meta_0', 'meta', 0, metaCount, metaJson, user.uid, forceWrite)) {
+    writtenShards++;
+  }
+  if (await upsertShard(workspaceId, 'meta_1', 'meta', 1, fgCount, fgJson, user.uid, forceWrite)) {
+    writtenShards++;
+  }
 
   if (payload.opsConfig) {
-    const opsJson = serializeOpsConfigSafely(payload.opsConfig, 440_000);
+    const opsJson = serializeCoreOpsConfigSafely(payload.opsConfig, 380_000);
     const opsCount = Math.min(
       1000,
       (payload.opsConfig.productionReceipts?.length || 0) +
         (payload.opsConfig.millPipeline?.length || 0) +
-        (payload.opsConfig.vehicleDirectory?.length || 0)
+        (payload.opsConfig.vehicleDirectory?.length || 0) +
+        (payload.opsConfig.partyRouteMaster?.length || 0)
     );
-    await upsertShard(workspaceId, 'meta_2', 'meta', 2, opsCount, opsJson, user.uid);
+    if (await upsertShard(workspaceId, 'meta_2', 'meta', 2, opsCount, opsJson, user.uid, forceWrite)) {
+      writtenShards++;
+    }
+
+    if (payload.opsConfig.branding) {
+      const brandingJson = JSON.stringify(payload.opsConfig.branding);
+      if (
+        await upsertShard(
+          workspaceId,
+          'meta_3',
+          'meta',
+          3,
+          1,
+          brandingJson,
+          user.uid,
+          forceWrite
+        )
+      ) {
+        writtenShards++;
+      }
+    }
+
+    if (includeActivityLog) {
+      const activityJson = serializeActivityLogSafely(payload.opsConfig, 60_000);
+      const activityCount = Math.min(1000, (payload.opsConfig.activityLog || []).length);
+      if (
+        await upsertShard(
+          workspaceId,
+          'meta_4',
+          'meta',
+          4,
+          activityCount,
+          activityJson,
+          user.uid,
+          forceWrite
+        )
+      ) {
+        writtenShards++;
+      }
+    }
   }
 
-  const wsRef = doc(db, 'workspaces', workspaceId);
-  try {
-    await updateDoc(wsRef, {
-      colorCounter: Math.max(0, Math.min(10000000, Math.floor(payload.colorCounter))),
-      defaultBagWeightKg: Math.max(0.1, Math.min(5000, Number(payload.defaultBagWeightKg) || 50)),
-      pendingShardCount: pendingShards.length,
-      archiveShardCount: archiveShards.length,
-      lastSyncedBy: sanitizeDisplayName(user),
-      updatedAt: serverTimestamp(),
-    });
-  } catch (err) {
-    handleFirestoreError(err, OperationType.UPDATE, `workspaces/${workspaceId}`);
+  const clampedColor = Math.max(0, Math.min(10000000, Math.floor(payload.colorCounter)));
+  const clampedBagWeight = Math.max(0.1, Math.min(5000, Number(payload.defaultBagWeightKg) || 50));
+  const headerCacheVal = `${clampedColor}:${clampedBagWeight}:${effectivePendingCount}:${archiveShards.length}`;
+
+  if (
+    forceWrite ||
+    writtenShards > 0 ||
+    syncedWorkspaceHeaderCache.get(workspaceId) !== headerCacheVal
+  ) {
+    const wsRef = doc(db, 'workspaces', workspaceId);
+    try {
+      await updateDoc(wsRef, {
+        colorCounter: clampedColor,
+        defaultBagWeightKg: clampedBagWeight,
+        pendingShardCount: effectivePendingCount,
+        archiveShardCount: archiveShards.length,
+        lastSyncedBy: sanitizeDisplayName(user),
+        updatedAt: serverTimestamp(),
+      });
+      syncedWorkspaceHeaderCache.set(workspaceId, headerCacheVal);
+    } catch (err) {
+      if (isQuotaExceededFirestoreError(err)) {
+        await pauseCloudWritesOnQuotaAsync();
+        throw new CloudQuotaExceededError();
+      }
+      handleFirestoreError(err, OperationType.UPDATE, `workspaces/${workspaceId}`);
+    }
   }
 
   return {
-    pendingShardCount: pendingShards.length,
+    pendingShardCount: effectivePendingCount,
     archiveShardCount: archiveShards.length,
+    writtenShards,
   };
 }
 
@@ -271,22 +652,25 @@ export async function hardResetCloudWorkspace(
   prevPendingShardCount = 0,
   prevArchiveShardCount = 0
 ): Promise<void> {
-  const maxPending = Math.max(prevPendingShardCount, 5);
-  const maxArchive = Math.max(prevArchiveShardCount, 5);
+  if (isCloudWritePaused()) {
+    throw new CloudQuotaExceededError();
+  }
+  const shardIdsToDelete: string[] = ['meta_0', 'meta_1', 'meta_2', 'meta_3', 'meta_4'];
+  for (let i = 0; i < prevPendingShardCount; i++) shardIdsToDelete.push(`pending_${i}`);
+  for (let i = 0; i < prevArchiveShardCount; i++) shardIdsToDelete.push(`archive_${i}`);
 
-  const shardIdsToDelete: string[] = ['meta_0', 'meta_1', 'meta_2'];
-  for (let i = 0; i < maxPending; i++) shardIdsToDelete.push(`pending_${i}`);
-  for (let i = 0; i < maxArchive; i++) shardIdsToDelete.push(`archive_${i}`);
-
-  await Promise.all(
-    shardIdsToDelete.map(async (shardId) => {
-      try {
-        await deleteDoc(doc(db, 'workspaces', workspaceId, 'shards', shardId));
-      } catch {
-        // Ignore if shard did not exist
+  for (const shardId of shardIdsToDelete) {
+    try {
+      await deleteDoc(doc(db, 'workspaces', workspaceId, 'shards', shardId));
+    } catch (err) {
+      if (isQuotaExceededFirestoreError(err)) {
+        await pauseCloudWritesOnQuotaAsync();
+        throw new CloudQuotaExceededError();
       }
-    })
-  );
+      // Ignore if shard did not exist
+    }
+  }
+  clearWorkspaceSyncCache(workspaceId);
 
   const wsRef = doc(db, 'workspaces', workspaceId);
   try {
@@ -298,8 +682,146 @@ export async function hardResetCloudWorkspace(
       lastSyncedBy: sanitizeDisplayName(user),
       updatedAt: serverTimestamp(),
     });
+    syncedWorkspaceHeaderCache.set(workspaceId, '0:50:0:0');
   } catch (err) {
+    if (isQuotaExceededFirestoreError(err)) {
+      await pauseCloudWritesOnQuotaAsync();
+      throw new CloudQuotaExceededError();
+    }
     handleFirestoreError(err, OperationType.UPDATE, `workspaces/${workspaceId}`);
+  }
+}
+
+function mapDocToUserProfile(docId: string, data: Record<string, unknown>): AppUserProfile {
+  const email = String(data.email || '');
+  const rawRole = String(data.role || 'operator');
+  const role: UserRole =
+    email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
+      ? 'admin'
+      : rawRole === 'admin' || rawRole === 'supervisor' || rawRole === 'operator'
+      ? rawRole
+      : 'operator';
+  const rawStatus = String(data.accountStatus || 'active');
+  const accountStatus: UserAccountStatus = rawStatus === 'disabled' ? 'disabled' : 'active';
+  return {
+    uid: String(data.uid || docId),
+    displayName: String(data.displayName || email || 'Operator'),
+    email,
+    activeWorkspaceId: typeof data.activeWorkspaceId === 'string' ? data.activeWorkspaceId : '',
+    role,
+    accountStatus,
+    lastLoginAtIso: data.lastLoginAt ? timestampToIso(data.lastLoginAt) : '',
+    createdAtIso: timestampToIso(data.createdAt),
+    updatedAtIso: timestampToIso(data.updatedAt),
+  };
+}
+
+export async function loadCurrentUserProfile(user: User): Promise<AppUserProfile | null> {
+  const userRef = doc(db, 'users', user.uid);
+  try {
+    const snap = await getDoc(userRef);
+    if (!snap.exists()) return null;
+    return mapDocToUserProfile(snap.id, snap.data() as Record<string, unknown>);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
+  }
+}
+
+export async function syncSelfProfileDisplayName(user: User, displayName: string): Promise<void> {
+  if (isCloudWritePaused()) return;
+  const clean = displayName.trim().slice(0, 120);
+  if (!clean) return;
+  const userRef = doc(db, 'users', user.uid);
+  try {
+    const snap = await getDoc(userRef);
+    if (snap.exists()) {
+      await updateDoc(userRef, {
+        displayName: clean,
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    if (isQuotaExceededFirestoreError(err)) {
+      await pauseCloudWritesOnQuotaAsync();
+      return;
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `users/${user.uid}`);
+  }
+}
+
+export async function listAllUserProfiles(): Promise<AppUserProfile[]> {
+  try {
+    const q = query(collection(db, 'users'), limit(100));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((d) => mapDocToUserProfile(d.id, d.data() as Record<string, unknown>))
+      .sort((a, b) => a.displayName.localeCompare(b.displayName));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'users');
+  }
+}
+
+export async function listAllWorkspacesAdmin(): Promise<CloudWorkspaceInfo[]> {
+  try {
+    const q = query(collection(db, 'workspaces'), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const ws = d.data();
+      return {
+        workspaceId: d.id,
+        name: String(ws.name || 'Dispatch Desk'),
+        joinCode: String(ws.joinCode || ''),
+        ownerId: String(ws.ownerId || ''),
+        memberCount: Array.isArray(ws.memberUids) ? ws.memberUids.length : 1,
+        lastSyncedBy: String(ws.lastSyncedBy || ''),
+        updatedAtIso: timestampToIso(ws.updatedAt),
+      };
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'workspaces');
+  }
+}
+
+export async function adminUpdateUserAccess(
+  targetUid: string,
+  patch: { role?: UserRole; accountStatus?: UserAccountStatus; displayName?: string }
+): Promise<void> {
+  if (isCloudWritePaused()) {
+    throw new CloudQuotaExceededError();
+  }
+  const userRef = doc(db, 'users', targetUid);
+  const updateBody: Record<string, unknown> = {
+    updatedAt: serverTimestamp(),
+  };
+  if (patch.role) updateBody.role = patch.role;
+  if (patch.accountStatus) updateBody.accountStatus = patch.accountStatus;
+  if (patch.displayName && patch.displayName.trim()) {
+    updateBody.displayName = patch.displayName.trim().slice(0, 120);
+  }
+  try {
+    await updateDoc(userRef, updateBody);
+  } catch (err) {
+    if (isQuotaExceededFirestoreError(err)) {
+      await pauseCloudWritesOnQuotaAsync();
+      throw new CloudQuotaExceededError();
+    }
+    handleFirestoreError(err, OperationType.UPDATE, `users/${targetUid}`);
+  }
+}
+
+export async function adminDeleteUserProfile(targetUid: string): Promise<void> {
+  if (isCloudWritePaused()) {
+    throw new CloudQuotaExceededError();
+  }
+  const userRef = doc(db, 'users', targetUid);
+  try {
+    await deleteDoc(userRef);
+  } catch (err) {
+    if (isQuotaExceededFirestoreError(err)) {
+      await pauseCloudWritesOnQuotaAsync();
+      throw new CloudQuotaExceededError();
+    }
+    handleFirestoreError(err, OperationType.DELETE, `users/${targetUid}`);
   }
 }
 
@@ -308,20 +830,63 @@ export async function bootstrapUserWorkspace(
   initialLocalData: SyncedWorkspacePayload
 ): Promise<{
   workspace: CloudWorkspaceInfo;
+  profile: AppUserProfile;
   isBrandNew: boolean;
 }> {
   const userRef = doc(db, 'users', user.uid);
   const displayName = sanitizeDisplayName(user);
   const email = sanitizeEmail(user);
+  const isBootstrappedAdmin = email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL;
 
   let activeWorkspaceId = '';
+  let existingProfile: AppUserProfile | null = null;
   try {
-    const userSnap = await getDoc(userRef);
-    if (userSnap.exists()) {
-      const data = userSnap.data();
-      activeWorkspaceId = typeof data.activeWorkspaceId === 'string' ? data.activeWorkspaceId : '';
-    }
+    existingProfile = await withFirestoreRetry(async (): Promise<AppUserProfile | null> => {
+      const userSnap = await getDoc(userRef);
+      if (!userSnap.exists()) return null;
+      const mapped = mapDocToUserProfile(
+        userSnap.id,
+        userSnap.data() as Record<string, unknown>
+      );
+      if (mapped.accountStatus === 'disabled' && !isBootstrappedAdmin) {
+        throw new Error(
+          `Your account (${email}) is currently disabled by Admin. Contact ${BOOTSTRAPPED_ADMIN_EMAIL}.`
+        );
+      }
+      const profileChanged = mapped.displayName !== displayName || mapped.email !== email;
+      if (profileChanged && !isCloudWritePaused()) {
+        try {
+          await updateDoc(userRef, {
+            displayName,
+            email,
+            lastLoginAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch (touchErr) {
+          if (isQuotaExceededFirestoreError(touchErr)) {
+            pauseCloudWritesOnQuota();
+          }
+          // Non-critical login touch must not fail boot or waste quota retries
+        }
+      }
+      return {
+        ...mapped,
+        displayName,
+        email,
+        lastLoginAtIso:
+          profileChanged ? new Date().toISOString() : mapped.lastLoginAtIso,
+        updatedAtIso:
+          profileChanged ? new Date().toISOString() : mapped.updatedAtIso,
+      };
+    });
+    activeWorkspaceId = existingProfile?.activeWorkspaceId || '';
   } catch (err) {
+    if (err instanceof Error && err.message.includes('disabled by Admin')) {
+      throw err;
+    }
+    if (isQuotaExceededFirestoreError(err)) {
+      pauseCloudWritesOnQuota();
+    }
     handleFirestoreError(err, OperationType.GET, `users/${user.uid}`);
   }
 
@@ -331,6 +896,17 @@ export async function bootstrapUserWorkspace(
       const wsSnap = await getDoc(doc(db, 'workspaces', activeWorkspaceId));
       if (wsSnap.exists()) {
         const ws = wsSnap.data();
+        const resolvedProfile: AppUserProfile = existingProfile || {
+          uid: user.uid,
+          displayName,
+          email,
+          activeWorkspaceId,
+          role: isBootstrappedAdmin ? 'admin' : 'operator',
+          accountStatus: 'active',
+          lastLoginAtIso: new Date().toISOString(),
+          createdAtIso: new Date().toISOString(),
+          updatedAtIso: new Date().toISOString(),
+        };
         return {
           workspace: {
             workspaceId: activeWorkspaceId,
@@ -341,12 +917,24 @@ export async function bootstrapUserWorkspace(
             lastSyncedBy: String(ws.lastSyncedBy || displayName),
             updatedAtIso: timestampToIso(ws.updatedAt),
           },
+          profile: resolvedProfile,
           isBrandNew: false,
         };
       }
-    } catch {
-      // Fall through and create fresh personal workspace
+    } catch (err) {
+      if (isQuotaExceededFirestoreError(err)) {
+        pauseCloudWritesOnQuota();
+        handleFirestoreError(err, OperationType.GET, `workspaces/${activeWorkspaceId}`);
+      }
+      if (isTransientOfflineFirestoreError(err)) {
+        handleFirestoreError(err, OperationType.GET, `workspaces/${activeWorkspaceId}`);
+      }
+      // Only fall through to create fresh personal workspace if old workspace was deleted/inaccessible
     }
+  }
+
+  if (isCloudWritePaused()) {
+    throw new CloudQuotaExceededError();
   }
 
   // Create a brand new personal dispatch workspace + Master Gate member doc + invite doc + user profile
@@ -369,6 +957,9 @@ export async function bootstrapUserWorkspace(
       updatedAt: serverTimestamp(),
     });
   } catch (err) {
+    if (isQuotaExceededFirestoreError(err)) {
+      pauseCloudWritesOnQuota();
+    }
     handleFirestoreError(err, OperationType.CREATE, `workspaces/${workspaceId}`);
   }
 
@@ -399,26 +990,31 @@ export async function bootstrapUserWorkspace(
     handleFirestoreError(err, OperationType.CREATE, `workspaceInvites/${joinCode}`);
   }
 
+  const assignedRole: UserRole = isBootstrappedAdmin ? 'admin' : existingProfile?.role || 'operator';
   try {
-    const existingUser = await getDoc(userRef);
-    if (existingUser.exists()) {
-      await updateDoc(userRef, {
-        displayName,
-        email,
-        activeWorkspaceId: workspaceId,
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await setDoc(userRef, {
-        uid: user.uid,
-        displayName,
-        email,
-        activeWorkspaceId: workspaceId,
-        role: 'operator',
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await withFirestoreRetry(async () => {
+      if (existingProfile) {
+        await updateDoc(userRef, {
+          displayName,
+          email,
+          activeWorkspaceId: workspaceId,
+          lastLoginAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(userRef, {
+          uid: user.uid,
+          displayName,
+          email,
+          activeWorkspaceId: workspaceId,
+          role: assignedRole,
+          accountStatus: 'active',
+          lastLoginAt: serverTimestamp(),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      }
+    });
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
   }
@@ -436,6 +1032,17 @@ export async function bootstrapUserWorkspace(
       lastSyncedBy: displayName,
       updatedAtIso: new Date().toISOString(),
     },
+    profile: {
+      uid: user.uid,
+      displayName,
+      email,
+      activeWorkspaceId: workspaceId,
+      role: assignedRole,
+      accountStatus: 'active',
+      lastLoginAtIso: new Date().toISOString(),
+      createdAtIso: new Date().toISOString(),
+      updatedAtIso: new Date().toISOString(),
+    },
     isBrandNew: true,
   };
 }
@@ -444,6 +1051,9 @@ export async function joinWorkspaceByCode(
   user: User,
   rawJoinCode: string
 ): Promise<CloudWorkspaceInfo> {
+  if (isCloudWritePaused()) {
+    throw new CloudQuotaExceededError();
+  }
   const code = rawJoinCode.trim().toUpperCase();
   if (!code || code.length < 4) {
     throw new Error('Please enter a valid Workspace Join Code (e.g. GD-7K4M9P).');
@@ -508,23 +1118,33 @@ export async function joinWorkspaceByCode(
 
   // Save activeWorkspaceId on user profile
   const userRef = doc(db, 'users', user.uid);
-  const userSnap = await getDoc(userRef);
-  if (userSnap.exists()) {
-    await updateDoc(userRef, {
-      activeWorkspaceId: workspaceId,
-      updatedAt: serverTimestamp(),
-    });
-  } else {
-    await setDoc(userRef, {
-      uid: user.uid,
-      displayName,
-      email: sanitizeEmail(user),
-      activeWorkspaceId: workspaceId,
-      role: 'operator',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+  try {
+    const userSnap = await getDoc(userRef);
+    if (userSnap.exists()) {
+      await updateDoc(userRef, {
+        activeWorkspaceId: workspaceId,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      const userEmail = sanitizeEmail(user);
+      await setDoc(userRef, {
+        uid: user.uid,
+        displayName,
+        email: userEmail,
+        activeWorkspaceId: workspaceId,
+        role: userEmail.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL ? 'admin' : 'operator',
+        accountStatus: 'active',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (err) {
+    if (isQuotaExceededFirestoreError(err)) {
+      pauseCloudWritesOnQuota();
+    }
+    handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}`);
   }
+  clearWorkspaceSyncCache(workspaceId);
 
   return {
     workspaceId,
@@ -570,13 +1190,27 @@ export function subscribeToCloudWorkspace(
   let metaLoaded = false;
   let fgStockLoaded = false;
   let opsConfigLoaded = false;
+  let brandingLoaded = false;
+  let activityLoaded = false;
   let wsLoaded = false;
   let expectedPending = 0;
   let expectedArchive = 0;
   let hydrationSignaled = false;
+  let latestOpsBase: WorkspaceOpsConfig | null = null;
+  let latestBranding: WorkspaceOpsConfig['branding'] | undefined = undefined;
+  let latestActivity: WorkspaceOpsConfig['activityLog'] | undefined = undefined;
 
   const isHydratedNow = (): boolean => {
-    if (!wsLoaded || !metaLoaded || !fgStockLoaded || !opsConfigLoaded) return false;
+    if (
+      !wsLoaded ||
+      !metaLoaded ||
+      !fgStockLoaded ||
+      !opsConfigLoaded ||
+      !brandingLoaded ||
+      !activityLoaded
+    ) {
+      return false;
+    }
     for (let i = 0; i < expectedPending; i++) {
       if (!loadedPendingIdx.has(i)) return false;
     }
@@ -591,6 +1225,26 @@ export function subscribeToCloudWorkspace(
       hydrationSignaled = true;
       callbacks.onDataLoaded({ initialHydrationComplete: true });
     }
+  };
+
+  const emitCombinedOpsConfig = () => {
+    if (!latestOpsBase) {
+      checkSignalHydration();
+      return;
+    }
+    const combinedBranding = latestBranding ?? latestOpsBase.branding;
+    const combinedActivity = latestActivity ?? latestOpsBase.activityLog;
+    const merged: WorkspaceOpsConfig = {
+      ...latestOpsBase,
+      ...(combinedBranding ? { branding: combinedBranding } : {}),
+      activityLog: combinedActivity,
+    };
+    const hydrated = !hydrationSignaled && isHydratedNow();
+    if (hydrated) hydrationSignaled = true;
+    callbacks.onDataLoaded({
+      opsConfig: merged,
+      initialHydrationComplete: hydrated || hydrationSignaled,
+    });
   };
 
   const emitPending = () => {
@@ -623,14 +1277,17 @@ export function subscribeToCloudWorkspace(
 
   const ensureShardSub = (
     shardId: string,
-    type: 'pending' | 'archive' | 'meta' | 'fg_stock' | 'ops_config',
+    type: 'pending' | 'archive' | 'meta' | 'fg_stock' | 'ops_config' | 'branding' | 'activity',
     idx: number
   ) => {
     if (shardUnsubs.has(shardId)) return;
     const unsub = onSnapshot(
       doc(db, 'workspaces', workspaceId, 'shards', shardId),
       (snap) => {
+        const shardCacheKey = `${workspaceId}:${shardId}`;
         if (!snap.exists()) {
+          syncedShardExistenceCache.delete(shardCacheKey);
+          syncedShardPayloadCache.delete(shardCacheKey);
           if (type === 'pending') {
             loadedPendingIdx.add(idx);
             pendingBuffers.set(idx, []);
@@ -650,10 +1307,18 @@ export function subscribeToCloudWorkspace(
           } else if (type === 'ops_config') {
             opsConfigLoaded = true;
             checkSignalHydration();
+          } else if (type === 'branding') {
+            brandingLoaded = true;
+            checkSignalHydration();
+          } else if (type === 'activity') {
+            activityLoaded = true;
+            checkSignalHydration();
           }
           return;
         }
         const rawJson = String(snap.data().payloadJson || '');
+        syncedShardExistenceCache.add(shardCacheKey);
+        syncedShardPayloadCache.set(shardCacheKey, rawJson);
         try {
           if (type === 'pending') {
             loadedPendingIdx.add(idx);
@@ -689,7 +1354,7 @@ export function subscribeToCloudWorkspace(
             opsConfigLoaded = true;
             const base = createEmptyWorkspaceOpsConfig();
             const parsed = rawJson ? (JSON.parse(rawJson) as Partial<WorkspaceOpsConfig>) : {};
-            const merged: WorkspaceOpsConfig = {
+            latestOpsBase = {
               productionReceipts: Array.isArray(parsed.productionReceipts)
                 ? parsed.productionReceipts
                 : base.productionReceipts,
@@ -734,17 +1399,40 @@ export function subscribeToCloudWorkspace(
               gateQueue: Array.isArray(parsed.gateQueue)
                 ? parsed.gateQueue
                 : base.gateQueue,
+              partyRouteMaster: Array.isArray(parsed.partyRouteMaster)
+                ? parsed.partyRouteMaster
+                : base.partyRouteMaster,
               supervisorPin:
                 typeof parsed.supervisorPin === 'string'
                   ? parsed.supervisorPin
                   : base.supervisorPin,
+              ...(parsed.branding && typeof parsed.branding === 'object'
+                ? { branding: parsed.branding }
+                : {}),
+              billingSkuRates:
+                parsed.billingSkuRates && typeof parsed.billingSkuRates === 'object'
+                  ? parsed.billingSkuRates
+                  : base.billingSkuRates,
+              partyBillingDetails:
+                parsed.partyBillingDetails && typeof parsed.partyBillingDetails === 'object'
+                  ? parsed.partyBillingDetails
+                  : base.partyBillingDetails,
             };
-            const hydrated = !hydrationSignaled && isHydratedNow();
-            if (hydrated) hydrationSignaled = true;
-            callbacks.onDataLoaded({
-              opsConfig: merged,
-              initialHydrationComplete: hydrated || hydrationSignaled,
-            });
+            emitCombinedOpsConfig();
+          } else if (type === 'branding') {
+            brandingLoaded = true;
+            const parsed = rawJson ? (JSON.parse(rawJson) as WorkspaceOpsConfig['branding']) : undefined;
+            if (parsed && typeof parsed === 'object') {
+              latestBranding = parsed;
+            }
+            emitCombinedOpsConfig();
+          } else if (type === 'activity') {
+            activityLoaded = true;
+            const parsed = rawJson ? (JSON.parse(rawJson) as WorkspaceOpsConfig['activityLog']) : [];
+            if (Array.isArray(parsed)) {
+              latestActivity = parsed;
+            }
+            emitCombinedOpsConfig();
           }
         } catch {
           if (type === 'pending') loadedPendingIdx.add(idx);
@@ -752,10 +1440,15 @@ export function subscribeToCloudWorkspace(
           else if (type === 'meta') metaLoaded = true;
           else if (type === 'fg_stock') fgStockLoaded = true;
           else if (type === 'ops_config') opsConfigLoaded = true;
+          else if (type === 'branding') brandingLoaded = true;
+          else if (type === 'activity') activityLoaded = true;
           checkSignalHydration();
         }
       },
       (err) => {
+        if (isQuotaExceededFirestoreError(err)) {
+          void pauseCloudWritesOnQuotaAsync();
+        }
         const msg = err instanceof Error ? err.message : String(err);
         if (msg.toLowerCase().includes('permission')) {
           try {
@@ -771,10 +1464,12 @@ export function subscribeToCloudWorkspace(
     shardUnsubs.set(shardId, unsub);
   };
 
-  // Always subscribe to meta_0, meta_1 (FG Stock), and meta_2 (Ops & Pipeline Config)
+  // Always subscribe to meta_0..meta_4 (demandMeta, fgStock, opsConfig, branding, activityLog)
   ensureShardSub('meta_0', 'meta', 0);
   ensureShardSub('meta_1', 'fg_stock', 1);
   ensureShardSub('meta_2', 'ops_config', 2);
+  ensureShardSub('meta_3', 'branding', 3);
+  ensureShardSub('meta_4', 'activity', 4);
 
   const wsUnsub = onSnapshot(
     doc(db, 'workspaces', workspaceId),
@@ -784,6 +1479,12 @@ export function subscribeToCloudWorkspace(
       const ws = snap.data();
       const pendingCount = Math.max(0, Math.min(MAX_SHARDS, Number(ws.pendingShardCount) || 0));
       const archiveCount = Math.max(0, Math.min(MAX_SHARDS, Number(ws.archiveShardCount) || 0));
+      const wsColor = Math.max(0, Math.min(10000000, Math.floor(Number(ws.colorCounter) || 0)));
+      const wsBagWeight = Math.max(0.1, Math.min(5000, Number(ws.defaultBagWeightKg) || 50));
+      syncedWorkspaceHeaderCache.set(
+        workspaceId,
+        `${wsColor}:${wsBagWeight}:${pendingCount}:${archiveCount}`
+      );
       expectedPending = pendingCount;
       expectedArchive = archiveCount;
 
@@ -798,8 +1499,8 @@ export function subscribeToCloudWorkspace(
           updatedAtIso: timestampToIso(ws.updatedAt),
         },
         {
-          colorCounter: Number(ws.colorCounter) || 0,
-          defaultBagWeightKg: Number(ws.defaultBagWeightKg) || 50,
+          colorCounter: wsColor,
+          defaultBagWeightKg: wsBagWeight,
           pendingShardCount: pendingCount,
           archiveShardCount: archiveCount,
         }
@@ -813,6 +1514,8 @@ export function subscribeToCloudWorkspace(
             shardUnsubs.delete(sid);
             pendingBuffers.delete(idx);
             loadedPendingIdx.delete(idx);
+            syncedShardPayloadCache.delete(`${workspaceId}:${sid}`);
+            syncedShardExistenceCache.delete(`${workspaceId}:${sid}`);
           }
         } else if (sid.startsWith('archive_')) {
           const idx = Number(sid.slice(8));
@@ -821,6 +1524,8 @@ export function subscribeToCloudWorkspace(
             shardUnsubs.delete(sid);
             archiveBuffers.delete(idx);
             loadedArchiveIdx.delete(idx);
+            syncedShardPayloadCache.delete(`${workspaceId}:${sid}`);
+            syncedShardExistenceCache.delete(`${workspaceId}:${sid}`);
           }
         }
       }
@@ -856,6 +1561,9 @@ export function subscribeToCloudWorkspace(
       checkSignalHydration();
     },
     (err) => {
+      if (isQuotaExceededFirestoreError(err)) {
+        void pauseCloudWritesOnQuotaAsync();
+      }
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.toLowerCase().includes('permission')) {
         try {
@@ -875,3 +1583,60 @@ export function subscribeToCloudWorkspace(
     shardUnsubs.clear();
   };
 }
+
+export const AUTH_POLICY_DOC_PATH = 'appSettings/authPolicy';
+
+export async function fetchGlobalAuthPolicy(): Promise<boolean | null> {
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    return null;
+  }
+  try {
+    const snap = await withFirestoreRetry(
+      () => getDoc(doc(db, 'appSettings', 'authPolicy')),
+      1
+    );
+    if (!snap.exists()) return null;
+    const data = snap.data();
+    return typeof data?.requireLoginOnStartup === 'boolean'
+      ? data.requireLoginOnStartup
+      : Boolean(data?.requireLoginOnStartup);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+    if (msg.includes('permission')) {
+      handleFirestoreError(err, OperationType.GET, AUTH_POLICY_DOC_PATH);
+    }
+    return null;
+  }
+}
+
+export async function saveGlobalAuthPolicy(
+  user: User,
+  requireLoginOnStartup: boolean
+): Promise<void> {
+  if (isCloudWritePaused()) {
+    throw new CloudQuotaExceededError();
+  }
+  const ref = doc(db, 'appSettings', 'authPolicy');
+  const payload = {
+    requireLoginOnStartup: Boolean(requireLoginOnStartup),
+    updatedBy: user.uid,
+    updatedAt: serverTimestamp(),
+  };
+  try {
+    await withFirestoreRetry(async () => {
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        await updateDoc(ref, payload);
+      } else {
+        await setDoc(ref, payload);
+      }
+    });
+  } catch (err) {
+    if (isQuotaExceededFirestoreError(err)) {
+      await pauseCloudWritesOnQuotaAsync();
+      throw new CloudQuotaExceededError();
+    }
+    handleFirestoreError(err, OperationType.WRITE, AUTH_POLICY_DOC_PATH);
+  }
+}
+

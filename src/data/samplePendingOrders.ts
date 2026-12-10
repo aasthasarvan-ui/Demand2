@@ -8,14 +8,15 @@ function sampleRelativeDate(daysAgo: number): string {
 
 /**
  * Realistic sample SAP pending order lines covering multiple routes, agencies,
- * exact-number edge cases (AG 81 vs AG 815), and multi-Sales-Order parties so
- * users can test every dispatch workflow immediately before importing their own file.
+ * exact-number edge cases (AG 81 vs AG 815), multi-Sales-Order parties,
+ * SAP SO Line Item Numbers (10, 20, ...) per Product Code, and Distribution Channels.
  */
 export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
   // Agency 81 (has 2 distinct Sales Orders on Route R-1 to demonstrate 2+ SO alert)
   {
     id: 'smp_1',
     salesOrder: '40018241',
+    lineItemNo: '10',
     drCode: 'DR1045',
     partyName: 'SHARMA AGRO AGENCY AG-81',
     route: 'R-1',
@@ -25,11 +26,13 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 45,
     orderDate: sampleRelativeDate(3),
     distributionChannel: 'Dealer / Standard',
+    plantCode: '1001',
     channel: 'STANDARD',
   },
   {
     id: 'smp_2',
     salesOrder: '40018241',
+    lineItemNo: '20',
     drCode: 'DR1045',
     partyName: 'SHARMA AGRO AGENCY AG-81',
     route: 'R-1',
@@ -39,11 +42,13 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 30,
     orderDate: sampleRelativeDate(3),
     distributionChannel: 'Dealer / Standard',
+    plantCode: '1002',
     channel: 'STANDARD',
   },
   {
     id: 'smp_3',
     salesOrder: '40018298',
+    lineItemNo: '10',
     drCode: 'DR1045',
     partyName: 'SHARMA AGRO AGENCY AG-81',
     route: 'R-1',
@@ -53,12 +58,14 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 20,
     orderDate: sampleRelativeDate(2),
     distributionChannel: 'Dealer / Standard',
+    plantCode: '1001',
     channel: 'STANDARD',
   },
   // Agency 815 (intentionally tests exact-agency matching: typing "81" must NOT pull 815)
   {
     id: 'smp_4',
     salesOrder: '40018310',
+    lineItemNo: '10',
     drCode: 'DR1815',
     partyName: 'GILL DAIRY DEPOT AG-815',
     route: 'R-1',
@@ -68,12 +75,14 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 60,
     orderDate: sampleRelativeDate(2),
     distributionChannel: 'Dealer / Standard',
+    plantCode: '1001',
     channel: 'STANDARD',
   },
   // Agency 14 (Route R-1)
   {
     id: 'smp_5',
     salesOrder: '40018255',
+    lineItemNo: '10',
     drCode: 'DR1014',
     partyName: 'KISAN SEWA KENDRA AG-14',
     route: 'R-1',
@@ -83,11 +92,13 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 50,
     orderDate: sampleRelativeDate(4),
     distributionChannel: 'Dealer / Standard',
+    plantCode: '1001',
     channel: 'STANDARD',
   },
   {
     id: 'smp_6',
     salesOrder: '40018255',
+    lineItemNo: '20',
     drCode: 'DR1014',
     partyName: 'KISAN SEWA KENDRA AG-14',
     route: 'R-1',
@@ -97,12 +108,14 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 15,
     orderDate: sampleRelativeDate(4),
     distributionChannel: 'Dealer / Standard',
+    plantCode: '1002',
     channel: 'STANDARD',
   },
   // Agency 205 (Route R-1)
   {
     id: 'smp_7',
     salesOrder: '40018262',
+    lineItemNo: '10',
     drCode: 'DR1205',
     partyName: 'SANDHU FEEDS & FARM AG-205',
     route: 'R-1',
@@ -112,11 +125,13 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 40,
     orderDate: sampleRelativeDate(1),
     distributionChannel: 'POS Counter',
+    plantCode: '1002',
     channel: 'POS',
   },
   {
     id: 'smp_8',
     salesOrder: '40018262',
+    lineItemNo: '20',
     drCode: 'DR1205',
     partyName: 'SANDHU FEEDS & FARM AG-205',
     route: 'R-1',
@@ -126,12 +141,14 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 25,
     orderDate: sampleRelativeDate(1),
     distributionChannel: 'POS Counter',
+    plantCode: '1003',
     channel: 'POS',
   },
   // Agency 32 (Route R-2)
   {
     id: 'smp_9',
     salesOrder: '40018401',
+    lineItemNo: '10',
     drCode: 'DR2032',
     partyName: 'MALWA TRADERS AG-32',
     route: 'R-2',
@@ -141,11 +158,13 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 70,
     orderDate: sampleRelativeDate(3),
     distributionChannel: 'Dealer / Standard',
+    plantCode: '1001',
     channel: 'STANDARD',
   },
   {
     id: 'smp_10',
     salesOrder: '40018401',
+    lineItemNo: '20',
     drCode: 'DR2032',
     partyName: 'MALWA TRADERS AG-32',
     route: 'R-2',
@@ -155,12 +174,14 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 35,
     orderDate: sampleRelativeDate(3),
     distributionChannel: 'Dealer / Standard',
+    plantCode: '1002',
     channel: 'STANDARD',
   },
   // Agency 67 (Route R-2, 2 Sales Orders)
   {
     id: 'smp_11',
     salesOrder: '40018412',
+    lineItemNo: '10',
     drCode: 'DR2067',
     partyName: 'DHILLON CATTLE STORES AG-67',
     route: 'R-2',
@@ -170,11 +191,13 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 55,
     orderDate: sampleRelativeDate(2),
     distributionChannel: 'Open Market',
+    plantCode: '1001',
     channel: 'OPEN_MARKET',
   },
   {
     id: 'smp_12',
     salesOrder: '40018445',
+    lineItemNo: '10',
     drCode: 'DR2067',
     partyName: 'DHILLON CATTLE STORES AG-67',
     route: 'R-2',
@@ -184,12 +207,14 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 18,
     orderDate: sampleRelativeDate(1),
     distributionChannel: 'Open Market',
+    plantCode: '1003',
     channel: 'OPEN_MARKET',
   },
   // Agency 93 (Route R-2)
   {
     id: 'smp_13',
     salesOrder: '40018429',
+    lineItemNo: '10',
     drCode: 'DR2093',
     partyName: 'BANSAL AGRO MART AG-93',
     route: 'R-2',
@@ -199,11 +224,13 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 28,
     orderDate: sampleRelativeDate(2),
     distributionChannel: 'Dealer / Standard',
+    plantCode: '1002',
     channel: 'STANDARD',
   },
   {
     id: 'smp_14',
     salesOrder: '40018429',
+    lineItemNo: '20',
     drCode: 'DR2093',
     partyName: 'BANSAL AGRO MART AG-93',
     route: 'R-2',
@@ -213,12 +240,14 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 30,
     orderDate: sampleRelativeDate(2),
     distributionChannel: 'Dealer / Standard',
+    plantCode: '1003',
     channel: 'STANDARD',
   },
   // Agency 118 (Route R-3)
   {
     id: 'smp_15',
     salesOrder: '40018508',
+    lineItemNo: '10',
     drCode: 'DR3118',
     partyName: 'VERMA DAIRY SUPPLY AG-118',
     route: 'R-3',
@@ -228,11 +257,13 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 80,
     orderDate: sampleRelativeDate(1),
     distributionChannel: 'Dealer / Standard',
+    plantCode: '1001',
     channel: 'STANDARD',
   },
   {
     id: 'smp_16',
     salesOrder: '40018508',
+    lineItemNo: '20',
     drCode: 'DR3118',
     partyName: 'VERMA DAIRY SUPPLY AG-118',
     route: 'R-3',
@@ -242,6 +273,7 @@ export const SAMPLE_PENDING_ORDERS: CleanedOrderRow[] = [
     openQuantity: 40,
     orderDate: sampleRelativeDate(1),
     distributionChannel: 'Dealer / Standard',
+    plantCode: '1002',
     channel: 'STANDARD',
   },
 ];

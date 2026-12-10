@@ -1,0 +1,470 @@
+import electronBuildCmdRaw from '../../electron/BUILD_PORTABLE_EXE.cmd?raw';
+import electronMainCjsRaw from '../../electron/main.cjs?raw';
+import electronPackageJsonRaw from '../../electron/package.json?raw';
+import electronPreloadCjsRaw from '../../electron/preload.cjs?raw';
+import electronReadmeRaw from '../../electron/README_EXE_BUILD.txt?raw';
+import { createZipArchiveBlob, ZipEntryInput } from './simpleZip';
+
+export interface OfflineHtmlSeedPayload {
+  seedId: string;
+  createdAt: string;
+  includeData: boolean;
+  storage: Record<string, string>;
+}
+
+export interface OfflineHtmlExportResult {
+  filename: string;
+  includedData: boolean;
+  storageKeyCount: number;
+  recordSummary: {
+    pending: number;
+    archive: number;
+    backups: number;
+  };
+  sizeBytes: number;
+}
+
+const OFFLINE_SEED_APPLIED_KEY = 'gaadidispatch_offline_applied_seed_id';
+
+declare global {
+  interface Window {
+    __GD_STANDALONE_OFFLINE__?: boolean;
+  }
+}
+
+export function isRunningStandaloneOfflineHtml(): boolean {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+  return (
+    window.__GD_STANDALONE_OFFLINE__ === true ||
+    window.location.protocol === 'file:' ||
+    Boolean(document.querySelector('meta[name="gd-standalone-offline"]'))
+  );
+}
+
+function collectWorkspaceStorageSnapshot(): {
+  storage: Record<string, string>;
+  recordSummary: { pending: number; archive: number; backups: number };
+} {
+  const storage: Record<string, string> = {};
+  const recordSummary = { pending: 0, archive: 0, backups: 0 };
+
+  if (typeof window === 'undefined') {
+    return { storage, recordSummary };
+  }
+
+  for (let i = 0; i < window.localStorage.length; i += 1) {
+    const key = window.localStorage.key(i);
+    if (!key) continue;
+    if (key === OFFLINE_SEED_APPLIED_KEY) continue;
+    if (!key.startsWith('gaadidispatch_') && !key.startsWith('gaadi_')) continue;
+
+    const val = window.localStorage.getItem(key);
+    if (typeof val !== 'string') continue;
+    storage[key] = val;
+
+    try {
+      if (key === 'gaadidispatch_v16_cleaned') {
+        const parsed = JSON.parse(val);
+        if (Array.isArray(parsed)) recordSummary.pending = parsed.length;
+      } else if (key === 'gaadidispatch_v16_archive') {
+        const parsed = JSON.parse(val);
+        if (Array.isArray(parsed)) recordSummary.archive = parsed.length;
+      } else if (key === 'gaadidispatch_v16_backups') {
+        const parsed = JSON.parse(val);
+        if (Array.isArray(parsed)) recordSummary.backups = parsed.length;
+      }
+    } catch {
+      // Ignore parse counts safely
+    }
+  }
+
+  return { storage, recordSummary };
+}
+
+function escapeJsonForHtmlScript(payload: OfflineHtmlSeedPayload): string {
+  return JSON.stringify(payload)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026');
+}
+
+function buildPristineHtmlFromCurrentStandaloneDom(): string {
+  if (typeof document === 'undefined') {
+    throw new Error('Document unavailable for offline HTML reconstruction.');
+  }
+  const bundleScriptEl = document.querySelector('script[data-gd-bundle="1"]');
+  const bundleJs = bundleScriptEl?.textContent || '';
+  if (!bundleJs.trim()) {
+    throw new Error('Standalone bundle script DOM mein nahi mila.');
+  }
+
+  const headParts: string[] = [];
+  const headChildren = Array.from(document.head.children);
+  headChildren.forEach((el) => {
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'meta' || tag === 'title') {
+      headParts.push(`    ${el.outerHTML}`);
+    } else if (tag === 'link') {
+      const rel = (el.getAttribute('rel') || '').toLowerCase();
+      if (rel !== 'modulepreload' && rel !== 'manifest') {
+        headParts.push(`    ${el.outerHTML}`);
+      }
+    } else if (tag === 'style') {
+      headParts.push(`    ${el.outerHTML}`);
+    } else if (tag === 'script' && el.id === 'gd-offline-boot') {
+      headParts.push(`    ${el.outerHTML}`);
+    }
+  });
+
+  const hasOfflineMeta = Boolean(document.querySelector('meta[name="gd-standalone-offline"]'));
+  if (!hasOfflineMeta) {
+    headParts.push('    <meta name="gd-standalone-offline" content="1" />');
+  }
+  const hasBootScript = Boolean(document.getElementById('gd-offline-boot'));
+  if (!hasBootScript) {
+    headParts.push(
+      '    <script id="gd-offline-boot">window.__GD_STANDALONE_OFFLINE__ = true;</script>'
+    );
+  }
+
+  const safeBundleJs = bundleJs
+    .replace(/<\/script/gi, '\\x3c/script')
+    .replace(/<script/gi, '\\x3cscript')
+    .replace(/<!--/g, '\\x3c!--');
+
+  return [
+    '<!doctype html>',
+    '<html lang="en">',
+    '  <head>',
+    ...headParts,
+    '  </head>',
+    '  <body class="bg-slate-50 text-slate-900 antialiased">',
+    '    <div id="root"></div>',
+    `    <script data-gd-bundle="1">\n${safeBundleJs}\n    </script>`,
+    '  </body>',
+    '</html>',
+  ].join('\n');
+}
+
+async function loadBaseStandaloneHtmlTemplate(): Promise<string> {
+  if (isRunningStandaloneOfflineHtml() && document.querySelector('script[data-gd-bundle="1"]')) {
+    return buildPristineHtmlFromCurrentStandaloneDom();
+  }
+
+  const res = await fetch('/gaadidispatch-offline.html', { cache: 'no-store' });
+  if (!res.ok) {
+    throw new Error(
+      `Offline HTML bundle load nahi hua (HTTP ${res.status}). App rebuild karke dobara try karein.`
+    );
+  }
+  const text = await res.text();
+  if (
+    !text.includes('gd-standalone-offline') ||
+    !text.includes('data-gd-bundle="1"') ||
+    !text.includes('<div id="root"></div>')
+  ) {
+    throw new Error(
+      'Offline single-file HTML bundle abhi build nahi hua hai. Kripya build run karke dubara try karein.'
+    );
+  }
+  return text;
+}
+
+function getDateStamp(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const hh = String(now.getHours()).padStart(2, '0');
+  const mm = String(now.getMinutes()).padStart(2, '0');
+  return `${y}${m}${d}_${hh}${mm}`;
+}
+
+function toCrlf(text: string): string {
+  return text.replace(/\r?\n/g, '\r\n');
+}
+
+function triggerBlobDownload(blob: Blob, filename: string): void {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 2000);
+}
+
+async function buildStandaloneOfflineHtmlDocument(includeCurrentData: boolean): Promise<{
+  html: string;
+  storageKeyCount: number;
+  recordSummary: { pending: number; archive: number; backups: number };
+}> {
+  let html = await loadBaseStandaloneHtmlTemplate();
+
+  // Strip any previously embedded offline seed before writing fresh seed
+  html = html.replace(
+    /<script\b[^>]*id=["']gd-offline-seed["'][^>]*>[\s\S]*?<\/script>\s*/gi,
+    ''
+  );
+
+  const { storage, recordSummary } = includeCurrentData
+    ? collectWorkspaceStorageSnapshot()
+    : { storage: {}, recordSummary: { pending: 0, archive: 0, backups: 0 } };
+
+  const storageKeyCount = Object.keys(storage).length;
+
+  if (includeCurrentData && storageKeyCount > 0) {
+    const seedPayload: OfflineHtmlSeedPayload = {
+      seedId: `gd_seed_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      createdAt: new Date().toISOString(),
+      includeData: true,
+      storage,
+    };
+    const escapedJson = escapeJsonForHtmlScript(seedPayload);
+    const seedTag = `    <script id="gd-offline-seed" type="application/json">${escapedJson}</script>\n`;
+
+    if (html.includes('<script data-gd-bundle="1">')) {
+      html = html.replace(
+        '<script data-gd-bundle="1">',
+        () => `${seedTag}    <script data-gd-bundle="1">`
+      );
+    } else {
+      html = html.replace('</body>', () => `${seedTag}  </body>`);
+    }
+  }
+
+  return { html, storageKeyCount, recordSummary };
+}
+
+async function resolveAppIconPngBytes(): Promise<Uint8Array> {
+  if (typeof window !== 'undefined' && window.location.protocol !== 'file:') {
+    try {
+      const res = await fetch('/pwa-512x512.png', { cache: 'no-store' });
+      if (res.ok) {
+        const buf = await res.arrayBuffer();
+        if (buf.byteLength > 100) return new Uint8Array(buf);
+      }
+    } catch {
+      // Fallback cleanly to canvas-generated PNG below
+    }
+  }
+
+  if (typeof document !== 'undefined') {
+    const appleLink = document.querySelector('link[rel="apple-touch-icon"]') as HTMLLinkElement | null;
+    if (appleLink?.href?.startsWith('data:image/png;base64,')) {
+      try {
+        const b64 = appleLink.href.split(',')[1] || '';
+        const bin = atob(b64);
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+        if (bytes.byteLength > 100) return bytes;
+      } catch {
+        // Ignore
+      }
+    }
+
+    try {
+      const canvas = document.createElement('canvas');
+      canvas.width = 512;
+      canvas.height = 512;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#1e3a8a';
+        ctx.fillRect(0, 0, 512, 512);
+        ctx.fillStyle = '#0ea5e9';
+        ctx.fillRect(36, 36, 440, 440);
+        ctx.fillStyle = '#1e3a8a';
+        ctx.fillRect(52, 52, 408, 408);
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 190px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('GD', 256, 266);
+        const blob = await new Promise<Blob | null>((resolve) =>
+          canvas.toBlob((b) => resolve(b), 'image/png')
+        );
+        if (blob) {
+          return new Uint8Array(await blob.arrayBuffer());
+        }
+      }
+    } catch {
+      // Fallback empty handled cleanly
+    }
+  }
+
+  return new Uint8Array(0);
+}
+
+export async function exportExactOfflineHtmlApp(options: {
+  includeCurrentData: boolean;
+}): Promise<OfflineHtmlExportResult> {
+  const { html, storageKeyCount, recordSummary } = await buildStandaloneOfflineHtmlDocument(
+    options.includeCurrentData
+  );
+
+  const stamp = getDateStamp();
+  const filename = options.includeCurrentData
+    ? `GaadiDispatch_Offline_With_Data_${stamp}.html`
+    : `GaadiDispatch_Offline_App_${stamp}.html`;
+
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+  triggerBlobDownload(blob, filename);
+
+  return {
+    filename,
+    includedData: options.includeCurrentData,
+    storageKeyCount,
+    recordSummary,
+    sizeBytes: blob.size,
+  };
+}
+
+export async function exportWindowsPortableLauncherKit(options: {
+  includeCurrentData: boolean;
+}): Promise<OfflineHtmlExportResult> {
+  const { html, storageKeyCount, recordSummary } = await buildStandaloneOfflineHtmlDocument(
+    options.includeCurrentData
+  );
+
+  const cmdScript = toCrlf(`@echo off
+setlocal enableextensions
+set "APP_DIR=%~dp0"
+if "%APP_DIR:~-1%"=="\\" set "APP_DIR=%APP_DIR:~0,-1%"
+set "HTML_FILE=%APP_DIR%\\GaadiDispatch_Offline.html"
+set "DATA_DIR=%APP_DIR%\\GaadiDispatch_Data"
+
+if not exist "%HTML_FILE%" (
+  echo [ERROR] GaadiDispatch_Offline.html missing in "%APP_DIR%".
+  pause
+  exit /b 1
+)
+
+if not exist "%DATA_DIR%" mkdir "%DATA_DIR%"
+
+set "URL_PATH=%HTML_FILE:\\=/%"
+set "APP_URL=file:///%URL_PATH%"
+
+set "BROWSER_EXE="
+if exist "%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe" set "BROWSER_EXE=%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe"
+if not defined BROWSER_EXE if exist "%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe" set "BROWSER_EXE=%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe"
+if not defined BROWSER_EXE if exist "%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER_EXE=%ProgramFiles%\\Google\\Chrome\\Application\\chrome.exe"
+if not defined BROWSER_EXE if exist "%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER_EXE=%ProgramFiles(x86)%\\Google\\Chrome\\Application\\chrome.exe"
+if not defined BROWSER_EXE if exist "%LocalAppData%\\Google\\Chrome\\Application\\chrome.exe" set "BROWSER_EXE=%LocalAppData%\\Google\\Chrome\\Application\\chrome.exe"
+
+if defined BROWSER_EXE (
+  start "" "%BROWSER_EXE%" --app="%APP_URL%" --user-data-dir="%DATA_DIR%" --no-first-run --disable-default-apps
+) else (
+  start "" "%HTML_FILE%"
+)
+endlocal
+`);
+
+  const shortcutVbs = toCrlf(`Set fso = CreateObject("Scripting.FileSystemObject")
+Set shell = CreateObject("WScript.Shell")
+baseDir = fso.GetParentFolderName(WScript.ScriptFullName)
+cmdPath = fso.BuildPath(baseDir, "Start_GaadiDispatch_Portable.cmd")
+desktopPath = shell.SpecialFolders("Desktop")
+lnkPath = fso.BuildPath(desktopPath, "GaadiDispatch Portable.lnk")
+
+Set shortcut = shell.CreateShortcut(lnkPath)
+shortcut.TargetPath = cmdPath
+shortcut.WorkingDirectory = baseDir
+shortcut.WindowStyle = 7
+shortcut.Description = "GaadiDispatch Portable Offline Dispatch App"
+
+edge32 = shell.ExpandEnvironmentStrings("%ProgramFiles(x86)%\\Microsoft\\Edge\\Application\\msedge.exe")
+edge64 = shell.ExpandEnvironmentStrings("%ProgramFiles%\\Microsoft\\Edge\\Application\\msedge.exe")
+If fso.FileExists(edge32) Then
+  shortcut.IconLocation = edge32 & ",0"
+ElseIf fso.FileExists(edge64) Then
+  shortcut.IconLocation = edge64 & ",0"
+End If
+shortcut.Save
+
+MsgBox "Desktop par 'GaadiDispatch Portable' shortcut ban gaya hai!" & vbCrLf & "Ab aap sidhe Desktop icon se bina install aur bina internet app khol sakte hain.", 64, "GaadiDispatch Portable"
+`);
+
+  const readmeTxt = toCrlf(`GaadiDispatch — Windows Portable Launcher Kit (Zero-Install)
+=============================================================
+
+Features:
+- Bina kisi installation aur bina internet ke Windows 10/11 PC par chalta hai.
+- Software jaisi dedicated App Window me khulta hai (bina browser tabs/address bar).
+- Aapka saara workspace data isi folder ke andar "GaadiDispatch_Data" me save rahta hai
+  (normal browser cache/history delete karne par bhi data safe rahta hai!).
+
+Kaise Chalayein:
+1. Is ZIP file par right-click karke "Extract All..." karein (jaise D:\\GaadiDispatch_Portable\\ ya Pendrive).
+2. Extract kiye folder me "Start_GaadiDispatch_Portable.cmd" par double-click karein.
+3. (Optional) Desktop par icon banane ke liye "Create_Desktop_Shortcut.vbs" par double-click karein.
+
+Data Transfer / Backup Tip:
+- Poore extracted folder (jisme GaadiDispatch_Data folder hai) ko USB Pendrive ya doosre PC par
+  copy karne se aapka saara saved data bhi wahan saath transfer ho jayega.
+`);
+
+  const stamp = getDateStamp();
+  const rootFolder = 'GaadiDispatch_Windows_Portable';
+  const blob = await createZipArchiveBlob([
+    { path: `${rootFolder}/Start_GaadiDispatch_Portable.cmd`, data: cmdScript },
+    { path: `${rootFolder}/Create_Desktop_Shortcut.vbs`, data: shortcutVbs },
+    { path: `${rootFolder}/GaadiDispatch_Offline.html`, data: html },
+    { path: `${rootFolder}/README_Windows_Portable.txt`, data: readmeTxt },
+  ]);
+
+  const filename = options.includeCurrentData
+    ? `GaadiDispatch_Windows_Portable_With_Data_${stamp}.zip`
+    : `GaadiDispatch_Windows_Portable_${stamp}.zip`;
+
+  triggerBlobDownload(blob, filename);
+
+  return {
+    filename,
+    includedData: options.includeCurrentData,
+    storageKeyCount,
+    recordSummary,
+    sizeBytes: blob.size,
+  };
+}
+
+export async function exportPortableExeBuilderKit(options: {
+  includeCurrentData: boolean;
+}): Promise<OfflineHtmlExportResult> {
+  const [{ html, storageKeyCount, recordSummary }, iconBytes] = await Promise.all([
+    buildStandaloneOfflineHtmlDocument(options.includeCurrentData),
+    resolveAppIconPngBytes(),
+  ]);
+
+  const entries: ZipEntryInput[] = [
+    { path: 'GaadiDispatch_EXE_Builder/main.cjs', data: electronMainCjsRaw },
+    { path: 'GaadiDispatch_EXE_Builder/preload.cjs', data: electronPreloadCjsRaw },
+    { path: 'GaadiDispatch_EXE_Builder/package.json', data: electronPackageJsonRaw },
+    { path: 'GaadiDispatch_EXE_Builder/BUILD_PORTABLE_EXE.cmd', data: toCrlf(electronBuildCmdRaw) },
+    { path: 'GaadiDispatch_EXE_Builder/README_EXE_BUILD.txt', data: toCrlf(electronReadmeRaw) },
+    { path: 'GaadiDispatch_EXE_Builder/app.html', data: html },
+  ];
+
+  if (iconBytes.byteLength > 100) {
+    entries.push({
+      path: 'GaadiDispatch_EXE_Builder/icon.png',
+      data: iconBytes,
+    });
+  }
+
+  const blob = await createZipArchiveBlob(entries);
+  const stamp = getDateStamp();
+  const filename = options.includeCurrentData
+    ? `GaadiDispatch_EXE_Builder_With_Data_${stamp}.zip`
+    : `GaadiDispatch_EXE_Builder_Kit_${stamp}.zip`;
+
+  triggerBlobDownload(blob, filename);
+
+  return {
+    filename,
+    includedData: options.includeCurrentData,
+    storageKeyCount,
+    recordSummary,
+    sizeBytes: blob.size,
+  };
+}

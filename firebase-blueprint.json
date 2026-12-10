@@ -24,8 +24,18 @@
         },
         "role": {
           "type": "string",
-          "enum": ["operator", "admin"],
+          "enum": ["operator", "supervisor", "admin"],
           "description": "Application role."
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["active", "disabled"],
+          "description": "Account activation status controlled by Admin."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last sign-in."
         },
         "createdAt": {
           "type": "string",
@@ -148,6 +158,17 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["shardType", "shardIndex", "itemCount", "payloadJson", "updatedBy", "createdAt", "updatedAt"]
+    },
+    "AppAuthPolicy": {
+      "title": "AppAuthPolicy",
+      "description": "Non-PII global startup login lock policy controlled by verified Admin across all browsers and mobile devices.",
+      "type": "object",
+      "properties": {
+        "requireLoginOnStartup": { "type": "boolean" },
+        "updatedBy": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["requireLoginOnStartup", "updatedBy", "updatedAt"]
     }
   },
   "firestore": {
@@ -165,11 +186,15 @@
     },
     "/workspaces/{workspaceId}/shards/{shardId}": {
       "schema": { "$ref": "#/entities/WorkspaceShard" },
-      "description": "Deterministic sharded sync documents (pending_0..N, archive_0..N, meta_0)."
+      "description": "Deterministic sharded sync documents (pending_0..N, archive_0..N, meta_0..4)."
     },
     "/workspaceInvites/{joinCode}": {
       "schema": { "$ref": "#/entities/WorkspaceInvite" },
       "description": "Secret join-code lookup (get-only, zero PII, list disabled) to link multiple PCs."
+    },
+    "/appSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/AppAuthPolicy" },
+      "description": "Global non-PII app settings (authPolicy document only) managed by Admin."
     }
   }
 }

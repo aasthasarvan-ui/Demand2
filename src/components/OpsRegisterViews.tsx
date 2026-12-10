@@ -31,6 +31,7 @@ import {
   buildDailyDispatchRegister,
   buildPartialReducedMaterialRows,
   formatDisplayDateTime,
+  getDemandMetaEntry,
 } from '../utils/demandEngine';
 import {
   buildBatchBackorderSummaryText,
@@ -904,12 +905,13 @@ export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
   const freightSummary = useMemo(() => {
     const activeIds = new Set<string>();
     for (const r of archive) {
-      if (r.demandId) activeIds.add(r.demandId);
+      const did = (r.demandId || '').trim().toUpperCase();
+      if (did) activeIds.add(did);
     }
     let totalFreight = 0;
     let truckCount = 0;
     activeIds.forEach((id) => {
-      const amt = Number(demandMeta[id]?.freightAmount) || 0;
+      const amt = Number(getDemandMetaEntry(demandMeta, id)?.freightAmount) || 0;
       if (amt > 0) {
         totalFreight += amt;
         truckCount += 1;
@@ -1194,7 +1196,7 @@ export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
       {subTab === 'dashboard' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* Route-Wise Dispatch vs Pending Progress */}
-          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+          <div className="min-w-0 bg-white border border-slate-200 rounded-lg p-4 space-y-3">
             <div className="flex items-center justify-between border-b border-slate-200 pb-2">
               <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-800">
                 Route-Wise Dispatched vs Pending Progress
@@ -1241,7 +1243,7 @@ export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
           </div>
 
           {/* Distribution Channel-Wise Split */}
-          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+          <div className="min-w-0 bg-white border border-slate-200 rounded-lg p-4 space-y-3">
             <div className="flex items-center justify-between border-b border-slate-200 pb-2">
               <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-800">
                 Distribution Channel-Wise Dispatch vs Pending

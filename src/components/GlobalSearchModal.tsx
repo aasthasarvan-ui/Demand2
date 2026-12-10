@@ -134,7 +134,7 @@ export const GlobalSearchModal: React.FC<GlobalSearchModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="bg-white border border-slate-200 rounded-lg shadow-xl max-w-2xl w-full overflow-hidden"
+        className="bg-white border border-slate-200 rounded-lg shadow-xl max-w-2xl w-full max-h-[86vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-4 py-3 border-b border-slate-200 flex items-center gap-3">

@@ -10,6 +10,8 @@ import {
   DispatchChannel,
   DockStageId,
   FgDeductionMode,
+  FgDiffChangeItem,
+  FgDiffSummary,
   FgProductionReceipt,
   FgStockItem,
   FreightSettlementRow,
@@ -50,9 +52,11 @@ import {
   extractAgency,
   formatDisplayDate,
   formatDisplayDateTime,
+  getDemandMetaEntry,
   localDateIso,
   normalizeDateIso,
   normalizeSkuKey,
+  parseFlexibleDateTimeMs,
   parseUnitWeightKg,
   routeMatches,
 } from './demandEngine';
@@ -68,8 +72,11 @@ export const DEFAULT_WORKSPACE_OPS_CONFIG: WorkspaceOpsConfig = {
   milkRunTemplates: [],
   activityLog: [],
   gateQueue: [],
+  partyRouteMaster: [],
   supervisorPin: '',
   fgBaselineAt: '',
+  billingSkuRates: {},
+  partyBillingDetails: {},
 };
 
 export function createEmptyWorkspaceOpsConfig(): WorkspaceOpsConfig {
@@ -84,8 +91,11 @@ export function createEmptyWorkspaceOpsConfig(): WorkspaceOpsConfig {
     milkRunTemplates: [],
     activityLog: [],
     gateQueue: [],
+    partyRouteMaster: [],
     supervisorPin: '',
     fgBaselineAt: '',
+    billingSkuRates: {},
+    partyBillingDetails: {},
   };
 }
 
@@ -320,6 +330,34 @@ export function buildLiveFgBalanceRows(params: {
     }
   }
 
+  // Determine whether currentMatrix is ALREADY accounted for inside fresh FG snapshot or SAP Punched
+  const curMatrixMs = params.currentMatrix
+    ? parseFlexibleDateTimeMs(params.currentMatrix.dateTime)
+    : null;
+  const globalBaselineMs = parseFlexibleDateTimeMs(params.fgBaselineAt);
+  const skuCutoffMs = new Map<string, number>();
+  for (const item of effectiveFg) {
+    const norm = normalizeSkuKey(item.materialCode || '');
+    if (!norm) continue;
+    const itemMs = parseFlexibleDateTimeMs(item.updatedAt);
+    if (itemMs !== null) {
+      const prev = skuCutoffMs.get(norm);
+      if (prev === undefined || itemMs > prev) {
+        skuCutoffMs.set(norm, itemMs);
+      }
+    }
+  }
+  let currentMatrixIsPunched = false;
+  if (params.currentMatrix && !params.currentMatrix.isMultiDemand) {
+    const curIdUp = params.currentMatrix.demandId.trim().toUpperCase();
+    currentMatrixIsPunched = params.archive.some(
+      (r) =>
+        r.demandId.trim().toUpperCase() === curIdUp &&
+        (Boolean((r.sapObdNo || '').trim()) ||
+          (r.status || '').trim().toUpperCase().includes('PUNCHED'))
+    );
+  }
+
   const rows: LiveFgBalanceRow[] = [];
   const slocMap = params.materialSlocs || {};
   metaByNorm.forEach((meta, norm) => {
@@ -329,13 +367,31 @@ export function buildLiveFgBalanceRows(params: {
     const committed = committedMap.get(norm) || 0;
     const otherCommitted = otherCommittedMap.get(norm) || 0;
     const currentDemandQty = currentDemandByNorm.get(norm) || 0;
+
+    const itemCutoff = skuCutoffMs.get(norm);
+    const effectiveCutoffMs =
+      globalBaselineMs !== null && itemCutoff !== undefined
+        ? Math.max(globalBaselineMs, itemCutoff)
+        : itemCutoff !== undefined
+        ? itemCutoff
+        : globalBaselineMs;
+    const isCurrentPreBaseline =
+      effectiveCutoffMs !== null && curMatrixMs !== null && curMatrixMs < effectiveCutoffMs;
+    const isExcludedByMode =
+      params.fgDeductionMode === 'NONE' ||
+      (params.fgDeductionMode === 'UNPUNCHED' && currentMatrixIsPunched);
+    const activeCurDemandQty =
+      isCurrentPreBaseline || isExcludedByMode ? 0 : currentDemandQty;
+
     const availForCurrentDemand = Math.max(0, livePhysical - otherCommitted);
-    const balanceAfterCurrentDemand = availForCurrentDemand - currentDemandQty;
-    const currentDemandShortQty = Math.max(0, currentDemandQty - availForCurrentDemand);
     const readyAvailable =
-      currentDemandQty > 0
-        ? Math.max(0, availForCurrentDemand - currentDemandQty)
+      activeCurDemandQty > 0
+        ? Math.max(0, availForCurrentDemand - activeCurDemandQty)
         : Math.max(0, livePhysical - committed);
+    const balanceAfterCurrentDemand =
+      activeCurDemandQty > 0 ? availForCurrentDemand - activeCurDemandQty : readyAvailable;
+    const currentDemandShortQty =
+      activeCurDemandQty > 0 ? Math.max(0, activeCurDemandQty - availForCurrentDemand) : 0;
     const pendingAll = pendingByNorm.get(norm) || 0;
     const pipe = pipeByNorm.get(norm);
     const pipelineExpected = pipe?.qty || 0;
@@ -574,6 +630,108 @@ export function computePendingDiff(
     addedQty,
     removedQty,
     netDeltaQty,
+    items,
+  };
+}
+
+export function buildFgDiffSummary(params: {
+  prevItems: FgStockItem[];
+  nextItems: FgStockItem[];
+  fileName: string;
+  fileTimestampIso: string;
+  skippedOtherPlantCount?: number;
+  skippedOtherSlocCount?: number;
+}): FgDiffSummary | null {
+  const { prevItems, nextItems, fileName, fileTimestampIso } = params;
+  if (!prevItems || prevItems.length === 0) return null;
+
+  const prevMap = new Map<string, FgStockItem>();
+  let prevTotalBags = 0;
+  for (const item of prevItems) {
+    const k = normalizeSkuKey(item.materialCode) || item.materialCode.trim().toUpperCase();
+    const qty = Math.max(0, Number(item.stockQty) || 0);
+    prevTotalBags += qty;
+    const prev = prevMap.get(k);
+    if (!prev) prevMap.set(k, { ...item, stockQty: qty });
+    else prev.stockQty += qty;
+  }
+
+  const nextMap = new Map<string, FgStockItem>();
+  let newTotalBags = 0;
+  for (const item of nextItems) {
+    const k = normalizeSkuKey(item.materialCode) || item.materialCode.trim().toUpperCase();
+    const qty = Math.max(0, Number(item.stockQty) || 0);
+    newTotalBags += qty;
+    const prev = nextMap.get(k);
+    if (!prev) nextMap.set(k, { ...item, stockQty: qty });
+    else prev.stockQty += qty;
+  }
+
+  const items: FgDiffChangeItem[] = [];
+  let addedSkuCount = 0;
+  let removedSkuCount = 0;
+  let increasedCount = 0;
+  let decreasedCount = 0;
+
+  nextMap.forEach((nextItem, key) => {
+    const prevItem = prevMap.get(key);
+    if (!prevItem) {
+      addedSkuCount += 1;
+      items.push({
+        kind: 'ADDED',
+        materialCode: nextItem.materialCode,
+        productDescription: nextItem.productDescription,
+        prevQty: 0,
+        newQty: nextItem.stockQty,
+        deltaQty: nextItem.stockQty,
+        batchOrLocation: nextItem.batchOrLocation,
+      });
+    } else if (nextItem.stockQty !== prevItem.stockQty) {
+      const delta = nextItem.stockQty - prevItem.stockQty;
+      if (delta > 0) increasedCount += 1;
+      else decreasedCount += 1;
+      items.push({
+        kind: delta > 0 ? 'INCREASED' : 'DECREASED',
+        materialCode: nextItem.materialCode,
+        productDescription: nextItem.productDescription,
+        prevQty: prevItem.stockQty,
+        newQty: nextItem.stockQty,
+        deltaQty: delta,
+        batchOrLocation: nextItem.batchOrLocation,
+      });
+    }
+  });
+
+  prevMap.forEach((prevItem, key) => {
+    if (!nextMap.has(key)) {
+      removedSkuCount += 1;
+      items.push({
+        kind: 'REMOVED',
+        materialCode: prevItem.materialCode,
+        productDescription: prevItem.productDescription,
+        prevQty: prevItem.stockQty,
+        newQty: 0,
+        deltaQty: -prevItem.stockQty,
+        batchOrLocation: prevItem.batchOrLocation,
+      });
+    }
+  });
+
+  items.sort((a, b) => Math.abs(b.deltaQty) - Math.abs(a.deltaQty));
+
+  return {
+    comparedAtIso: new Date().toISOString(),
+    fileTimestampIso,
+    fileName,
+    prevTotalBags,
+    newTotalBags,
+    netDeltaBags: newTotalBags - prevTotalBags,
+    addedSkuCount,
+    removedSkuCount,
+    increasedCount,
+    decreasedCount,
+    skippedOtherPlantCount: params.skippedOtherPlantCount || 0,
+    skippedOtherSlocCount: params.skippedOtherSlocCount || 0,
     items,
   };
 }
@@ -1879,7 +2037,7 @@ export function buildShiftHandoverText(params: {
   >();
   for (const r of params.archive) {
     let d = demandsMap.get(r.demandId);
-    const meta = params.demandMeta[r.demandId];
+    const meta = getDemandMetaEntry(params.demandMeta, r.demandId);
     const linePunched =
       Boolean(r.sapObdNo?.trim()) ||
       (r.status || '').trim().toUpperCase().startsWith('SAP PUNCHED');
@@ -2273,56 +2431,105 @@ export function buildBatchBackorderSummaryText(rows: PartialMaterialRow[]): stri
    13. SAP VL06O / BILLING EXCEL AUTO-RECONCILER
    ========================================================= */
 
+function normalizeSapDocKey(val: string | number | null | undefined): string {
+  const up = String(val ?? '').trim().toUpperCase();
+  if (!up) return '';
+  if (/^\d+$/.test(up)) {
+    return up.replace(/^0+/, '') || '0';
+  }
+  return up;
+}
+
+function parseObdTokenSet(raw: string | undefined): Set<string> {
+  const out = new Set<string>();
+  const parts = String(raw || '')
+    .split(/[,;\s/]+/)
+    .map((p) => normalizeSapDocKey(p))
+    .filter(Boolean);
+  for (const p of parts) out.add(p);
+  return out;
+}
+
 export function reconcileSapBillingAgainstArchive(
   sapLines: SapBillingExcelLine[],
   archive: ArchiveRecord[],
-  fileName: string
+  fileName: string,
+  meta?: {
+    detectedQtyHeader?: string;
+    detectedSoHeader?: string;
+    detectedObdHeader?: string;
+    detectedMatHeader?: string;
+  }
 ): SapBillingReconcileResult {
-  const bySoMat = new Map<string, { obds: Set<string>; qty: number }>();
-  const bySo = new Map<string, { obds: Set<string>; qty: number }>();
-  const byDrMat = new Map<string, { obds: Set<string>; qty: number }>();
-
-  const matchedRowIndices = new Set<number>();
-
-  for (const s of sapLines) {
-    const so = (s.salesOrder || '').trim().toUpperCase();
-    const dr = (s.drCode || '').trim().toUpperCase();
-    const normMat = normalizeSkuKey(s.materialCode);
-    const obd = (s.obdNo || '').trim().toUpperCase();
-    const qty = Math.max(0, Number(s.billedQty) || 0);
-
-    if (so && normMat) {
-      const k = `${so}||${normMat}`;
-      const prev = bySoMat.get(k) || { obds: new Set<string>(), qty: 0 };
-      if (obd) prev.obds.add(obd);
-      prev.qty += qty;
-      bySoMat.set(k, prev);
-    }
-    if (so) {
-      const prev = bySo.get(so) || { obds: new Set<string>(), qty: 0 };
-      if (obd) prev.obds.add(obd);
-      prev.qty += qty;
-      bySo.set(so, prev);
-    }
-    if (dr && normMat) {
-      const k = `${dr}||${normMat}`;
-      const prev = byDrMat.get(k) || { obds: new Set<string>(), qty: 0 };
-      if (obd) prev.obds.add(obd);
-      prev.qty += qty;
-      byDrMat.set(k, prev);
-    }
+  interface SapDeliveryBucket {
+    id: number;
+    obdNo: string;
+    normObd: string;
+    normSo: string;
+    normDr: string;
+    normMat: string;
+    normVeh: string;
+    totalQty: number;
+    remainingQty: number;
+    rowIndices: number[];
+    consumed: boolean;
   }
 
-  // Group archive by demandId and also aggregate per SO+Material inside each demand
+  // Group SAP lines into per-delivery (OBD + SO + Material) buckets so two partial deliveries
+  // on the same Sales Order (e.g. 180 on Truck A + 20 on Truck B) are NOT blindly summed into 200!
+  const deliveryBucketMap = new Map<string, SapDeliveryBucket>();
+  const sapHasMaterialCodes = sapLines.some((s) => Boolean(normalizeSkuKey(s.materialCode)));
+
+  sapLines.forEach((s, idx) => {
+    const obd = (s.obdNo || '').trim().toUpperCase();
+    const normObd = normalizeSapDocKey(obd);
+    const normSo = normalizeSapDocKey(s.salesOrder);
+    const normDr = normalizeSapDocKey(s.drCode);
+    const normMat = normalizeSkuKey(s.materialCode);
+    const normVeh = (s.vehicleNo || '').trim().toUpperCase().replace(/\s+/g, '');
+    const qty = Math.max(0, Number(s.billedQty) || 0);
+
+    // Group rows belonging to the exact same OBD + SO + Material (e.g. batch split lines inside 1 delivery)
+    const bucketKey = `${normObd || `ROW_${idx}`}||${normSo}||${normDr}||${normMat}`;
+    let bucket = deliveryBucketMap.get(bucketKey);
+    if (!bucket) {
+      bucket = {
+        id: deliveryBucketMap.size,
+        obdNo: obd,
+        normObd,
+        normSo,
+        normDr,
+        normMat,
+        normVeh,
+        totalQty: qty,
+        remainingQty: qty,
+        rowIndices: [idx],
+        consumed: false,
+      };
+      deliveryBucketMap.set(bucketKey, bucket);
+    } else {
+      bucket.totalQty += qty;
+      bucket.remainingQty += qty;
+      bucket.rowIndices.push(idx);
+      if (!bucket.normVeh && normVeh) bucket.normVeh = normVeh;
+    }
+  });
+
+  const allBuckets = Array.from(deliveryBucketMap.values());
+  const matchedRowIndices = new Set<number>();
+
+  // Group archive by demandId and aggregate per SO+Material inside each demand
   const demandBuckets = new Map<
     string,
     {
       demandId: string;
       vehicleNo: string;
+      normVeh: string;
       colorCode: string;
       route: string;
       status: string;
       existingObd: string;
+      existingObdSet: Set<string>;
       records: ArchiveRecord[];
     }
   >();
@@ -2332,31 +2539,45 @@ export function reconcileSapBillingAgainstArchive(
     if (!did) continue;
     let b = demandBuckets.get(did);
     if (!b) {
+      const existingObd = rec.sapObdNo || '';
       b = {
         demandId: did,
         vehicleNo: rec.vehicleNo,
+        normVeh: (rec.vehicleNo || '').trim().toUpperCase().replace(/\s+/g, ''),
         colorCode: rec.colorCode,
         route: rec.route,
         status: rec.status || 'Planned',
-        existingObd: rec.sapObdNo || '',
+        existingObd,
+        existingObdSet: parseObdTokenSet(existingObd),
         records: [],
       };
       demandBuckets.set(did, b);
     }
-    if (rec.sapObdNo && !b.existingObd) b.existingObd = rec.sapObdNo;
+    if (rec.sapObdNo) {
+      if (!b.existingObd) b.existingObd = rec.sapObdNo;
+      parseObdTokenSet(rec.sapObdNo).forEach((tok) => b!.existingObdSet.add(tok));
+    }
     b.records.push(rec);
   }
 
-  const matchedKeysUsed = new Set<string>();
+  // Prioritize demands that already have an existing OBD punched so they claim their exact OBD first
+  const orderedDemands = Array.from(demandBuckets.values()).sort((a, b) => {
+    const aHas = a.existingObdSet.size > 0 ? 1 : 0;
+    const bHas = b.existingObdSet.size > 0 ? 1 : 0;
+    return bHas - aHas;
+  });
+
   const demandMatches: SapBillingDemandMatch[] = [];
   const mismatches: SapBillingQtyMismatch[] = [];
 
-  demandBuckets.forEach((b) => {
+  orderedDemands.forEach((b) => {
     const lineGroups = new Map<
       string,
       {
         salesOrder: string;
+        normSo: string;
         drCode: string;
+        normDr: string;
         partyName: string;
         materialCode: string;
         productDescription: string;
@@ -2367,14 +2588,18 @@ export function reconcileSapBillingAgainstArchive(
 
     for (const r of b.records) {
       const so = (r.salesOrder || '').trim().toUpperCase();
+      const normSo = normalizeSapDocKey(so);
       const dr = (r.drCode || '').trim().toUpperCase();
+      const normDr = normalizeSapDocKey(dr);
       const normMat = normalizeSkuKey(r.materialCode);
-      const gk = `${so}||${dr}||${normMat}`;
+      const gk = `${normSo}||${normDr}||${normMat}`;
       const existing = lineGroups.get(gk);
       if (!existing) {
         lineGroups.set(gk, {
           salesOrder: so,
+          normSo,
           drCode: dr,
+          normDr,
           partyName: r.partyName,
           materialCode: r.materialCode,
           productDescription: r.productDescription,
@@ -2394,42 +2619,120 @@ export function reconcileSapBillingAgainstArchive(
 
     lineGroups.forEach((lg) => {
       totalPlanned += lg.plannedQty;
-      const soMatKey = lg.salesOrder && lg.normMat ? `${lg.salesOrder}||${lg.normMat}` : '';
-      const drMatKey = lg.drCode && lg.normMat ? `${lg.drCode}||${lg.normMat}` : '';
 
-      let hit: { obds: Set<string>; qty: number } | undefined;
-      if (soMatKey && bySoMat.has(soMatKey)) {
-        hit = bySoMat.get(soMatKey);
-        matchedKeysUsed.add(`SOMAT:${soMatKey}`);
-      } else if (lg.salesOrder && bySo.has(lg.salesOrder)) {
-        hit = bySo.get(lg.salesOrder);
-        matchedKeysUsed.add(`SO:${lg.salesOrder}`);
-      } else if (drMatKey && byDrMat.has(drMatKey)) {
-        hit = byDrMat.get(drMatKey);
-        matchedKeysUsed.add(`DRMAT:${drMatKey}`);
+      // 1. Find candidate unconsumed SAP delivery buckets for this exact line
+      let candidates: SapDeliveryBucket[] = [];
+
+      if (lg.normSo && lg.normMat) {
+        candidates = allBuckets.filter(
+          (sb) => !sb.consumed && sb.normSo === lg.normSo && sb.normMat === lg.normMat
+        );
       }
 
-      if (hit) {
-        matchedLines += 1;
-        hit.obds.forEach((o) => obdsForDemand.add(o));
-        totalBilled += hit.qty;
-        if (hit.qty > 0 && hit.qty !== lg.plannedQty) {
-          anyMismatch = true;
-          mismatches.push({
-            demandId: b.demandId,
-            vehicleNo: b.vehicleNo,
-            colorCode: b.colorCode,
-            salesOrder: lg.salesOrder,
-            drCode: lg.drCode,
-            partyName: lg.partyName,
-            materialCode: lg.materialCode,
-            productDescription: lg.productDescription,
-            plannedQty: lg.plannedQty,
-            sapBilledQty: hit.qty,
-            diffQty: hit.qty - lg.plannedQty,
-            obdNo: Array.from(hit.obds).join(', '),
-          });
+      // 2. Only fall back to SO-only match when the SAP file has NO Material codes (header-level VL06O)
+      if (candidates.length === 0 && lg.normSo && !sapHasMaterialCodes) {
+        candidates = allBuckets.filter(
+          (sb) => !sb.consumed && sb.normSo === lg.normSo && !sb.normMat
+        );
+      }
+
+      // 3. Fallback to DR + Material when SO is missing on either side
+      if (candidates.length === 0 && lg.normDr && lg.normMat) {
+        candidates = allBuckets.filter(
+          (sb) =>
+            !sb.consumed &&
+            sb.normDr === lg.normDr &&
+            sb.normMat === lg.normMat &&
+            (!lg.normSo || !sb.normSo || sb.normSo === lg.normSo)
+        );
+      }
+
+      if (candidates.length === 0) return;
+
+      // Narrow candidates cleanly when multiple deliveries exist for the same SO+Material:
+      // Priority A: matches demand's existing punched OBD No
+      let picked: SapDeliveryBucket[] = [];
+      if (b.existingObdSet.size > 0) {
+        const byObd = candidates.filter((sb) => sb.normObd && b.existingObdSet.has(sb.normObd));
+        if (byObd.length > 0) picked = byObd;
+      }
+
+      // Priority B: matches demand's Vehicle No (if SAP file has Vehicle column)
+      if (picked.length === 0 && b.normVeh) {
+        const byVeh = candidates.filter(
+          (sb) =>
+            sb.normVeh &&
+            (sb.normVeh === b.normVeh ||
+              sb.normVeh.endsWith(b.normVeh.slice(-4)) && b.normVeh.length >= 4)
+        );
+        if (byVeh.length > 0) picked = byVeh;
+      }
+
+      // Priority C: If we still have multiple distinct OBDs/buckets AND one single bucket matches plannedQty
+      // (e.g. Truck A planned 80 & OBD1 billed 80 while OBD2 has residual 20 on another truck), pick the matching bucket instead of summing 80+20=100!
+      const poolToRefine = picked.length > 0 ? picked : candidates;
+      if (poolToRefine.length > 1) {
+        const distinctObds = new Set(poolToRefine.map((sb) => sb.normObd).filter(Boolean));
+        if (picked.length === 0 || distinctObds.size > 1 || b.existingObdSet.size <= 1) {
+          const exactMatch = poolToRefine.find(
+            (sb) => Math.abs(sb.totalQty - lg.plannedQty) < 0.001
+          );
+          if (exactMatch) {
+            picked = [exactMatch];
+          } else if (picked.length === 0) {
+            const sortedByDiff = [...poolToRefine].sort(
+              (a, c) =>
+                Math.abs(a.totalQty - lg.plannedQty) - Math.abs(c.totalQty - lg.plannedQty)
+            );
+            picked = [sortedByDiff[0]];
+          }
         }
+      }
+
+      if (picked.length === 0) {
+        picked = candidates;
+      }
+
+      let lineBilledQty = 0;
+      const lineObds = new Set<string>();
+      const rowTraceParts: string[] = [];
+      for (const sb of picked) {
+        sb.consumed = true;
+        lineBilledQty += sb.totalQty;
+        if (sb.obdNo) {
+          lineObds.add(sb.obdNo);
+          obdsForDemand.add(sb.obdNo);
+        }
+        sb.rowIndices.forEach((ri) => {
+          matchedRowIndices.add(ri);
+          const srcLine = sapLines[ri];
+          if (srcLine) {
+            rowTraceParts.push(
+              `Row ${srcLine.rowNum}${srcLine.obdNo ? ` (${srcLine.obdNo})` : ''}: ${srcLine.billedQty}`
+            );
+          }
+        });
+      }
+
+      matchedLines += 1;
+      totalBilled += lineBilledQty;
+      if (lineBilledQty > 0 && Math.abs(lineBilledQty - lg.plannedQty) >= 0.001) {
+        anyMismatch = true;
+        mismatches.push({
+          demandId: b.demandId,
+          vehicleNo: b.vehicleNo,
+          colorCode: b.colorCode,
+          salesOrder: lg.salesOrder,
+          drCode: lg.drCode,
+          partyName: lg.partyName,
+          materialCode: lg.materialCode,
+          productDescription: lg.productDescription,
+          plannedQty: lg.plannedQty,
+          sapBilledQty: Math.round(lineBilledQty * 100) / 100,
+          diffQty: Math.round((lineBilledQty - lg.plannedQty) * 100) / 100,
+          obdNo: Array.from(lineObds).join(', '),
+          matchedRowDetails: rowTraceParts.join(' + '),
+        });
       }
     });
 
@@ -2445,22 +2748,9 @@ export function reconcileSapBillingAgainstArchive(
         matchedLines,
         totalLines: lineGroups.size,
         plannedQty: totalPlanned,
-        sapBilledQty: totalBilled,
+        sapBilledQty: Math.round(totalBilled * 100) / 100,
         hasMismatch: anyMismatch,
       });
-    }
-  });
-
-  sapLines.forEach((s, i) => {
-    const so = (s.salesOrder || '').trim().toUpperCase();
-    const dr = (s.drCode || '').trim().toUpperCase();
-    const normMat = normalizeSkuKey(s.materialCode);
-    if (
-      matchedKeysUsed.has(`SOMAT:${so}||${normMat}`) ||
-      matchedKeysUsed.has(`SO:${so}`) ||
-      matchedKeysUsed.has(`DRMAT:${dr}||${normMat}`)
-    ) {
-      matchedRowIndices.add(i);
     }
   });
 
@@ -2476,6 +2766,10 @@ export function reconcileSapBillingAgainstArchive(
     readyToPunchCount,
     mismatches,
     unmatchedSapRows,
+    detectedQtyHeader: meta?.detectedQtyHeader,
+    detectedSoHeader: meta?.detectedSoHeader,
+    detectedObdHeader: meta?.detectedObdHeader,
+    detectedMatHeader: meta?.detectedMatHeader,
   };
 }
 
@@ -2492,7 +2786,7 @@ export function buildTransporterFreightLedger(params: {
   const bagKg = params.defaultBagWeightKg && params.defaultBagWeightKg > 0 ? params.defaultBagWeightKg : 50;
   const dirByVeh = new Map<string, VehicleDirectoryEntry>();
   for (const v of params.vehicleDirectory) {
-    const k = v.vehicleNo.trim().toUpperCase();
+    const k = v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '');
     if (k && !dirByVeh.has(k)) dirByVeh.set(k, v);
   }
 
@@ -2541,15 +2835,18 @@ export function buildTransporterFreightLedger(params: {
 
   const rows: FreightSettlementRow[] = [];
   byDemand.forEach((b) => {
-    const meta = params.demandMeta[b.demandId];
-    const dir = dirByVeh.get(b.vehicleNo);
+    const meta = getDemandMetaEntry(params.demandMeta, b.demandId);
+    const dir = dirByVeh.get(b.vehicleNo.replace(/\s+/g, ''));
     const plannedMt = Math.round((b.totalKg / 1000) * 100) / 100;
     const kantaNetMt = Math.max(0, Number(meta?.kantaNetMt) || 0);
     const varianceKg = kantaNetMt > 0 ? Math.round((kantaNetMt - plannedMt) * 1000) : 0;
 
+    const effectiveMt = kantaNetMt > 0 ? kantaNetMt : plannedMt;
     const masterSuggestedFreight = dir
       ? dir.freightMode === 'PER_MT'
-        ? Math.round((Number(dir.freightRate) || 0) * (kantaNetMt > 0 ? kantaNetMt : plannedMt))
+        ? Math.round((Number(dir.freightRate) || 0) * effectiveMt)
+        : dir.freightMode === 'PER_BAG'
+        ? Math.round((Number(dir.freightRate) || 0) * 20 * effectiveMt)
         : Math.round(Number(dir.freightRate) || 0)
       : 0;
 
@@ -2975,7 +3272,7 @@ export function buildMonthlyMisSummary(params: {
 
   const creditMap = buildCreditAlertLookup(params.cleanedData);
 
-  const settlementRows = buildFreightSettlementRows({
+  const settlementRows = buildTransporterFreightLedger({
     archive: filteredArchive,
     demandMeta: params.demandMeta,
     vehicleDirectory: params.vehicleDirectory,
@@ -3023,7 +3320,7 @@ export function buildMonthlyMisSummary(params: {
     const kg = q * uKg;
     const did = rec.demandId.trim();
     const didUp = did.toUpperCase();
-    const meta = params.demandMeta[did];
+    const meta = getDemandMetaEntry(params.demandMeta, did);
     const isPunched =
       Boolean((rec.sapObdNo || '').trim()) ||
       (rec.status || '').trim().toUpperCase().includes('PUNCHED');

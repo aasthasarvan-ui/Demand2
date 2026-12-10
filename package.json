@@ -5,9 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
-    "build": "vite build",
+    "build": "vite build --config vite.offline.config.ts && vite build",
+    "build:offline": "vite build --config vite.offline.config.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
+    "clean": "rm -rf dist server.js .offline-build-tmp",
     "lint": "tsc --noEmit"
   },
   "dependencies": {
@@ -21,6 +22,7 @@
     "exceljs": "^4.4.0",
     "express": "^4.21.2",
     "firebase": "^13.4.0",
+    "jspdf": "^4.2.1",
     "jsqr": "^1.4.0",
     "lucide-react": "^0.546.0",
     "motion": "^12.23.24",

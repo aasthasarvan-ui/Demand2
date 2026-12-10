@@ -1,41 +1,111 @@
 import { getApp, getApps, initializeApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
+  EmailAuthProvider,
   getAuth,
   GoogleAuthProvider,
+  reauthenticateWithCredential,
+  reload,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
+  updatePassword,
+  updateProfile,
   User,
 } from 'firebase/auth';
 import {
+  disableNetwork,
   doc,
-  Firestore,
+  enableNetwork,
   getDocFromServer,
   getFirestore,
   initializeFirestore,
+  memoryLocalCache,
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = getApps().length > 0 ? getApp() : initializeApp(firebaseConfig);
 
-function createFirestoreClient(): Firestore {
-  if (typeof window !== 'undefined') {
-    try {
-      return initializeFirestore(
-        app,
-        {
-          experimentalForceLongPolling: true,
-        },
-        firebaseConfig.firestoreDatabaseId
-      );
-    } catch {
-      return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+function clearLegacyFirestoreIndexedDb(): void {
+  if (typeof window === 'undefined' || typeof indexedDB === 'undefined') return;
+  try {
+    const idbAny = indexedDB as IDBFactory & {
+      databases?: () => Promise<Array<{ name?: string }>>;
+    };
+    if (typeof idbAny.databases === 'function') {
+      void idbAny
+        .databases()
+        .then((list) => {
+          for (const entry of list || []) {
+            if (entry?.name && entry.name.startsWith('firestore/')) {
+              try {
+                indexedDB.deleteDatabase(entry.name);
+              } catch {
+                // Ignore delete failures
+              }
+            }
+          }
+        })
+        .catch(() => {});
     }
+  } catch {
+    // Ignore unsupported environments
   }
-  return getFirestore(app, firebaseConfig.firestoreDatabaseId);
 }
 
-export const db = createFirestoreClient();
+clearLegacyFirestoreIndexedDb();
+
+function createResilientFirestore() {
+  if (typeof window === 'undefined') {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+  try {
+    return initializeFirestore(
+      app,
+      {
+        localCache: memoryLocalCache(),
+        experimentalAutoDetectLongPolling: true,
+      },
+      firebaseConfig.firestoreDatabaseId
+    );
+  } catch {
+    return getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export function hasActiveFirestoreQuotaPause(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw =
+      window.localStorage.getItem('gaadidispatch_cloud_quota_paused_until_v2') ||
+      window.localStorage.getItem('gaadidispatch_cloud_quota_paused_until_v1');
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) && parsed > Date.now();
+  } catch {
+    return false;
+  }
+}
+
+export const db = createResilientFirestore();
+
+if (typeof window !== 'undefined' && hasActiveFirestoreQuotaPause()) {
+  void disableNetwork(db).catch(() => {});
+}
+
+export async function haltFirestoreWriteBackoff(): Promise<void> {
+  await disableNetwork(db).catch(() => {});
+}
+
+export async function resumeFirestoreNetwork(force = false): Promise<void> {
+  if (!force && hasActiveFirestoreQuotaPause()) return;
+  await enableNetwork(db).catch(() => {});
+}
 export const auth = getAuth(app);
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+export const FIRESTORE_QUOTA_UPGRADE_URL = `https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/firestore/databases/${FIREBASE_DATABASE_ID}/data?openUpgradeDialog=true`;
 
 const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -68,11 +138,103 @@ export interface FirestoreErrorInfo {
   };
 }
 
+export class CloudOfflineError extends Error {
+  readonly isOffline = true;
+  constructor(message = 'Cloud temporarily offline — local browser desk me kaam continue hai.') {
+    super(message);
+    this.name = 'CloudOfflineError';
+  }
+}
+
+export class CloudQuotaExceededError extends Error {
+  readonly isQuotaExceeded = true;
+  constructor(
+    message = 'Firestore free daily write quota limit exceeded. Auto-sync temporarily paused; local browser desk is 100% safe and cloud quota resets daily at midnight Pacific time.'
+  ) {
+    super(message);
+    this.name = 'CloudQuotaExceededError';
+  }
+}
+
+export function isQuotaExceededFirestoreError(error: unknown): boolean {
+  if (error instanceof CloudQuotaExceededError) return true;
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return (
+    code === 'resource-exhausted' ||
+    code === 'firestore/resource-exhausted' ||
+    msg.includes('resource-exhausted') ||
+    msg.includes('quota limit exceeded') ||
+    msg.includes('quota exceeded')
+  );
+}
+
+export function isTransientOfflineFirestoreError(error: unknown): boolean {
+  if (error instanceof CloudOfflineError) return true;
+  const code =
+    typeof error === 'object' && error !== null && 'code' in error
+      ? String((error as { code?: unknown }).code || '').toLowerCase()
+      : '';
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return (
+    code === 'unavailable' ||
+    code === 'firestore/unavailable' ||
+    msg.includes('client is offline') ||
+    msg.includes('failed to get document because the client is offline') ||
+    msg.includes('could not reach cloud firestore backend') ||
+    msg.includes('network-request-failed')
+  );
+}
+
+export async function withFirestoreRetry<T>(
+  fn: () => Promise<T>,
+  maxRetries = 2
+): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    if (hasActiveFirestoreQuotaPause()) {
+      throw new CloudQuotaExceededError();
+    }
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+      if (isQuotaExceededFirestoreError(err)) {
+        throw err;
+      }
+      if (!isTransientOfflineFirestoreError(err)) {
+        throw err;
+      }
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        throw err;
+      }
+      if (attempt < maxRetries) {
+        if (!hasActiveFirestoreQuotaPause()) {
+          await enableNetwork(db).catch(() => {});
+        }
+        await new Promise((resolve) => setTimeout(resolve, 1100 * (attempt + 1)));
+      }
+    }
+  }
+  throw lastError;
+}
+
 export function handleFirestoreError(
   error: unknown,
   operationType: OperationType,
   path: string | null
 ): never {
+  if (isQuotaExceededFirestoreError(error)) {
+    throw new CloudQuotaExceededError();
+  }
+  if (isTransientOfflineFirestoreError(error)) {
+    throw new CloudOfflineError(
+      'Cloud Firestore temporarily unreachable — local browser desk me kaam safe hai aur online hote hi auto-sync hoga.'
+    );
+  }
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
@@ -96,9 +258,143 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+function assertCloudAuthSupported(): void {
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    throw new Error(
+      'Offline standalone .html file se Cloud Login nahi chalta — local workspace, Print/PDF, Excel aur QR sab offline kaam karte hain.'
+    );
+  }
+}
+
+export function formatFirebaseAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code || '')
+      : '';
+  const rawMsg = err instanceof Error ? err.message : String(err || '');
+
+  switch (code) {
+    case 'auth/operation-not-allowed':
+      return `Firebase Console me Email/Password sign-in abhi ON nahi hai (Project: ${FIREBASE_PROJECT_ID}). Firebase Console -> Authentication -> Sign-in method -> Email/Password enable karein, ya Google Sign-In use karein.`;
+    case 'auth/invalid-credential':
+    case 'auth/wrong-password':
+    case 'auth/user-not-found':
+      return 'Email ya Password galat hai. Sahi credentials daalein ya Forgot Password use karein.';
+    case 'auth/email-already-in-use':
+      return 'Yeh email pehle se registered hai. Current User tab se Sign In karein ya Forgot Password use karein.';
+    case 'auth/weak-password':
+      return 'Password kam se kam 6 characters ka strong password rakhein.';
+    case 'auth/invalid-email':
+      return 'Valid email address daalein (e.g. name@company.com).';
+    case 'auth/too-many-requests':
+      return 'Bahut zyada failed attempts hue hain. Thodi der baad try karein ya Forgot Password karein.';
+    case 'auth/requires-recent-login':
+      return 'Security ke liye password badalne se pehle apna current password daal kar verify karein.';
+    case 'auth/popup-closed-by-user':
+      return 'Google Sign-In popup band ho gaya. Dobara click karke complete karein.';
+    case 'auth/network-request-failed':
+      return 'Internet connection check karein — auth server unreachable hai.';
+    default:
+      return rawMsg || 'Authentication failed. Please try again.';
+  }
+}
+
 export async function signInWithGoogle(): Promise<User> {
-  const cred = await signInWithPopup(auth, googleProvider);
-  return cred.user;
+  assertCloudAuthSupported();
+  try {
+    const cred = await signInWithPopup(auth, googleProvider);
+    return cred.user;
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  }
+}
+
+export async function signInWithEmail(email: string, password: string): Promise<User> {
+  assertCloudAuthSupported();
+  try {
+    const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+    return cred.user;
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  }
+}
+
+export async function registerNewUserWithEmail(
+  displayName: string,
+  email: string,
+  password: string
+): Promise<User> {
+  assertCloudAuthSupported();
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+    const cleanName = displayName.trim().slice(0, 120);
+    if (cleanName) {
+      await updateProfile(cred.user, { displayName: cleanName });
+    }
+    try {
+      await sendEmailVerification(cred.user);
+    } catch {
+      // Verification send failure shouldn't lose created user reference
+    }
+    return cred.user;
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  }
+}
+
+export async function sendForgotPasswordEmail(email: string): Promise<void> {
+  assertCloudAuthSupported();
+  try {
+    await sendPasswordResetEmail(auth, email.trim());
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  }
+}
+
+export async function changeCurrentUserPassword(
+  currentPassword: string,
+  newPassword: string
+): Promise<void> {
+  assertCloudAuthSupported();
+  const user = auth.currentUser;
+  if (!user || !user.email) {
+    throw new Error('Password change karne ke liye pehle Email/Password se Sign In hona zaroori hai.');
+  }
+  try {
+    const cred = EmailAuthProvider.credential(user.email, currentPassword);
+    await reauthenticateWithCredential(user, cred);
+    await updatePassword(user, newPassword);
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  }
+}
+
+export async function resendVerificationEmail(): Promise<void> {
+  assertCloudAuthSupported();
+  const user = auth.currentUser;
+  if (!user) throw new Error('Koi active user signed in nahi hai.');
+  try {
+    await sendEmailVerification(user);
+  } catch (err) {
+    throw new Error(formatFirebaseAuthError(err));
+  }
+}
+
+export async function refreshCurrentAuthUser(): Promise<User | null> {
+  assertCloudAuthSupported();
+  const user = auth.currentUser;
+  if (!user) return null;
+  await reload(user);
+  return auth.currentUser;
+}
+
+export async function updateCurrentUserDisplayName(displayName: string): Promise<void> {
+  assertCloudAuthSupported();
+  const user = auth.currentUser;
+  if (!user) throw new Error('No user signed in.');
+  const clean = displayName.trim().slice(0, 120);
+  if (!clean) throw new Error('Display name khali nahi ho sakta.');
+  await updateProfile(user, { displayName: clean });
 }
 
 export async function signOutUser(): Promise<void> {
@@ -106,6 +402,12 @@ export async function signOutUser(): Promise<void> {
 }
 
 async function testConnection(attempt = 0): Promise<void> {
+  if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+    return;
+  }
+  if (hasActiveFirestoreQuotaPause()) {
+    return;
+  }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     if (typeof window !== 'undefined') {
       window.addEventListener(
@@ -122,12 +424,18 @@ async function testConnection(attempt = 0): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      if (attempt < 1) {
+    if (isQuotaExceededFirestoreError(error) || hasActiveFirestoreQuotaPause()) {
+      return;
+    }
+    if (isTransientOfflineFirestoreError(error)) {
+      if (attempt < 2 && (typeof navigator === 'undefined' || navigator.onLine)) {
+        await enableNetwork(db).catch(() => {});
         await new Promise((resolve) => setTimeout(resolve, 2500));
         return testConnection(attempt + 1);
       }
-      console.error('Please check your Firebase configuration.');
+      if (typeof navigator === 'undefined' || navigator.onLine) {
+        console.error('Please check your Firebase configuration.');
+      }
     }
   }
 }

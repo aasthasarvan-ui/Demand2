@@ -27,6 +27,7 @@ import {
   DemandLogisticsMeta,
   DemandMatrixData,
   FgDeductionMode,
+  FgDiffSummary,
   FgProductionReceipt,
   FgStockItem,
   MillPipelineBatch,
@@ -67,6 +68,7 @@ interface FgPipelineAndOpsHubProps {
   demandMeta: Record<string, DemandLogisticsMeta>;
   opsConfig: WorkspaceOpsConfig;
   pendingDiff: PendingDiffSummary | null;
+  fgDiff?: FgDiffSummary | null;
   initialSubTab?: OpsHubSubTab;
   onUpdateOpsConfig: (updater: (prev: WorkspaceOpsConfig) => WorkspaceOpsConfig) => void;
   onImportOpeningFgFile: (file: File) => void;
@@ -95,6 +97,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
   demandMeta,
   opsConfig,
   pendingDiff,
+  fgDiff = null,
   initialSubTab = 'fg_pipeline',
   onUpdateOpsConfig,
   onImportOpeningFgFile,
@@ -148,7 +151,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
   const [vehCap, setVehCap] = useState('16');
   const [vehMaxBags, setVehMaxBags] = useState('340');
   const [vehFreight, setVehFreight] = useState('');
-  const [vehFreightMode, setVehFreightMode] = useState<'FIXED' | 'PER_MT'>('FIXED');
+  const [vehFreightMode, setVehFreightMode] = useState<'FIXED' | 'PER_MT' | 'PER_BAG'>('FIXED');
 
   const [subSrcSku, setSubSrcSku] = useState('');
   const [subAltSku, setSubAltSku] = useState('');
@@ -534,6 +537,41 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
          ========================================================= */}
       {subTab === 'fg_pipeline' && (
         <div className="space-y-4">
+          {fgDiff && (
+            <div className="no-print bg-emerald-50/70 border border-emerald-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-bold text-emerald-950">
+                  Last FG Sync Diff ({fgDiff.fileName}):
+                </span>
+                <span className="font-mono-num text-slate-700">
+                  {fgDiff.prevTotalBags.toLocaleString()} → <b>{fgDiff.newTotalBags.toLocaleString()}</b> bags
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded font-mono-num font-bold text-[11px] border ${
+                    fgDiff.netDeltaBags >= 0
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-300'
+                      : 'bg-rose-100 text-rose-800 border-rose-300'
+                  }`}
+                >
+                  {fgDiff.netDeltaBags >= 0 ? `+${fgDiff.netDeltaBags.toLocaleString()}` : fgDiff.netDeltaBags.toLocaleString()} bags
+                </span>
+                <span className="text-[11px] text-slate-600">
+                  ({fgDiff.increasedCount} ↑ · {fgDiff.decreasedCount} ↓ · +{fgDiff.addedSkuCount} new · -{fgDiff.removedSkuCount} removed SKUs)
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-600">
+                <span>
+                  File Save Time: <b className="font-mono-num">{formatDisplayDateTime(fgDiff.fileTimestampIso)}</b>
+                </span>
+                {((fgDiff.skippedOtherPlantCount || 0) > 0 || (fgDiff.skippedOtherSlocCount || 0) > 0) && (
+                  <span className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-[10px] font-medium">
+                    Filtered: -{fgDiff.skippedOtherPlantCount || 0} other plant, -{fgDiff.skippedOtherSlocCount || 0} other SLoc
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* KPI Strip */}
           <div className="grid grid-cols-2 lg:grid-cols-5 border border-slate-200 bg-white rounded-lg divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
             <div className="p-3.5">
@@ -573,7 +611,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
             {/* + Log Daytime Mill Production */}
             <form
               onSubmit={handleAddDaytimeProduction}
-              className="bg-white border border-slate-200 rounded-lg p-4 space-y-3 text-xs"
+              className="min-w-0 bg-white border border-slate-200 rounded-lg p-4 space-y-3 text-xs"
             >
               <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                 <h2 className="font-semibold text-slate-900 flex items-center gap-1.5">
@@ -662,7 +700,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
             {/* Mill Pipeline Incoming Queue */}
             <form
               onSubmit={handleAddPipelineBatch}
-              className="bg-white border border-slate-200 rounded-lg p-4 space-y-3 text-xs"
+              className="min-w-0 bg-white border border-slate-200 rounded-lg p-4 space-y-3 text-xs"
             >
               <div className="flex items-center justify-between border-b border-slate-100 pb-2">
                 <h2 className="font-semibold text-slate-900 flex items-center gap-1.5">
@@ -872,7 +910,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
           )}
 
           {/* Live Physical + Pipeline Balance Matrix */}
-          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="min-w-0 bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-800">
@@ -973,6 +1011,9 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                               >
                                 {row.currentDemandShortQty > 0
                                   ? `Avail ${row.availForCurrentDemand} (Short −${row.currentDemandShortQty})`
+                                  : row.balanceAfterCurrentDemand === row.availForCurrentDemand &&
+                                    row.committedQty === 0
+                                  ? `Already Billed / Pre-FG Upload (Safe: ${row.readyAvailable})`
                                   : `Avail ${row.availForCurrentDemand} → Bal ${row.balanceAfterCurrentDemand}`}
                               </div>
                             </div>
@@ -981,9 +1022,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                           )}
                         </td>
                         <td className="px-3 py-2 text-right font-mono-num font-bold text-blue-700">
-                          {isCur
-                            ? Math.max(0, row.availForCurrentDemand - row.currentDemandQty)
-                            : row.readyAvailable}
+                          {row.readyAvailable}
                         </td>
                         <td className="px-3 py-2 text-right font-mono-num text-amber-700 font-semibold">
                           {row.pipelineExpected > 0
@@ -998,7 +1037,10 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                             row.currentDemandShortQty === 0 ? (
                               <div>
                                 <span className="text-emerald-700 font-semibold">
-                                  Current Demand OK (Bal +{row.balanceAfterCurrentDemand})
+                                  {row.balanceAfterCurrentDemand === row.availForCurrentDemand &&
+                                  row.committedQty === 0
+                                    ? `Stock Safe (${row.readyAvailable} Avail)`
+                                    : `Current Demand OK (Bal +${row.balanceAfterCurrentDemand})`}
                                 </span>
                                 {row.deficitNow > 0 && (
                                   <div className="text-[10px] text-slate-500">
@@ -1067,7 +1109,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
       {subTab === 'smart_dispatch' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
           {/* WhatsApp Order Parser */}
-          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+          <div className="min-w-0 bg-white border border-slate-200 rounded-lg p-4 space-y-3">
             <h2 className="font-semibold text-slate-900 flex items-center gap-1.5 border-b border-slate-100 pb-2">
               <MessageSquare className="w-4 h-4 text-emerald-700" />
               WhatsApp Order-Message Parser (Kachcha Message → Pakka Demand)
@@ -1125,7 +1167,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
           </div>
 
           {/* Multi-Truck Auto-Packer */}
-          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+          <div className="min-w-0 bg-white border border-slate-200 rounded-lg p-4 space-y-3">
             <h2 className="font-semibold text-slate-900 flex items-center gap-1.5 border-b border-slate-100 pb-2">
               <Truck className="w-4 h-4 text-blue-700" />
               Multi-Truck Auto-Packer (1 Route → Balanced Trucks)
@@ -1206,7 +1248,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
           </div>
 
           {/* Adjacent-Route Clubbing Advisor */}
-          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+          <div className="min-w-0 bg-white border border-slate-200 rounded-lg p-4 space-y-3">
             <h2 className="font-semibold text-slate-900 flex items-center gap-1.5 border-b border-slate-100 pb-2">
               <RouteIcon className="w-4 h-4 text-indigo-700" />
               Adjacent-Route Clubbing Advisor (2 Chhote Routes = 1 Full Truck)
@@ -1298,7 +1340,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
           </div>
 
           {/* Recurring Milk-Run Templates */}
-          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+          <div className="min-w-0 bg-white border border-slate-200 rounded-lg p-4 space-y-3">
             <h2 className="font-semibold text-slate-900 flex items-center gap-1.5 border-b border-slate-100 pb-2">
               <Package className="w-4 h-4 text-teal-700" />
               Recurring Weekly &ldquo;Milk-Run&rdquo; Templates ({opsConfig.milkRunTemplates.length})
@@ -1426,7 +1468,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Route Starvation */}
-            <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
+            <div className="min-w-0 bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
               <h2 className="font-semibold text-slate-900 border-b border-slate-100 pb-2">
                 Route Starvation Detector (Kis Route Par Gaadi Nahi Gayi)
               </h2>
@@ -1457,7 +1499,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
             </div>
 
             {/* Dealer Anomaly & Silent Party Radar */}
-            <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
+            <div className="min-w-0 bg-white border border-slate-200 rounded-lg p-4 space-y-2.5">
               <h2 className="font-semibold text-slate-900 border-b border-slate-100 pb-2">
                 Dealer Order Anomaly &amp; Silent Party Radar ({dealerRadars.length})
               </h2>
@@ -1500,7 +1542,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
       {subTab === 'masters' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
           {/* Agency Hold & Priority Guard */}
-          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+          <div className="min-w-0 bg-white border border-slate-200 rounded-lg p-4 space-y-3">
             <h2 className="font-semibold text-slate-900 border-b border-slate-100 pb-2">
               Agency Credit-Hold &amp; Priority Guard
             </h2>
@@ -1647,7 +1689,8 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                 type="button"
                 disabled={!vehNo.trim()}
                 onClick={() => {
-                  const cleanVeh = vehNo.trim().toUpperCase();
+                  const cleanVeh = vehNo.trim().toUpperCase().replace(/\s+/g, '');
+                  if (!cleanVeh) return;
                   onUpdateOpsConfig((prev) => ({
                     ...prev,
                     vehicleDirectory: [
@@ -1657,12 +1700,14 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                         transporterName: vehTpt.trim(),
                         driverName: vehDriver.trim(),
                         driverMobile: vehMobile.trim(),
-                        defaultCapacityMt: Math.max(0, Number(vehCap) || 16),
+                        defaultCapacityMt: vehCap.trim() === '' ? 0 : Math.max(0, Number(vehCap) || 0),
                         maxBags: Math.max(0, Number(vehMaxBags) || 0),
                         freightRate: Math.max(0, Number(vehFreight) || 0),
                         freightMode: vehFreightMode,
                       },
-                      ...prev.vehicleDirectory.filter((v) => v.vehicleNo !== cleanVeh),
+                      ...prev.vehicleDirectory.filter(
+                        (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') !== cleanVeh
+                      ),
                     ],
                   }));
                   setVehNo('');
@@ -1679,11 +1724,14 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
               <span>Freight Mode:</span>
               <select
                 value={vehFreightMode}
-                onChange={(e) => setVehFreightMode(e.target.value as 'FIXED' | 'PER_MT')}
+                onChange={(e) =>
+                  setVehFreightMode(e.target.value as 'FIXED' | 'PER_MT' | 'PER_BAG')
+                }
                 className="px-2 py-1 border border-slate-300 rounded"
               >
                 <option value="FIXED">Fixed Trip Rs</option>
                 <option value="PER_MT">Per MT Rs</option>
+                <option value="PER_BAG">Per Bag (₹/50kg, 25kg=½)</option>
               </select>
             </div>
             <div className="max-h-36 overflow-y-auto border border-slate-200 rounded divide-y divide-slate-100">
@@ -1693,7 +1741,11 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                     <strong className="font-mono-num text-slate-900">{v.vehicleNo}</strong> ·{' '}
                     {v.transporterName || '—'} · {v.defaultCapacityMt} MT
                     {v.maxBags > 0 ? ` / ${v.maxBags} bags` : ''} ·{' '}
-                    {v.freightRate > 0 ? `₹${v.freightRate} (${v.freightMode})` : ''}
+                    {v.freightRate > 0
+                      ? v.freightMode === 'PER_BAG'
+                        ? `₹${v.freightRate}/50kg (25kg ₹${(v.freightRate / 2).toFixed(1).replace(/\.0$/, '')})`
+                        : `₹${v.freightRate} (${v.freightMode})`
+                      : ''}
                   </div>
                   <button
                     type="button"

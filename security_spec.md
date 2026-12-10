@@ -10,8 +10,8 @@
    - Contains private PII (`email`, `displayName`).
    - `get`: `isOwner(userId) || isAdmin()`.
    - `list`: `isAdmin()` only (prevents user enumeration).
-   - `create`: `isVerifiedOwner(userId)`, `role == 'operator'` (unless `isAdmin()`), `uid == userId`, strict `hasOnly`, `createdAt == request.time`, `updatedAt == request.time`.
-   - `update`: `isVerifiedOwner(userId) || isAdmin()`, immutable `uid`, `createdAt`, and non-admins cannot change `role`.
+   - `create`: `isVerifiedOwner(userId)`, `role == 'operator'` (unless `isAdmin()`), `accountStatus` omitted or `'active'` (unless `isAdmin()`), `uid == userId`, strict `hasAll`/`hasOnly`, `createdAt == request.time`, `updatedAt == request.time`.
+   - `update`: `isVerifiedOwner(userId) || isAdmin()`, immutable `uid`, `createdAt`, non-admins can only touch `displayName`, `email`, `activeWorkspaceId`, `lastLoginAt`, `updatedAt` and cannot escalate `role` or `accountStatus`.
    - `delete`: `isAdmin()`.
 
 2. `/workspaces/{workspaceId}`
@@ -47,6 +47,13 @@
    - `update`: `false` (immutable invite mappings; recreate if needed).
    - `delete`: `isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdmin())`.
 
+6. `/appSettings/{settingId}` (Non-PII Global Auth Policy)
+   - Only document `settingId == "authPolicy"` is exposed. Zero PII stored (`requireLoginOnStartup`, `updatedBy`, `updatedAt`).
+   - `get`: `settingId == "authPolicy"` (readable before sign-in so mobile/PC clients enforce global startup login lock immediately).
+   - `list`: `false`.
+   - `create`, `update`: `settingId == "authPolicy" && isAdmin() && isValidAppAuthPolicy()` with strict `hasAll`/`hasOnly`, `updatedBy == request.auth.uid`, and `updatedAt == request.time`.
+   - `delete`: `false`.
+
 ## 2. Adversarial Test Vectors ("Dirty Dozen")
 1. **Unauthenticated read of shards/workspaces/users**: Rejected (`request.auth == null`).
 2. **Unverified email write**: Rejected (`email_verified != true`).
@@ -60,3 +67,4 @@
 10. **Oversized shard payload (`payloadJson.size() > 450000`) or negative `colorCounter`**: Rejected via strict type & range bounds.
 11. **Injecting unexpected/rogue fields (e.g., `isAdmin: true`)**: Rejected via `hasOnly([...])`.
 12. **Reading another team's `meta_0` shard (containing driver mobile numbers)**: Rejected because caller is neither member nor owner of that workspace.
+13. **Non-admin tampering with `/appSettings/authPolicy` to disable startup login**: Rejected (`isAdmin()` required).

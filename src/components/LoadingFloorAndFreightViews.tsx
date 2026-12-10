@@ -1,6 +1,7 @@
-import React, { useDeferredValue, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  CalendarRange,
   CheckCircle2,
   CheckSquare,
   ChevronDown,
@@ -10,38 +11,87 @@ import {
   FileSpreadsheet,
   IndianRupee,
   PackageCheck,
+  Plus,
   Search,
   ShieldAlert,
   Square,
+  Trash2,
   Truck,
 } from 'lucide-react';
 import {
   ArchiveRecord,
+  CleanedOrderRow,
   DemandLogisticsMeta,
   DockStageId,
   FreightSettlementStatus,
+  GateQueueEntry,
   VehicleDirectoryEntry,
 } from '../types/demand';
 import { getDemandColorTheme } from '../utils/colorEngine';
 import {
   buildAllIndividualMatrices,
   formatDisplayDateTime,
+  getDemandMetaEntry,
   parseUnitWeightKg,
 } from '../utils/demandEngine';
-import { exportFreightSettlementExcel } from '../utils/excelIO';
+import { exportFreightSettlementExcel, exportMonthlyMisExcel } from '../utils/excelIO';
 import {
   buildLoadingChecklistItems,
+  buildMonthlyMisSummary,
   buildTransporterFreightLedger,
   computeElapsedLabel,
+  getNextGateTokenNo,
+  listAvailableArchiveMonths,
 } from '../utils/opsEngine';
+import { buildKnownVehicleSuggestions } from '../utils/partyVehicleCatalog';
+import { AnimatedNumber, TruckStageTrack, VerifiedStampBadge } from './VisualEffects';
+import { playSoundFx } from '../utils/soundFx';
 
-const DOCK_STAGES: Array<{ id: DockStageId; label: string }> = [
-  { id: 'PLANNED', label: 'Planned' },
-  { id: 'GATE_IN', label: 'Gate In' },
-  { id: 'LOADING', label: 'Loading' },
-  { id: 'KANTA', label: 'At Kanta' },
-  { id: 'OUT', label: 'Dispatched Out' },
+const DOCK_STAGES: Array<{
+  id: DockStageId;
+  label: string;
+  activeBtnClass: string;
+  badgeClass: string;
+}> = [
+  {
+    id: 'PLANNED',
+    label: 'Planned',
+    activeBtnClass: 'bg-slate-800 text-white border-slate-800',
+    badgeClass: 'bg-slate-100 text-slate-800 border-slate-300',
+  },
+  {
+    id: 'GATE_IN',
+    label: 'Gate In',
+    activeBtnClass: 'bg-sky-700 text-white border-sky-700',
+    badgeClass: 'bg-sky-100 text-sky-900 border-sky-300',
+  },
+  {
+    id: 'LOADING',
+    label: 'Loading',
+    activeBtnClass: 'bg-blue-700 text-white border-blue-700',
+    badgeClass: 'bg-blue-100 text-blue-900 border-blue-300',
+  },
+  {
+    id: 'KANTA',
+    label: 'At Kanta',
+    activeBtnClass: 'bg-amber-600 text-white border-amber-600',
+    badgeClass: 'bg-amber-100 text-amber-950 border-amber-300',
+  },
+  {
+    id: 'OUT',
+    label: 'Dispatched Out',
+    activeBtnClass: 'bg-emerald-700 text-white border-emerald-700',
+    badgeClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+  },
 ];
+
+const STAGE_STYLE_BY_ID: Record<DockStageId, (typeof DOCK_STAGES)[number]> = {
+  PLANNED: DOCK_STAGES[0],
+  GATE_IN: DOCK_STAGES[1],
+  LOADING: DOCK_STAGES[2],
+  KANTA: DOCK_STAGES[3],
+  OUT: DOCK_STAGES[4],
+};
 
 const KANTA_GUARD_THRESHOLD_MT = 0.25; // 250 kg variance triggers Misload Guard
 
@@ -54,6 +104,10 @@ interface LoadingFloorViewProps {
   demandMeta: Record<string, DemandLogisticsMeta>;
   materialSlocs: Record<string, string>;
   defaultBagWeightKg: number;
+  gateQueue?: GateQueueEntry[];
+  vehicleDirectory?: VehicleDirectoryEntry[];
+  onUpdateGateQueue?: (nextQueue: GateQueueEntry[]) => void;
+  onAssignGateTruckToQuickInput?: (entry: GateQueueEntry) => void;
   onUpdateLogisticsMeta: (demandId: string, patch: Partial<DemandLogisticsMeta>) => void;
   onLoadDemand: (demandId: string) => void;
   onGoToQuickInput: () => void;
@@ -64,6 +118,10 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
   demandMeta,
   materialSlocs,
   defaultBagWeightKg,
+  gateQueue = [],
+  vehicleDirectory = [],
+  onUpdateGateQueue,
+  onAssignGateTruckToQuickInput,
   onUpdateLogisticsMeta,
   onLoadDemand,
   onGoToQuickInput,
@@ -73,12 +131,31 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
   const [stageFilter, setStageFilter] = useState<'ACTIVE' | 'ALL' | DockStageId>('ACTIVE');
   const [expandedCards, setExpandedCards] = useState<Record<string, boolean>>({});
   const [guardErrorByDemand, setGuardErrorByDemand] = useState<Record<string, string>>({});
+  const [showGateForm, setShowGateForm] = useState(false);
+  const [gqVeh, setGqVeh] = useState('');
+  const [gqDriver, setGqDriver] = useState('');
+  const [gqMobile, setGqMobile] = useState('');
+  const [gqTransporter, setGqTransporter] = useState('');
+  const [gqCapMt, setGqCapMt] = useState<number>(16);
+  const [gqNotes, setGqNotes] = useState('');
+  const [gqFilter, setGqFilter] = useState<'WAITING' | 'ALL'>('WAITING');
+
+  useEffect(() => {
+    const onOpenForm = () => setShowGateForm(true);
+    window.addEventListener('gd-open-gate-queue-form', onOpenForm);
+    return () => window.removeEventListener('gd-open-gate-queue-form', onOpenForm);
+  }, []);
+
+  const knownVehicles = useMemo(
+    () => buildKnownVehicleSuggestions(vehicleDirectory, archive),
+    [vehicleDirectory, archive]
+  );
 
   const truckCards = useMemo(() => {
     const matrices = buildAllIndividualMatrices(archive);
     return matrices
       .map((matrix) => {
-        const meta = demandMeta[matrix.demandId];
+        const meta = getDemandMetaEntry(demandMeta, matrix.demandId);
         const stage: DockStageId = meta?.dockStage || 'PLANNED';
         const items = buildLoadingChecklistItems({ matrix, materialSlocs });
         const checkedMap = meta?.loadedChecklist || {};
@@ -146,11 +223,14 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
   }, [truckCards, stageFilter, deferredSearch]);
 
   const stats = useMemo(() => {
-    const active = truckCards.filter((c) => c.stage !== 'OUT').length;
+    const planned = truckCards.filter((c) => c.stage === 'PLANNED').length;
+    const gateIn = truckCards.filter((c) => c.stage === 'GATE_IN').length;
     const loading = truckCards.filter((c) => c.stage === 'LOADING').length;
     const atKanta = truckCards.filter((c) => c.stage === 'KANTA').length;
+    const out = truckCards.filter((c) => c.stage === 'OUT').length;
+    const active = truckCards.filter((c) => c.stage !== 'OUT').length;
     const guardAlerts = truckCards.filter((c) => c.hasKantaAlert).length;
-    return { active, loading, atKanta, guardAlerts };
+    return { active, planned, gateIn, loading, atKanta, out, guardAlerts };
   }, [truckCards]);
 
   const handleToggleCheckItem = (
@@ -179,6 +259,8 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
     if (nextStage === 'OUT') {
       const reason = (card.meta?.kantaOverrideReason || '').trim();
       if (card.hasKantaAlert && !reason) {
+        playSoundFx('alert_warn');
+        setExpandedCards((prev) => ({ ...prev, [card.matrix.demandId]: true }));
         setGuardErrorByDemand((prev) => ({
           ...prev,
           [card.matrix.demandId]: `Kanta Misload Guard: Variance ${
@@ -188,6 +270,8 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
         return;
       }
       if (card.items.length > 0 && card.checkedCount < card.items.length && !reason) {
+        playSoundFx('alert_warn');
+        setExpandedCards((prev) => ({ ...prev, [card.matrix.demandId]: true }));
         setGuardErrorByDemand((prev) => ({
           ...prev,
           [card.matrix.demandId]: `Loading Checklist Incomplete (${card.checkedCount}/${card.items.length} checked). Saare items tick karein ya Gate Override Reason enter karein.`,
@@ -202,57 +286,394 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
       delete copy[card.matrix.demandId];
       return copy;
     });
+    playSoundFx(nextStage === 'OUT' ? 'obd_done' : 'scanner_beep');
     onUpdateLogisticsMeta(card.matrix.demandId, {
       dockStage: nextStage,
       stageUpdatedAt: new Date().toISOString(),
     });
   };
 
+  const waitingGateCount = useMemo(
+    () => gateQueue.filter((q) => q.status === 'WAITING').length,
+    [gateQueue]
+  );
+
+  const visibleGateQueue = useMemo(() => {
+    const base = gqFilter === 'WAITING' ? gateQueue.filter((q) => q.status === 'WAITING') : gateQueue;
+    return [...base].sort((a, b) => {
+      if (a.status === 'WAITING' && b.status !== 'WAITING') return -1;
+      if (a.status !== 'WAITING' && b.status === 'WAITING') return 1;
+      return a.tokenNo - b.tokenNo;
+    });
+  }, [gateQueue, gqFilter]);
+
+  const handleAddGateToken = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanVeh = gqVeh.trim().toUpperCase();
+    if (!cleanVeh || !onUpdateGateQueue) return;
+    const tokenNo = getNextGateTokenNo(gateQueue);
+    const entry: GateQueueEntry = {
+      id: `gq_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      tokenNo,
+      vehicleNo: cleanVeh,
+      driverName: gqDriver.trim(),
+      driverMobile: gqMobile.trim(),
+      transporterName: gqTransporter.trim(),
+      capacityMt: Number(gqCapMt) || 0,
+      preferredRoute: '',
+      reportedAtIso: new Date().toISOString(),
+      status: 'WAITING',
+      notes: gqNotes.trim() || undefined,
+    };
+    playSoundFx('scanner_beep');
+    onUpdateGateQueue([...gateQueue, entry]);
+    setGqVeh('');
+    setGqDriver('');
+    setGqMobile('');
+    setGqTransporter('');
+    setGqNotes('');
+    setShowGateForm(false);
+  };
+
+  const renderGateQueueBoard = () => (
+    <section className="no-print bg-white border border-slate-200 rounded-lg overflow-hidden">
+      <div className="px-4 py-3 bg-indigo-950 text-white flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-2">
+          <Truck className="w-4 h-4 text-sky-300" />
+          <div>
+            <h2 className="text-sm font-semibold">
+              Empty Truck Gate Queue (Reporting Token #{getNextGateTokenNo(gateQueue)})
+            </h2>
+            <p className="text-[11px] text-indigo-200">
+              {waitingGateCount} gaadi gate par wait kar rahi hai · First-come first-serve demand allot karein
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center bg-indigo-900 rounded p-0.5 text-[11px]">
+            <button
+              type="button"
+              onClick={() => setGqFilter('WAITING')}
+              className={`px-2 py-0.5 rounded font-semibold ${
+                gqFilter === 'WAITING' ? 'bg-white text-indigo-950' : 'text-indigo-200'
+              }`}
+            >
+              Waiting ({waitingGateCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setGqFilter('ALL')}
+              className={`px-2 py-0.5 rounded font-semibold ${
+                gqFilter === 'ALL' ? 'bg-white text-indigo-950' : 'text-indigo-200'
+              }`}
+            >
+              All ({gateQueue.length})
+            </button>
+          </div>
+          {onUpdateGateQueue && gateQueue.some((q) => q.status !== 'WAITING') && (
+            <button
+              type="button"
+              onClick={() => onUpdateGateQueue(gateQueue.filter((q) => q.status === 'WAITING'))}
+              className="px-2.5 py-1 text-[11px] font-medium bg-indigo-900 hover:bg-indigo-800 rounded border border-indigo-700"
+            >
+              Clear Done
+            </button>
+          )}
+          {onUpdateGateQueue && (
+            <button
+              type="button"
+              onClick={() => setShowGateForm((v) => !v)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white rounded-md"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {showGateForm ? 'Close Form' : 'Report Empty Truck'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {showGateForm && onUpdateGateQueue && (
+        <form
+          onSubmit={handleAddGateToken}
+          className="p-4 bg-indigo-50/50 border-b border-indigo-200 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 text-xs items-end"
+        >
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">Gaadi Number *</label>
+            <input
+              type="text"
+              required
+              list="gate-queue-veh-list"
+              value={gqVeh}
+              onChange={(e) => {
+                const nextV = e.target.value.toUpperCase();
+                setGqVeh(nextV);
+                const hit = vehicleDirectory.find((v) => v.vehicleNo.toUpperCase() === nextV.trim());
+                if (hit) {
+                  if (hit.driverName) setGqDriver(hit.driverName);
+                  if (hit.driverMobile) setGqMobile(hit.driverMobile);
+                  if (hit.transporterName) setGqTransporter(hit.transporterName);
+                  if (hit.defaultCapacityMt > 0) setGqCapMt(hit.defaultCapacityMt);
+                }
+              }}
+              placeholder="HR38X1446"
+              className="w-full px-2.5 py-1.5 font-mono-num uppercase border border-slate-300 rounded bg-white"
+            />
+            <datalist id="gate-queue-veh-list">
+              {knownVehicles.map((v) => (
+                <option key={v.vehicleNo} value={v.vehicleNo}>
+                  {[
+                    v.transporterName,
+                    v.driverName,
+                    v.defaultCapacityMt > 0 ? `${v.defaultCapacityMt}T` : '',
+                    v.tripCount > 0 ? `${v.tripCount} trips` : '',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </option>
+              ))}
+            </datalist>
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">Driver Name</label>
+            <input
+              type="text"
+              value={gqDriver}
+              onChange={(e) => setGqDriver(e.target.value)}
+              placeholder="e.g. Suresh"
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">Driver Mobile</label>
+            <input
+              type="tel"
+              value={gqMobile}
+              onChange={(e) => setGqMobile(e.target.value)}
+              placeholder="98XXXXXXXX"
+              className="w-full px-2.5 py-1.5 font-mono-num border border-slate-300 rounded bg-white"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">Transporter</label>
+            <input
+              type="text"
+              value={gqTransporter}
+              onChange={(e) => setGqTransporter(e.target.value)}
+              placeholder="Transport Co."
+              className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">Cap (MT) / Note</label>
+            <div className="flex gap-1.5">
+              <input
+                type="number"
+                min={0}
+                value={gqCapMt || ''}
+                onChange={(e) => setGqCapMt(Math.max(0, Number(e.target.value) || 0))}
+                placeholder="16"
+                className="w-16 px-2 py-1.5 font-mono-num border border-slate-300 rounded bg-white"
+              />
+              <input
+                type="text"
+                value={gqNotes}
+                onChange={(e) => setGqNotes(e.target.value)}
+                placeholder="Gate remark"
+                className="flex-1 min-w-0 px-2 py-1.5 border border-slate-300 rounded bg-white"
+              />
+            </div>
+          </div>
+          <div>
+            <button
+              type="submit"
+              className="w-full px-3 py-1.5 font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded"
+            >
+              Issue Token #{getNextGateTokenNo(gateQueue)}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {visibleGateQueue.length === 0 ? (
+        <div className="px-4 py-4 text-xs text-slate-500 text-center">
+          Abhi koi khaali gaadi waiting queue mein nahi hai. &ldquo;Report Empty Truck&rdquo; par click karke Token #1 issue karein.
+        </div>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-xs">
+            <thead>
+              <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                <th className="px-3 py-2 text-center">Token</th>
+                <th className="px-3 py-2 text-left">Gaadi No</th>
+                <th className="px-3 py-2 text-left">Driver / Mobile</th>
+                <th className="px-3 py-2 text-left">Transporter</th>
+                <th className="px-3 py-2 text-center">Cap</th>
+                <th className="px-3 py-2 text-left">Reported / Wait</th>
+                <th className="px-3 py-2 text-center">Status</th>
+                <th className="px-3 py-2 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {visibleGateQueue.map((q) => {
+                const waitLbl = computeElapsedLabel(q.reportedAtIso);
+                return (
+                  <tr
+                    key={q.id}
+                    className={q.status === 'WAITING' ? 'hover:bg-indigo-50/30' : 'bg-slate-50/70 text-slate-500'}
+                  >
+                    <td className="px-3 py-2 text-center">
+                      <span className="inline-block px-2 py-0.5 rounded font-mono-num font-bold bg-indigo-100 text-indigo-900 border border-indigo-200">
+                        #{q.tokenNo}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 font-mono-num font-bold text-slate-900">
+                      {q.vehicleNo}
+                      {q.notes && <div className="text-[10px] font-normal text-slate-500">{q.notes}</div>}
+                    </td>
+                    <td className="px-3 py-2">
+                      <span>{q.driverName || '—'}</span>
+                      {q.driverMobile && (
+                        <span className="font-mono-num text-slate-500 ml-1.5">{q.driverMobile}</span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2">{q.transporterName || '—'}</td>
+                    <td className="px-3 py-2 text-center font-mono-num">
+                      {q.capacityMt ? `${q.capacityMt} MT` : '—'}
+                    </td>
+                    <td className="px-3 py-2 font-mono-num">
+                      <span>{formatDisplayDateTime(q.reportedAtIso)}</span>
+                      {waitLbl && q.status === 'WAITING' && (
+                        <span className="ml-1.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-semibold">
+                          Wait {waitLbl}
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-center">
+                      <span
+                        className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                          q.status === 'WAITING'
+                            ? 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                            : q.status === 'ASSIGNED'
+                            ? 'bg-blue-100 text-blue-800'
+                            : 'bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        {q.status}
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right whitespace-nowrap space-x-1.5">
+                      {q.status === 'WAITING' && onAssignGateTruckToQuickInput && (
+                        <button
+                          type="button"
+                          onClick={() => onAssignGateTruckToQuickInput(q)}
+                          className="px-2.5 py-1 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded"
+                        >
+                          Assign Demand →
+                        </button>
+                      )}
+                      {onUpdateGateQueue && q.status === 'WAITING' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateGateQueue(
+                              gateQueue.map((item) =>
+                                item.id === q.id ? { ...item, status: 'LEFT' } : item
+                              )
+                            )
+                          }
+                          className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded"
+                        >
+                          Left
+                        </button>
+                      )}
+                      {onUpdateGateQueue && q.status !== 'WAITING' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateGateQueue(
+                              gateQueue.map((item) =>
+                                item.id === q.id ? { ...item, status: 'WAITING' } : item
+                              )
+                            )
+                          }
+                          className="px-2 py-1 text-[11px] font-medium text-blue-700 bg-white border border-blue-200 hover:bg-blue-50 rounded"
+                        >
+                          Re-Queue
+                        </button>
+                      )}
+                      {onUpdateGateQueue && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateGateQueue(gateQueue.filter((item) => item.id !== q.id))
+                          }
+                          title="Delete Gate Queue Token"
+                          aria-label={`Delete token ${q.tokenNo}`}
+                          className="p-1 text-red-600 hover:bg-red-50 rounded align-middle"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  );
+
   if (archive.length === 0) {
     return (
-      <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
-        <PackageCheck className="w-8 h-8 text-teal-700 mx-auto mb-2" />
-        <h2 className="text-lg font-semibold text-slate-900">Godown Loading Floor Empty</h2>
-        <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto">
-          Demands generate karte hi har gaadi ki live Reverse-LIFO loading checklist aur Kanta Misload Guard yahan ready ho jayegi.
-        </p>
-        <button
-          type="button"
-          onClick={onGoToQuickInput}
-          className="mt-5 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
-        >
-          Go to Quick Input
-        </button>
+      <div className="space-y-4">
+        {renderGateQueueBoard()}
+        <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
+          <PackageCheck className="w-8 h-8 text-teal-700 mx-auto mb-2" />
+          <h2 className="text-lg font-semibold text-slate-900">Godown Loading Floor Empty</h2>
+          <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto">
+            Demands generate karte hi har gaadi ki live Reverse-LIFO loading checklist aur Kanta Misload Guard yahan ready ho jayegi.
+          </p>
+          <button
+            type="button"
+            onClick={onGoToQuickInput}
+            className="mt-5 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+          >
+            Go to Quick Input
+          </button>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
+      {renderGateQueueBoard()}
       {/* KPI Header */}
       <div className="grid grid-cols-2 lg:grid-cols-4 border border-slate-200 bg-white rounded-lg divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
         <div className="p-3.5">
           <div className="text-[11px] font-medium text-slate-500">Active Yard Trucks</div>
           <div className="mt-1 text-2xl font-bold font-mono-num text-slate-900">
-            {stats.active}
+            <AnimatedNumber value={stats.active} />
           </div>
         </div>
         <div className="p-3.5">
           <div className="text-[11px] font-medium text-blue-700">Currently Loading</div>
           <div className="mt-1 text-2xl font-bold font-mono-num text-blue-700">
-            {stats.loading}
+            <AnimatedNumber value={stats.loading} />
           </div>
         </div>
         <div className="p-3.5">
           <div className="text-[11px] font-medium text-amber-700">At Weighbridge (Kanta)</div>
           <div className="mt-1 text-2xl font-bold font-mono-num text-amber-700">
-            {stats.atKanta}
+            <AnimatedNumber value={stats.atKanta} />
           </div>
         </div>
-        <div className="p-3.5">
+        <div className={`p-3.5 ${stats.guardAlerts > 0 ? 'gd-radar-pulse bg-red-50/40' : ''}`}>
           <div className="text-[11px] font-medium text-red-700">Kanta Misload Alerts (&gt;250kg)</div>
           <div className="mt-1 text-2xl font-bold font-mono-num text-red-700">
-            {stats.guardAlerts}
+            <AnimatedNumber value={stats.guardAlerts} />
           </div>
         </div>
       </div>
@@ -262,13 +683,13 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
         <div className="flex flex-wrap items-center gap-1.5">
           {(
             [
-              { id: 'ACTIVE', label: `Yard Active (${stats.active})` },
-              { id: 'PLANNED', label: 'Planned' },
-              { id: 'GATE_IN', label: 'Gate In' },
-              { id: 'LOADING', label: 'Loading' },
-              { id: 'KANTA', label: 'At Kanta' },
-              { id: 'OUT', label: 'Dispatched OUT' },
-              { id: 'ALL', label: `All (${truckCards.length})` },
+              { id: 'ACTIVE', label: `Yard Active (${stats.active})`, activeClass: 'bg-slate-900 text-white border-slate-900' },
+              { id: 'PLANNED', label: `Planned (${stats.planned})`, activeClass: STAGE_STYLE_BY_ID.PLANNED.activeBtnClass },
+              { id: 'GATE_IN', label: `Gate In (${stats.gateIn})`, activeClass: STAGE_STYLE_BY_ID.GATE_IN.activeBtnClass },
+              { id: 'LOADING', label: `Loading (${stats.loading})`, activeClass: STAGE_STYLE_BY_ID.LOADING.activeBtnClass },
+              { id: 'KANTA', label: `At Kanta (${stats.atKanta})`, activeClass: STAGE_STYLE_BY_ID.KANTA.activeBtnClass },
+              { id: 'OUT', label: `Dispatched OUT (${stats.out})`, activeClass: STAGE_STYLE_BY_ID.OUT.activeBtnClass },
+              { id: 'ALL', label: `All (${truckCards.length})`, activeClass: 'bg-slate-900 text-white border-slate-900' },
             ] as const
           ).map((f) => (
             <button
@@ -277,7 +698,7 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
               onClick={() => setStageFilter(f.id)}
               className={`px-2.5 py-1 text-xs font-medium rounded-md border transition-colors ${
                 stageFilter === f.id
-                  ? 'bg-slate-900 text-white border-slate-900'
+                  ? f.activeClass
                   : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
               }`}
             >
@@ -300,13 +721,45 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
 
       {/* Truck Cards */}
       {filteredCards.length === 0 ? (
-        <div className="bg-white border border-slate-200 rounded-lg p-10 text-center text-sm text-slate-500">
-          No trucks match current stage/search filter.
+        <div className="bg-white border border-slate-200 rounded-lg p-10 text-center text-sm text-slate-500 space-y-3">
+          <div>
+            Is filter (<strong className="text-slate-700">{stageFilter}</strong>) mein koi truck nahi hai.
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            {stageFilter !== 'ACTIVE' && (
+              <button
+                type="button"
+                onClick={() => setStageFilter('ACTIVE')}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md"
+              >
+                Show Yard Active ({stats.active})
+              </button>
+            )}
+            {stageFilter !== 'ALL' && (
+              <button
+                type="button"
+                onClick={() => setStageFilter('ALL')}
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded-md border border-slate-300"
+              >
+                Show All ({truckCards.length})
+              </button>
+            )}
+            {search.trim() && (
+              <button
+                type="button"
+                onClick={() => setSearch('')}
+                className="px-3 py-1.5 text-xs font-medium text-blue-700 bg-blue-50 hover:bg-blue-100 rounded-md border border-blue-200"
+              >
+                Clear Search
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="space-y-3">
           {filteredCards.map((card) => {
             const theme = getDemandColorTheme(card.matrix.colorCode);
+            const stageMeta = STAGE_STYLE_BY_ID[card.stage];
             const isExpanded =
               card.matrix.demandId in expandedCards
                 ? expandedCards[card.matrix.demandId]
@@ -350,6 +803,15 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
                         {card.plannedMt.toFixed(2)} MT
                       </strong>
                     </span>
+                    {card.stage === 'OUT' ? (
+                      <VerifiedStampBadge label="Dispatched Out" tone="emerald" />
+                    ) : (
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded border text-[10px] font-bold uppercase tracking-wide ${stageMeta.badgeClass}`}
+                      >
+                        {stageMeta.label}
+                      </span>
+                    )}
                     {card.elapsed && (
                       <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono-num text-[11px]">
                         <Clock className="w-3 h-3" />
@@ -369,11 +831,7 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
                           onClick={() => handleStageTransition(card, st.id)}
                           className={`px-2 py-1 rounded text-[11px] font-semibold border transition-colors ${
                             active
-                              ? st.id === 'OUT'
-                                ? 'bg-emerald-700 text-white border-emerald-700'
-                                : st.id === 'KANTA'
-                                ? 'bg-amber-600 text-white border-amber-600'
-                                : 'bg-slate-900 text-white border-slate-900'
+                              ? st.activeBtnClass
                               : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                           }`}
                         >
@@ -401,15 +859,30 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
                   </div>
                 </div>
 
+                {/* Gliding Truck Stage Progress Track */}
+                <div className="px-4 pt-1.5 border-b border-slate-100 bg-white">
+                  <TruckStageTrack
+                    compact
+                    stage={card.stage}
+                    onSelectStage={(nextStage) => handleStageTransition(card, nextStage)}
+                  />
+                </div>
+
                 {/* Progress + Kanta Quick Strip */}
-                <div className="px-4 py-2.5 bg-slate-50/70 flex flex-wrap items-center justify-between gap-4 text-xs">
+                <div
+                  className={`px-4 py-2.5 flex flex-wrap items-center justify-between gap-4 text-xs transition-colors ${
+                    card.stage === 'KANTA'
+                      ? 'bg-amber-50/90 border-b border-amber-200'
+                      : 'bg-slate-50/70'
+                  }`}
+                >
                   <div className="flex items-center gap-3 min-w-[220px] flex-1">
                     <span className="font-mono-num font-semibold text-slate-700 whitespace-nowrap">
                       Loaded {card.checkedCount}/{card.items.length} ({card.progressPct}%)
                     </span>
                     <div className="flex-1 h-2 bg-slate-200 rounded-full overflow-hidden max-w-xs">
                       <div
-                        className={`h-full transition-all ${
+                        className={`gd-gauge-fill h-full ${
                           card.progressPct === 100 ? 'bg-emerald-600' : 'bg-blue-600'
                         }`}
                         style={{ width: `${card.progressPct}%` }}
@@ -552,6 +1025,7 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
 
 interface FreightSettlementViewProps {
   archive: ArchiveRecord[];
+  cleanedData?: CleanedOrderRow[];
   demandMeta: Record<string, DemandLogisticsMeta>;
   vehicleDirectory: VehicleDirectoryEntry[];
   defaultBagWeightKg: number;
@@ -562,6 +1036,7 @@ interface FreightSettlementViewProps {
 
 export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
   archive,
+  cleanedData = [],
   demandMeta,
   vehicleDirectory,
   defaultBagWeightKg,
@@ -569,10 +1044,28 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
   onLoadDemand,
   onGoToQuickInput,
 }) => {
+  const [viewMode, setViewMode] = useState<'LEDGER' | 'MONTHLY_MIS'>('LEDGER');
+  const availableMonths = useMemo(() => listAvailableArchiveMonths(archive), [archive]);
+  const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [statusFilter, setStatusFilter] = useState<'ALL' | FreightSettlementStatus>('ALL');
   const [transporterFilter, setTransporterFilter] = useState<string>('ALL');
+  const [quickRateMode, setQuickRateMode] = useState<'PER_BAG' | 'PER_MT'>('PER_BAG');
+  const [quickRateInput, setQuickRateInput] = useState<string>('30');
+
+  const misReport = useMemo(
+    () =>
+      buildMonthlyMisSummary({
+        archive,
+        cleanedData,
+        demandMeta,
+        vehicleDirectory,
+        monthKey: selectedMonth,
+        defaultBagWeightKg,
+      }),
+    [archive, cleanedData, demandMeta, vehicleDirectory, selectedMonth, defaultBagWeightKg]
+  );
 
   const allRows = useMemo(
     () =>
@@ -630,7 +1123,7 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
       if (r.settlementStatus === 'SETTLED') settled += r.netPayable;
       else pending += r.netPayable;
       if (
-        (Number(demandMeta[r.demandId]?.freightAmount) || 0) <= 0 &&
+        (Number(getDemandMetaEntry(demandMeta, r.demandId)?.freightAmount) || 0) <= 0 &&
         r.masterSuggestedFreight > 0
       ) {
         missingMasterFillCount += 1;
@@ -649,9 +1142,29 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
     };
   }, [filteredRows, demandMeta]);
 
+  const handleApplyQuickRateToVisible = () => {
+    const rate = Math.max(0, Number(quickRateInput) || 0);
+    if (rate <= 0) return;
+    let updated = 0;
+    for (const r of filteredRows) {
+      const existingRate = Number(getDemandMetaEntry(demandMeta, r.demandId)?.freightAmount) || 0;
+      if (existingRate > 0) continue;
+      const effMt = r.kantaNetMt > 0 ? r.kantaNetMt : r.plannedMt;
+      const amt =
+        quickRateMode === 'PER_BAG'
+          ? Math.round(rate * 20 * effMt)
+          : Math.round(rate * effMt);
+      if (amt > 0) {
+        onUpdateLogisticsMeta(r.demandId, { freightAmount: amt });
+        updated += 1;
+      }
+    }
+    if (updated > 0) playSoundFx('demand_created');
+  };
+
   const handleAutoFillFromMaster = () => {
     for (const r of filteredRows) {
-      const existingRate = Number(demandMeta[r.demandId]?.freightAmount) || 0;
+      const existingRate = Number(getDemandMetaEntry(demandMeta, r.demandId)?.freightAmount) || 0;
       if (existingRate <= 0 && r.masterSuggestedFreight > 0) {
         onUpdateLogisticsMeta(r.demandId, {
           freightAmount: r.masterSuggestedFreight,
@@ -682,7 +1195,241 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* KPI Strip */}
+      {/* Sub-View Switcher: Daily Freight Ledger vs Monthly MIS Report */}
+      <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-1.5 p-1 bg-slate-100 rounded-md">
+          <button
+            type="button"
+            onClick={() => setViewMode('LEDGER')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
+              viewMode === 'LEDGER'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <IndianRupee className="w-3.5 h-3.5 text-emerald-700" />
+            Freight &amp; Kanta Ledger
+          </button>
+          <button
+            type="button"
+            onClick={() => setViewMode('MONTHLY_MIS')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
+              viewMode === 'MONTHLY_MIS'
+                ? 'bg-white text-slate-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <CalendarRange className="w-3.5 h-3.5 text-blue-700" />
+            Monthly MIS (Route · Transporter · Party)
+          </button>
+        </div>
+
+        {viewMode === 'MONTHLY_MIS' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter MIS by Month"
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white font-medium"
+            >
+              <option value="ALL">All Months ({archive.length} lines)</option>
+              {availableMonths.map((mk) => (
+                <option key={mk} value={mk}>
+                  {mk}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => void exportMonthlyMisExcel(misReport)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              Export Monthly MIS (.xlsx)
+            </button>
+          </div>
+        )}
+      </div>
+
+      {viewMode === 'MONTHLY_MIS' ? (
+        <div className="space-y-4">
+          {/* Monthly MIS KPIs */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 border border-slate-200 bg-white rounded-lg divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-slate-500">
+                Demands &amp; Vehicles ({misReport.monthLabel})
+              </div>
+              <div className="mt-1 text-xl font-bold font-mono-num text-slate-900">
+                {misReport.totalDemands} trips · {misReport.totalVehicles} trucks
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5">
+                {misReport.sapPunchedCount} Punched · {misReport.gateOutCount} Gate Out
+              </div>
+            </div>
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Total Dispatch Tonnage</div>
+              <div className="mt-1 text-xl font-bold font-mono-num text-blue-700">
+                {misReport.totalPlannedMt.toFixed(2)} MT
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5 font-mono-num">
+                {misReport.totalBags.toLocaleString()} bags · Kanta {misReport.totalKantaMt.toFixed(2)} MT
+              </div>
+            </div>
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Net Freight Payable</div>
+              <div className="mt-1 text-xl font-bold font-mono-num text-slate-900">
+                ₹{misReport.totalNetPayable.toLocaleString()}
+              </div>
+              <div className="text-[11px] text-slate-500 mt-0.5 font-mono-num">
+                Base ₹{misReport.totalBaseFreight.toLocaleString()} + Det ₹{misReport.totalDetention.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Settled vs Pending</div>
+              <div className="mt-1 text-xs font-mono-num space-y-0.5">
+                <div className="text-sm font-bold text-emerald-700">
+                  Settled: ₹{misReport.settledAmount.toLocaleString()}
+                </div>
+                <div className="text-sm font-semibold text-red-700">
+                  Pending: ₹{misReport.pendingAmount.toLocaleString()}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Transporter Billing Summary */}
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="px-4 py-2.5 bg-slate-900 text-white text-xs font-semibold flex items-center justify-between">
+              <span>Transporter-Wise Freight Billing Summary ({misReport.transporters.length})</span>
+              <span className="font-mono-num text-slate-300">{misReport.monthLabel}</span>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                    <th className="px-3 py-2 text-left">Transporter</th>
+                    <th className="px-3 py-2 text-right">Trips</th>
+                    <th className="px-3 py-2 text-right">Trucks</th>
+                    <th className="px-3 py-2 text-right">Bags</th>
+                    <th className="px-3 py-2 text-right">Planned MT</th>
+                    <th className="px-3 py-2 text-right">Kanta MT</th>
+                    <th className="px-3 py-2 text-right">Base ₹</th>
+                    <th className="px-3 py-2 text-right">Det + Adj ₹</th>
+                    <th className="px-3 py-2 text-right">Net Payable ₹</th>
+                    <th className="px-3 py-2 text-right">Pending ₹</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {misReport.transporters.map((t) => (
+                    <tr key={t.transporterName} className="hover:bg-slate-50">
+                      <td className="px-3 py-2 font-semibold text-slate-900">{t.transporterName}</td>
+                      <td className="px-3 py-2 text-right font-mono-num">{t.tripsCount}</td>
+                      <td className="px-3 py-2 text-right font-mono-num">{t.vehiclesCount}</td>
+                      <td className="px-3 py-2 text-right font-mono-num">{t.totalBags.toLocaleString()}</td>
+                      <td className="px-3 py-2 text-right font-mono-num">{t.plannedMt.toFixed(2)}</td>
+                      <td className="px-3 py-2 text-right font-mono-num">{t.kantaMt.toFixed(2)}</td>
+                      <td className="px-3 py-2 text-right font-mono-num">₹{t.baseFreight.toLocaleString()}</td>
+                      <td className="px-3 py-2 text-right font-mono-num">
+                        ₹{(t.detentionCharge + t.freightAdjustment).toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono-num font-bold text-slate-900">
+                        ₹{t.netPayable.toLocaleString()}
+                      </td>
+                      <td className="px-3 py-2 text-right font-mono-num font-semibold text-red-700">
+                        ₹{t.pendingAmount.toLocaleString()}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            {/* Route-Wise Volume */}
+            <div className="min-w-0 bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-4 py-2.5 bg-teal-900 text-white text-xs font-semibold">
+                Route-Wise Total MT &amp; Share ({misReport.routes.length} routes)
+              </div>
+              <div className="overflow-x-auto max-h-80">
+                <table className="w-full border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                      <th className="px-3 py-2 text-left">Route</th>
+                      <th className="px-3 py-2 text-right">Trips</th>
+                      <th className="px-3 py-2 text-right">Bags</th>
+                      <th className="px-3 py-2 text-right">Planned MT</th>
+                      <th className="px-3 py-2 text-right">Share %</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {misReport.routes.map((rt) => (
+                      <tr key={rt.route} className="hover:bg-slate-50">
+                        <td className="px-3 py-2 font-mono-num font-semibold text-slate-900">{rt.route}</td>
+                        <td className="px-3 py-2 text-right font-mono-num">{rt.demandsCount}</td>
+                        <td className="px-3 py-2 text-right font-mono-num">{rt.totalBags.toLocaleString()}</td>
+                        <td className="px-3 py-2 text-right font-mono-num font-bold text-teal-800">
+                          {rt.plannedMt.toFixed(2)} MT
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono-num">{rt.sharePct.toFixed(1)}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Party-Wise Dispatch History */}
+            <div className="min-w-0 bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-4 py-2.5 bg-blue-900 text-white text-xs font-semibold">
+                Party-Wise Dispatch Ranking ({misReport.parties.length} dealers)
+              </div>
+              <div className="overflow-x-auto max-h-80">
+                <table className="w-full border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-100 text-slate-700 border-b border-slate-200">
+                      <th className="px-3 py-2 text-left">Party / DR</th>
+                      <th className="px-3 py-2 text-center">Route</th>
+                      <th className="px-3 py-2 text-right">Trips</th>
+                      <th className="px-3 py-2 text-right">Bags</th>
+                      <th className="px-3 py-2 text-right">MT</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {misReport.parties.map((p) => (
+                      <tr key={`${p.drCode}_${p.partyName}`} className="hover:bg-slate-50">
+                        <td className="px-3 py-2">
+                          <div className="font-semibold text-slate-900 flex flex-wrap items-center gap-1.5">
+                            <span>{p.partyName}</span>
+                            {p.creditBlock && (
+                              <span className="px-1.5 py-0.5 rounded bg-red-100 text-red-800 border border-red-200 text-[10px] font-bold">
+                                {p.creditBlock}
+                                {p.overdueDays ? ` (${p.overdueDays}d)` : ''}
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] font-mono-num text-slate-500">
+                            {p.agNo ? `AG ${p.agNo} · ` : ''}
+                            {p.drCode}
+                          </div>
+                        </td>
+                        <td className="px-3 py-2 text-center font-mono-num">{p.route}</td>
+                        <td className="px-3 py-2 text-right font-mono-num">{p.demandsCount}</td>
+                        <td className="px-3 py-2 text-right font-mono-num">{p.totalBags.toLocaleString()}</td>
+                        <td className="px-3 py-2 text-right font-mono-num font-bold text-blue-800">
+                          {p.totalMt.toFixed(2)} MT
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* KPI Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-5 border border-slate-200 bg-white rounded-lg divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
         <div className="p-3.5">
           <div className="text-[11px] font-medium text-slate-500">Trucks in View</div>
@@ -767,6 +1514,42 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex items-center gap-1 px-2 py-1 bg-indigo-50 border border-indigo-200 rounded-md text-[11px]">
+            <select
+              aria-label="Quick freight rate basis"
+              value={quickRateMode}
+              onChange={(e) => {
+                const m = e.target.value as 'PER_BAG' | 'PER_MT';
+                setQuickRateMode(m);
+                setQuickRateInput(m === 'PER_BAG' ? '30' : '600');
+              }}
+              className="bg-white border border-indigo-200 rounded px-1.5 py-0.5 font-semibold text-indigo-950"
+            >
+              <option value="PER_BAG">₹/50kg Bag (25kg=½)</option>
+              <option value="PER_MT">₹/MT</option>
+            </select>
+            <input
+              type="number"
+              min={0}
+              step={quickRateMode === 'PER_BAG' ? 0.5 : 10}
+              value={quickRateInput}
+              onChange={(e) => setQuickRateInput(e.target.value)}
+              className="w-16 px-1.5 py-0.5 font-mono-num font-bold bg-white border border-indigo-200 rounded text-right text-slate-900"
+            />
+            {quickRateMode === 'PER_BAG' && (
+              <span className="font-mono-num text-[10px] text-emerald-800 font-semibold whitespace-nowrap">
+                25kg ₹{((Number(quickRateInput) || 0) / 2).toFixed(1).replace(/\.0$/, '')}
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={handleApplyQuickRateToVisible}
+              title="Fill empty Base Freight cells using this rate"
+              className="px-2 py-0.5 font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded whitespace-nowrap"
+            >
+              Apply Blank
+            </button>
+          </div>
           {kpis.missingMasterFillCount > 0 && (
             <button
               type="button"
@@ -817,6 +1600,7 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
             <tbody className="divide-y divide-slate-200">
               {filteredRows.map((r) => {
                 const theme = getDemandColorTheme(r.colorCode);
+                const rowMeta = getDemandMetaEntry(demandMeta, r.demandId);
                 const bigVar = r.kantaNetMt > 0 && Math.abs(r.varianceKg) > 250;
                 return (
                   <tr key={r.demandId} className="hover:bg-slate-50">
@@ -867,7 +1651,7 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
                         type="number"
                         min={0}
                         step={0.01}
-                        value={demandMeta[r.demandId]?.kantaNetMt || ''}
+                        value={rowMeta?.kantaNetMt || ''}
                         onChange={(e) =>
                           onUpdateLogisticsMeta(r.demandId, {
                             kantaNetMt: Math.max(0, Number(e.target.value) || 0),
@@ -895,7 +1679,11 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
                         type="number"
                         min={0}
                         step={100}
-                        value={demandMeta[r.demandId]?.freightAmount ?? r.baseFreight}
+                        value={
+                          rowMeta?.freightAmount && rowMeta.freightAmount > 0
+                            ? rowMeta.freightAmount
+                            : r.baseFreight
+                        }
                         onChange={(e) =>
                           onUpdateLogisticsMeta(r.demandId, {
                             freightAmount: Math.max(0, Number(e.target.value) || 0),
@@ -909,7 +1697,7 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
                         type="number"
                         min={0}
                         step={0.5}
-                        value={demandMeta[r.demandId]?.detentionHours || ''}
+                        value={rowMeta?.detentionHours || ''}
                         onChange={(e) =>
                           onUpdateLogisticsMeta(r.demandId, {
                             detentionHours: Math.max(0, Number(e.target.value) || 0),
@@ -924,7 +1712,7 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
                         type="number"
                         min={0}
                         step={100}
-                        value={demandMeta[r.demandId]?.detentionCharge || ''}
+                        value={rowMeta?.detentionCharge || ''}
                         onChange={(e) =>
                           onUpdateLogisticsMeta(r.demandId, {
                             detentionCharge: Math.max(0, Number(e.target.value) || 0),
@@ -938,7 +1726,7 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
                       <input
                         type="number"
                         step={100}
-                        value={demandMeta[r.demandId]?.freightAdjustment || ''}
+                        value={rowMeta?.freightAdjustment || ''}
                         onChange={(e) =>
                           onUpdateLogisticsMeta(r.demandId, {
                             freightAdjustment: Number(e.target.value) || 0,
@@ -999,6 +1787,8 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
           Har Freight, Detention, Kanta Weight aur Bill No edit instantly save &amp; cloud-sync hota hai.
         </span>
       </div>
+        </>
+      )}
     </div>
   );
 };

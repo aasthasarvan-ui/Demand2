@@ -14,7 +14,9 @@ export type SheetTabId =
   | 'partial_materials'
   | 'dispatch_register'
   | 'loading_floor'
+  | 'loading_sequence'
   | 'freight_ledger'
+  | 'master_sheet'
   | 'cleaned_data';
 
 export type DispatchChannel = 'STANDARD' | 'POS' | 'OPEN_MARKET' | 'SELF_PICKUP';
@@ -113,6 +115,8 @@ export interface ManualDemandItemInput {
   productCode: string;
   productDescription: string;
   qty: number;
+  lineItemNo?: string;
+  plantCode?: string;
 }
 
 export interface ManualDemandEntryPayload {
@@ -124,12 +128,16 @@ export interface ManualDemandEntryPayload {
   agNo: string;
   salesOrder: string;
   partyName: string;
+  distributionChannel?: string;
+  plantCode?: string;
   items: ManualDemandItemInput[];
+  syncToPendingList?: boolean;
 }
 
 export interface CleanedOrderRow {
   id: string;
   salesOrder: string;
+  lineItemNo?: string;
   drCode: string;
   partyName: string;
   route: string;
@@ -142,7 +150,14 @@ export interface CleanedOrderRow {
   altDrCode?: string;
   orderDate?: string;
   distributionChannel?: string;
+  plantCode?: string;
   creditBlock?: string;
+  deliveryBlock?: string;
+  rejectionReason?: string;
+  uom?: string;
+  uomConvertedFromMt?: boolean;
+  unitRate?: number;
+  rateUnit?: 'BAG' | 'MT';
   overdueDays?: number;
   overdueAmount?: number;
 }
@@ -161,6 +176,8 @@ export interface ArchiveRecord {
   partyName: string;
   materialCode: string;
   productDescription: string;
+  lineItemNo?: string;
+  plantCode?: string;
   qty: number;
   status: DemandStatus | string;
   sapObdNo: string;
@@ -173,6 +190,45 @@ export interface ArchiveRecord {
   distributionChannel?: string;
   originalPendingQty?: number;
   shortageReason?: string;
+  pendingBatchId?: string;
+  pendingBatchSeq?: number;
+  pendingBatchLabel?: string;
+  unitRate?: number;
+  rateUnit?: 'BAG' | 'MT';
+}
+
+export interface PendingUploadBatch {
+  batchId: string;
+  batchSeq: number;
+  fileName: string;
+  uploadedAtIso: string;
+  source: 'MANUAL' | 'WATCH';
+  pendingRowsCount: number;
+  pendingTotalBags: number;
+}
+
+export interface ArchiveBatchBreakdownItem {
+  batchId: string; // '__UNBATCHED__' for earlier/manual entries without a batch tag
+  batchSeq: number; // 0 for unbatched, 1..N for upload batches
+  label: string;
+  fileName: string;
+  uploadedAtIso: string;
+  source: 'MANUAL' | 'WATCH' | 'UNBATCHED';
+  pendingFileBags: number;
+  demandsCount: number;
+  archivedBags: number;
+  archivedMt: number;
+  punchedBags: number;
+  unpunchedBags: number;
+}
+
+export interface ArchiveBatchBreakdownSummary {
+  items: ArchiveBatchBreakdownItem[];
+  totalDemandsCount: number;
+  totalArchivedBags: number;
+  totalArchivedMt: number;
+  totalPunchedBags: number;
+  totalUnpunchedBags: number;
 }
 
 export type DockStageId = 'PLANNED' | 'GATE_IN' | 'LOADING' | 'KANTA' | 'OUT';
@@ -252,6 +308,8 @@ export interface DemandMatrixRow {
   partyName: string;
   colorCode?: string;
   quantities: Record<string, number>; // prodKey -> qty
+  lineItemNos?: Record<string, string>; // prodKey -> SAP Sales Order Item No (e.g. '10', '20')
+  plantCodes?: Record<string, string>; // prodKey -> SAP Delivering Plant Code (e.g. '1001', '1002')
   multiSoCount: number;
   multiSoList: string[];
   channel?: DispatchChannel;
@@ -259,7 +317,10 @@ export interface DemandMatrixRow {
   isManual?: boolean;
   orderDate?: string;
   distributionChannel?: string;
+  plantCode?: string;
   originalQuantities?: Record<string, number>;
+  unitRates?: Record<string, number>;
+  rateUnits?: Record<string, 'BAG' | 'MT'>;
 }
 
 export interface DemandMatrixData {
@@ -287,6 +348,9 @@ export interface SapPunchLine {
   agNo: string;
   drCode: string;
   salesOrder: string;
+  lineItemNo?: string;
+  plantCode?: string;
+  distributionChannel?: string;
   materialCode: string;
   productDescription: string;
   dispatchQty: number;
@@ -304,6 +368,10 @@ export interface RowWiseDemandLine {
   agNo: string;
   drCode: string;
   salesOrder: string;
+  orderDate?: string;
+  lineItemNo?: string;
+  plantCode?: string;
+  distributionChannel?: string;
   partyName: string;
   materialCode: string;
   productDescription: string;
@@ -353,6 +421,9 @@ export interface DemandSummaryItem {
   sapObdNo: string;
   planChannel?: DispatchChannel;
   posCode?: string;
+  pendingBatchId?: string;
+  pendingBatchSeq?: number;
+  pendingBatchLabel?: string;
 }
 
 export interface ArchiveBackupSnapshot {
@@ -402,6 +473,7 @@ export interface ManualExcelParsedRow {
   salesOrder: string;
   partyName: string;
   posCode: string;
+  plantCode?: string;
   remark: string;
   /** Keyed by canonical ProductColumn key `${materialCode.toUpperCase()}||${productDescription.toUpperCase()}` */
   quantities: Record<string, number>;
@@ -461,6 +533,27 @@ export interface QuickInputPreviewResult {
   variantBreakdown: VariantShortageInfo[];
   shortVariantCount: number;
   totalShortQty: number;
+}
+
+export type QuickInputTokenStatus =
+  | 'READY'
+  | 'ALREADY_PLANNED'
+  | 'FILTERED_OUT'
+  | 'NOT_FOUND';
+
+export interface QuickInputTokenDiagnostic {
+  token: string;
+  status: QuickInputTokenStatus;
+  matchedPartyName?: string;
+  matchedDrCode?: string;
+  matchedRoute?: string;
+  matchedSalesOrders: string[];
+  matchedOrderDates: string[];
+  sapOpenQty: number;
+  plannedQty: number;
+  availableQty: number;
+  plannedInVehicles: Array<{ vehicleNo: string; demandId: string; qty: number }>;
+  blockedReasons: string[];
 }
 
 export interface PartialMaterialRow {
@@ -655,7 +748,21 @@ export interface VehicleDirectoryEntry {
   defaultCapacityMt: number;
   maxBags: number;
   freightRate: number;
-  freightMode: 'FIXED' | 'PER_MT';
+  freightMode: 'FIXED' | 'PER_MT' | 'PER_BAG';
+}
+
+export interface PartyRouteMasterEntry {
+  id: string;
+  drCode: string;
+  agNo: string;
+  partyName: string;
+  route: string;
+  defaultChannel: DispatchChannel;
+  posCode: string;
+  defaultVehicleNo: string;
+  status: AgencyRuleStatus;
+  creditNote: string;
+  updatedAt: string;
 }
 
 export interface SkuSubstituteRule {
@@ -697,7 +804,9 @@ export interface DispatchActivityEntry {
     | 'PIPELINE_UPDATED'
     | 'PENDING_UPLOADED'
     | 'STAGE_UPDATED'
-    | 'STOCK_BORROWED';
+    | 'STOCK_BORROWED'
+    | 'MANUAL_SO_CLEAN'
+    | 'PENDING_RESET';
   title: string;
   detail: string;
 }
@@ -711,6 +820,7 @@ export interface PendingOrderBaselineItem {
   materialCode: string;
   productDescription: string;
   openQuantity: number;
+  lineItemNo?: string;
 }
 
 export interface PendingDiffChangeItem {
@@ -736,6 +846,32 @@ export interface PendingDiffSummary {
   removedQty: number;
   netDeltaQty: number;
   items: PendingDiffChangeItem[];
+}
+
+export interface FgDiffChangeItem {
+  kind: 'ADDED' | 'REMOVED' | 'INCREASED' | 'DECREASED';
+  materialCode: string;
+  productDescription: string;
+  prevQty: number;
+  newQty: number;
+  deltaQty: number;
+  batchOrLocation?: string;
+}
+
+export interface FgDiffSummary {
+  comparedAtIso: string;
+  fileTimestampIso: string;
+  fileName: string;
+  prevTotalBags: number;
+  newTotalBags: number;
+  netDeltaBags: number;
+  addedSkuCount: number;
+  removedSkuCount: number;
+  increasedCount: number;
+  decreasedCount: number;
+  skippedOtherPlantCount?: number;
+  skippedOtherSlocCount?: number;
+  items: FgDiffChangeItem[];
 }
 
 export type GateQueueStatus = 'WAITING' | 'ASSIGNED' | 'LEFT';
@@ -816,6 +952,56 @@ export interface MonthlyMisReport {
   parties: MonthlyMisPartyRow[];
 }
 
+export type StampShape = 'round' | 'rect';
+
+export interface WorkspaceStampStyle {
+  shape: StampShape;
+  topText: string;
+  centerText: string;
+  bottomText: string;
+  inkColor: string;
+}
+
+export interface WorkspaceBrandingConfig {
+  appName: string;
+  companyLegalName: string;
+  tagline: string;
+  gstin: string;
+  address: string;
+  phone: string;
+  email: string;
+  bankName: string;
+  bankAccountNo: string;
+  bankIfsc: string;
+  upiId: string;
+  invoicePrefix: string;
+  challanPrefix: string;
+  nextInvoiceSeq: number;
+  nextChallanSeq: number;
+  signatoryName: string;
+  signatoryDesignation: string;
+  signatureDataUrl: string;
+  stampDataUrl: string;
+  stampStyle: WorkspaceStampStyle;
+  showStampOnDemand: boolean;
+  showStampOnChallan: boolean;
+  showStampOnBilling: boolean;
+  showStampOnThermal: boolean;
+}
+
+export interface BillingSkuRateEntry {
+  rate: number;
+  rateUnit: 'BAG' | 'MT';
+  hsnCode: string;
+  gstPct: number;
+}
+
+export interface PartyBillingDetailEntry {
+  address: string;
+  gstin: string;
+  placeOfSupply: string;
+}
+
 export interface WorkspaceOpsConfig {
   productionReceipts: FgProductionReceipt[];
   millPipeline: MillPipelineBatch[];
@@ -827,10 +1013,14 @@ export interface WorkspaceOpsConfig {
   milkRunTemplates: MilkRunTemplate[];
   activityLog: DispatchActivityEntry[];
   gateQueue?: GateQueueEntry[];
+  partyRouteMaster?: PartyRouteMasterEntry[];
   supervisorPin?: string;
   fgBaselineAt?: string;
   openingFgSnapshotBags?: number;
   openingFgSnapshotAt?: string;
+  branding?: WorkspaceBrandingConfig;
+  billingSkuRates?: Record<string, BillingSkuRateEntry>;
+  partyBillingDetails?: Record<string, PartyBillingDetailEntry>;
 }
 
 export interface ReverseLoadingStop {
@@ -916,6 +1106,18 @@ export interface SapBillingExcelLine {
   productDescription: string;
   billedQty: number;
   vehicleNo: string;
+  /** Optional SAP Delivery Item / POSNR (used to avoid double-counting main item 10 + batch split 900001) */
+  itemNo?: string;
+  /** Optional Billing / Goods Movement status token (e.g. A, B, C, Cancelled, Billed) */
+  statusFlag?: string;
+  /** Optional map of column index -> parsed numeric value so user can switch qty column without re-uploading */
+  numericByCol?: Record<number, number>;
+}
+
+export interface SapBillingColumnOption {
+  colIndex: number;
+  header: string;
+  sampleTotal: number;
 }
 
 export interface SapBillingDemandMatch {
@@ -946,6 +1148,8 @@ export interface SapBillingQtyMismatch {
   sapBilledQty: number;
   diffQty: number;
   obdNo: string;
+  /** Excel row numbers & qty trace showing how SAP Billed Qty was summed */
+  matchedRowDetails?: string;
 }
 
 export interface SapBillingReconcileResult {
@@ -955,6 +1159,10 @@ export interface SapBillingReconcileResult {
   readyToPunchCount: number;
   mismatches: SapBillingQtyMismatch[];
   unmatchedSapRows: SapBillingExcelLine[];
+  detectedQtyHeader?: string;
+  detectedSoHeader?: string;
+  detectedObdHeader?: string;
+  detectedMatHeader?: string;
 }
 
 export type FreightSettlementStatus = 'PENDING' | 'APPROVED' | 'SETTLED';

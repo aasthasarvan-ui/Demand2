@@ -14,19 +14,27 @@ import {
   ExternalLink,
   Factory,
   FileSpreadsheet,
+  FileText,
   GitFork,
+  GripVertical,
+  History,
   Layers,
   List,
   Lock,
   MessageSquareText,
+  PanelTop,
   Pencil,
   Plus,
   Printer,
   QrCode,
+  Receipt,
   Save,
   Scale,
   ScanLine,
   Send,
+  ShieldAlert,
+  SlidersHorizontal,
+  Stamp,
   Trash2,
   Truck,
   Undo2,
@@ -34,6 +42,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  DispatchChannel,
   AdjacentRoutePair,
   AgencyRule,
   ArchiveRecord,
@@ -46,9 +55,12 @@ import {
   FgStockItem,
   MillPipelineBatch,
   OverQtyInfo,
+  PartyRouteMasterEntry,
   VariantShortageInfo,
   VehicleDirectoryEntry,
+  WorkspaceBrandingConfig,
 } from '../types/demand';
+import { getDisplayBrandName } from '../utils/documentBranding';
 import { copyTextToClipboard, uniqueNonEmpty } from '../utils/clipboard';
 import { getDemandColorTheme } from '../utils/colorEngine';
 import {
@@ -60,17 +72,24 @@ import {
   computeMatrixVariantShortages,
   computeMatrixWeightSummary,
   computeOverOpenQtyMap,
+  enrichMatrixOrderMetadata,
   extractAgency,
   formatDispatchChannelLabel,
   formatDisplayDate,
   isArchiveDeducted,
+  normalizeDateIso,
+  normalizePlantCode,
   normalizeSkuKey,
+  parseUnitWeightKg,
   routeMatches,
+  summarizeRowPlants,
 } from '../utils/demandEngine';
 import {
+  buildCreditAlertLookup,
   buildWhatsAppDispatchSlip,
   buildWhatsAppShareUrl,
   computeElapsedLabel,
+  CreditAlertInfo,
   enrichVariantShortagesWithPipeline,
   suggestUnderLoadTopupParties,
 } from '../utils/opsEngine';
@@ -79,7 +98,54 @@ import {
   generateDemandDownloadQr,
   renderModulesToSvgDataUrl,
 } from '../utils/demandQr';
+import { downloadDemandPdf } from '../utils/demandPdf';
+import { buildKnownVehicleSuggestions } from '../utils/partyVehicleCatalog';
+import {
+  getSoCopyProgress,
+  markSalesOrdersCopied,
+  normalizeSalesOrderKey,
+  useCopiedSalesOrders,
+} from '../utils/soCopyTracker';
 import { CopyableValue, QuickCopyButton } from './CopyableValue';
+import { EditDemandMatrixRowModal, MatrixRowEditPayload } from './EditDemandLineModal';
+import { TruckLoadGauge, TruckStageTrack, VerifiedStampBadge } from './VisualEffects';
+import { playSoundFx } from '../utils/soundFx';
+import { analyzeDemandSanityIssues } from '../utils/sanityGuard';
+import {
+  buildDemandHideClassNames,
+  clampPrintNum as clampNum,
+  DEFAULT_DEMAND_PRINT_SETTINGS,
+  DEMAND_FONT_FAMILY_OPTIONS,
+  DEMAND_PRINT_SETTINGS_EVENT,
+  DEMAND_PRINT_SETTINGS_STORAGE_KEY,
+  DemandFontFamily,
+  DemandPrintSettings,
+  loadDemandPrintSettings,
+  normalizeDemandFontFamily,
+} from '../utils/demandPrintSettings';
+
+export interface DemandHeaderEditPayload {
+  vehicleNo: string;
+  route: string;
+  dateTime: string;
+  planChannel: DispatchChannel;
+  posCode: string;
+  applyRouteToRows?: boolean;
+}
+
+export interface InlineMatrixRowPatch {
+  vehicleNo?: string;
+  route?: string;
+  agNo?: string;
+  drCode?: string;
+  salesOrder?: string;
+  orderDate?: string;
+  distributionChannel?: string;
+  plantCode?: string;
+  partyName?: string;
+  channel?: DispatchChannel;
+  posCode?: string;
+}
 
 const TRUCK_CAPACITY_PRESETS = [0, 9, 12, 16, 20, 25, 30];
 const DOCK_STAGES: Array<{ id: DockStageId; label: string }> = [
@@ -102,18 +168,31 @@ interface DemandMatrixTableProps {
   editable?: boolean;
   onQuantityChange?: (rowIndex: number, prodKey: string, newQty: number) => void;
   onSalesOrderChange?: (rowIndex: number, newSo: string) => void;
+  onInlineRowFieldChange?: (rowIndex: number, patch: InlineMatrixRowPatch) => void;
+  onEditRow?: (rowIndex: number, payload: MatrixRowEditPayload) => void;
+  onLoadDemand?: (demandId: string) => void;
   onMoveRow?: (rowIndex: number, direction: -1 | 1) => void;
+  onReorderRow?: (fromIdx: number, toIdx: number) => void;
   onDeleteRow?: (rowIndex: number) => void;
   onDeleteColumn?: (prodKey: string) => void;
   selectedRows?: Set<number>;
   onToggleRowSelect?: (rowIndex: number) => void;
   compact?: boolean;
+  freezePanes?: boolean;
+  baselineMatrix?: DemandMatrixData | null;
+  onOpenPartyHistory?: (target: { drCode?: string; agNo?: string; partyName?: string }) => void;
   showUniqueQr?: boolean;
+  bwPrint?: boolean;
+  partyRouteMaster?: PartyRouteMasterEntry[];
   onOpenQrDownload?: () => void;
+  onOpenEditHeader?: () => void;
+  branding?: WorkspaceBrandingConfig;
 }
 
+type InlineEditField = 'veh' | 'route' | 'ag' | 'dr' | 'so' | 'soDate' | 'distCh' | 'plant' | 'party' | 'remark';
+
 export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
-  matrix,
+  matrix: rawMatrix,
   cleanedData,
   archive = [],
   fgStock = [],
@@ -124,25 +203,104 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
   editable = false,
   onQuantityChange,
   onSalesOrderChange,
+  onInlineRowFieldChange,
+  onEditRow,
+  onLoadDemand,
   onMoveRow,
+  onReorderRow,
   onDeleteRow,
   onDeleteColumn,
   selectedRows,
   onToggleRowSelect,
   compact = false,
+  freezePanes = false,
+  baselineMatrix = null,
+  onOpenPartyHistory,
   showUniqueQr = false,
+  bwPrint = true,
+  partyRouteMaster = [],
   onOpenQrDownload,
+  onOpenEditHeader,
+  branding,
 }) => {
-  const [editingSoRowIdx, setEditingSoRowIdx] = useState<number | null>(null);
-  const [editingSoDraft, setEditingSoDraft] = useState('');
+  const matrix = useMemo(
+    () => enrichMatrixOrderMetadata(rawMatrix, cleanedData, archive),
+    [rawMatrix, cleanedData, archive]
+  );
+  const [editingCell, setEditingCell] = useState<{
+    rowIndex: number;
+    field: InlineEditField;
+  } | null>(null);
+  const [cellDraft, setCellDraft] = useState('');
+  const [channelDraft, setChannelDraft] = useState<DispatchChannel>('STANDARD');
+  const [posDraft, setPosDraft] = useState('');
+  const [editingModalRowIdx, setEditingModalRowIdx] = useState<number | null>(null);
   const [inlineQrUrl, setInlineQrUrl] = useState('');
-
   const [inlineQrError, setInlineQrError] = useState(false);
+  const [dragRowIdx, setDragRowIdx] = useState<number | null>(null);
+  const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const { copiedSos, markCopied, markManyCopied, resetCopied } = useCopiedSalesOrders();
 
   useEffect(() => {
-    setEditingSoRowIdx(null);
-    setEditingSoDraft('');
+    setEditingCell(null);
+    setCellDraft('');
+    setEditingModalRowIdx(null);
+    setDragRowIdx(null);
+    setDragOverIdx(null);
   }, [matrix.demandId]);
+
+  const canInlineEditField = editable && Boolean(onInlineRowFieldChange || onSalesOrderChange);
+
+  const startInlineEdit = (
+    rowIndex: number,
+    field: InlineEditField,
+    row: DemandMatrixData['rows'][number]
+  ) => {
+    setEditingCell({ rowIndex, field });
+    if (field === 'veh') setCellDraft(row.vehicleNo || '');
+    else if (field === 'route') setCellDraft(row.route || '');
+    else if (field === 'ag') setCellDraft(row.agNo || '');
+    else if (field === 'dr') setCellDraft(row.drCode || '');
+    else if (field === 'so') setCellDraft(row.salesOrder || '');
+    else if (field === 'soDate') {
+      const iso = normalizeDateIso(row.orderDate) || (row.orderDate || '').trim();
+      setCellDraft(iso);
+    }
+    else if (field === 'distCh') setCellDraft(row.distributionChannel || '');
+    else if (field === 'plant')
+      setCellDraft(summarizeRowPlants(row.plantCodes, row.quantities, row.plantCode));
+    else if (field === 'party') setCellDraft(row.partyName || '');
+    else if (field === 'remark') {
+      setChannelDraft((row.channel || 'STANDARD') as DispatchChannel);
+      setPosDraft(row.posCode || '');
+    }
+  };
+
+  const commitInlineEdit = (rowIndex: number, field: InlineEditField) => {
+    if (onInlineRowFieldChange) {
+      if (field === 'veh') onInlineRowFieldChange(rowIndex, { vehicleNo: cellDraft });
+      else if (field === 'route') onInlineRowFieldChange(rowIndex, { route: cellDraft });
+      else if (field === 'ag') onInlineRowFieldChange(rowIndex, { agNo: cellDraft });
+      else if (field === 'dr') onInlineRowFieldChange(rowIndex, { drCode: cellDraft });
+      else if (field === 'so') onInlineRowFieldChange(rowIndex, { salesOrder: cellDraft });
+      else if (field === 'soDate') {
+        const iso = normalizeDateIso(cellDraft) || cellDraft.trim();
+        onInlineRowFieldChange(rowIndex, { orderDate: iso });
+      }
+      else if (field === 'distCh') onInlineRowFieldChange(rowIndex, { distributionChannel: cellDraft });
+      else if (field === 'plant') onInlineRowFieldChange(rowIndex, { plantCode: cellDraft });
+      else if (field === 'party') onInlineRowFieldChange(rowIndex, { partyName: cellDraft });
+      else if (field === 'remark') {
+        onInlineRowFieldChange(rowIndex, {
+          channel: channelDraft,
+          posCode: channelDraft === 'POS' ? posDraft : '',
+        });
+      }
+    } else if (field === 'so' && onSalesOrderChange) {
+      onSalesOrderChange(rowIndex, cellDraft);
+    }
+    setEditingCell(null);
+  };
 
   const qrFingerprint = useMemo(
     () => (matrix.isMultiDemand ? '' : computeDemandQrFingerprint(matrix)),
@@ -268,10 +426,83 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
     [matrix.rows]
   );
 
+  const soCopyProgress = useMemo(
+    () => getSoCopyProgress(uniqueMatrixSalesOrders, copiedSos),
+    [uniqueMatrixSalesOrders, copiedSos]
+  );
+
+  const handleCopyNextSo = async () => {
+    if (!soCopyProgress.nextSo) return;
+    const ok = await copyTextToClipboard(
+      soCopyProgress.nextSo,
+      `Next Sales Order (${soCopyProgress.copiedCount + 1}/${soCopyProgress.totalCount})`
+    );
+    if (ok) {
+      markCopied(soCopyProgress.nextSo);
+    }
+  };
+
   const uniqueMatrixDrCodes = useMemo(
     () => uniqueNonEmpty(matrix.rows.map((r) => r.drCode)),
     [matrix.rows]
   );
+
+  const creditAlertLookup = useMemo(() => buildCreditAlertLookup(cleanedData), [cleanedData]);
+
+  const rowCreditAlerts = useMemo(() => {
+    const map = new Map<
+      number,
+      { alert: CreditAlertInfo; label: string; detail: string; isBlock: boolean }
+    >();
+    const hitParties: Array<{
+      partyName: string;
+      drCode: string;
+      label: string;
+      isBlock: boolean;
+    }> = [];
+    const seenParty = new Set<string>();
+    matrix.rows.forEach((row, rIdx) => {
+      const candidates = [row.drCode, row.agNo, row.posCode || '', row.salesOrder]
+        .map((s) => (s || '').trim().toUpperCase())
+        .filter(Boolean);
+      let found: CreditAlertInfo | undefined;
+      for (const tok of candidates) {
+        const hit = creditAlertLookup.get(tok);
+        if (hit) {
+          found = hit;
+          break;
+        }
+      }
+      if (found) {
+        const isBlock =
+          Boolean(found.creditBlock) &&
+          !found.creditBlock.toLowerCase().startsWith('overdue');
+        const labelParts: string[] = [];
+        if (found.creditBlock) labelParts.push(found.creditBlock);
+        if (found.overdueDays > 0 && !found.creditBlock.includes(`${found.overdueDays}d`)) {
+          labelParts.push(`OD ${found.overdueDays}d`);
+        }
+        const label = labelParts.join(' · ') || 'Credit Alert';
+        const detail = `${label}${
+          found.overdueAmount > 0
+            ? ` · Overdue ₹${found.overdueAmount.toLocaleString('en-IN')}`
+            : ''
+        }`;
+        map.set(rIdx, { alert: found, label, detail, isBlock });
+        const partyKey = `${(row.drCode || row.agNo || row.partyName).toUpperCase()}||${label}`;
+        if (!seenParty.has(partyKey)) {
+          seenParty.add(partyKey);
+          hitParties.push({
+            partyName: row.partyName,
+            drCode: row.drCode || row.agNo || row.salesOrder,
+            label,
+            isBlock,
+          });
+        }
+      }
+    });
+    return { map, hitParties };
+  }, [matrix.rows, creditAlertLookup]);
 
   const hasAnyRowRemark = useMemo(
     () =>
@@ -285,8 +516,35 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
     [matrix.rows]
   );
 
+  const baselineRowByIndex = useMemo(() => {
+    if (
+      !baselineMatrix ||
+      matrix.isMultiDemand ||
+      baselineMatrix.demandId.trim().toUpperCase() !== matrix.demandId.trim().toUpperCase()
+    ) {
+      return null;
+    }
+    const occCount = new Map<string, number>();
+    const baseByKey = new Map<string, DemandMatrixData['rows'][number]>();
+    for (const bRow of baselineMatrix.rows) {
+      const baseId = (bRow.orderKey || `${bRow.drCode}_${bRow.salesOrder}`).toUpperCase();
+      const occ = occCount.get(baseId) || 0;
+      occCount.set(baseId, occ + 1);
+      baseByKey.set(`${baseId}__${occ}`, bRow);
+    }
+    const curOcc = new Map<string, number>();
+    return matrix.rows.map((row) => {
+      const baseId = (row.orderKey || `${row.drCode}_${row.salesOrder}`).toUpperCase();
+      const occ = curOcc.get(baseId) || 0;
+      curOcc.set(baseId, occ + 1);
+      return baseByKey.get(`${baseId}__${occ}`) || null;
+    });
+  }, [baselineMatrix, matrix]);
+
   return (
-    <div className="print-bw gd-demand-matrix-print bg-white border border-slate-200 rounded-lg overflow-hidden">
+    <div
+      className={`${bwPrint ? 'print-bw ' : ''}gd-demand-matrix-print bg-white border border-slate-200 rounded-lg overflow-hidden`}
+    >
       {/* Matrix Header Metadata Band (Exact VBA Rows 1-2) */}
       <div
         className="gd-matrix-meta-bar px-4 py-3 border-b border-slate-200 flex flex-wrap items-center justify-between gap-x-6 gap-y-2 text-xs"
@@ -355,6 +613,40 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
               className="font-mono-num font-bold"
             />
           </span>
+          {!matrix.isMultiDemand && (() => {
+            const st = logisticsMeta?.dockStage || 'PLANNED';
+            const badgeCfg: Record<DockStageId, { label: string; cls: string }> = {
+              PLANNED: { label: '1. Planned', cls: 'bg-slate-800 text-white border-slate-900' },
+              GATE_IN: { label: '2. Gate In', cls: 'bg-sky-700 text-white border-sky-800' },
+              LOADING: { label: '3. Loading', cls: 'bg-blue-700 text-white border-blue-800' },
+              KANTA: { label: '4. At Kanta', cls: 'bg-amber-600 text-white border-amber-700' },
+              OUT: { label: '5. Gate OUT', cls: 'bg-emerald-700 text-white border-emerald-800' },
+            };
+            const cfg = badgeCfg[st] || badgeCfg.PLANNED;
+            return (
+              <span
+                className={`no-print inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10px] font-bold uppercase tracking-wide ${cfg.cls}`}
+              >
+                {cfg.label}
+                {(Number(logisticsMeta?.kantaNetMt) || 0) > 0 && (
+                  <span className="font-mono-num opacity-90">
+                    · {Number(logisticsMeta?.kantaNetMt).toFixed(2)}T
+                  </span>
+                )}
+              </span>
+            );
+          })()}
+          {editable && onOpenEditHeader && (
+            <button
+              type="button"
+              onClick={onOpenEditHeader}
+              title="Edit Vehicle No, Route, Date/Time, Plan Channel & POS Code [Alt+Shift+H]"
+              className="no-print inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-900 bg-white/95 hover:bg-blue-50 border border-blue-400 rounded shadow-2xs transition-colors"
+            >
+              <Pencil className="w-3 h-3 text-blue-700" />
+              Edit Header
+            </button>
+          )}
           {showUniqueQr && !matrix.isMultiDemand && (inlineQrUrl || inlineQrError) && (
             <button
               type="button"
@@ -386,6 +678,16 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
             </button>
           )}
         </div>
+        {!compact && weightSummary.totalMt > 0 && (logisticsMeta?.truckCapacityMt || 0) > 0 && (
+          <div className="no-print w-full pt-1.5 border-t border-black/10">
+            <TruckLoadGauge
+              totalMt={weightSummary.totalMt}
+              capacityMt={logisticsMeta?.truckCapacityMt || 0}
+              totalBags={grandTotal}
+              maxBags={logisticsMeta?.maxBags || 0}
+            />
+          </div>
+        )}
       </div>
 
       {/* Printable Driver / Transporter / Gate Pass Strip */}
@@ -429,11 +731,12 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
       {(multiSoCount > 0 ||
         overQtyMap.size > 0 ||
         weightSummary.isOverloaded ||
-        shortVariantsOnly.length > 0) && (
+        shortVariantsOnly.length > 0 ||
+        rowCreditAlerts.hitParties.length > 0) && (
         <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 space-y-1.5 text-xs">
           <div className="flex flex-wrap items-center gap-4">
             {weightSummary.isOverloaded && (
-              <span className="inline-flex items-center gap-1.5 text-red-800 font-semibold">
+              <span className="gd-radar-pulse inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-red-50 border border-red-300 text-red-800 font-semibold">
                 <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
                 TRUCK OVERLOAD: {weightSummary.totalMt.toFixed(2)} MT exceeds {weightSummary.capacityMt}{' '}
                 MT limit by +{weightSummary.overloadMt.toFixed(2)} MT ({weightSummary.utilizationPct}%)
@@ -452,6 +755,23 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
               </span>
             )}
           </div>
+          {rowCreditAlerts.hitParties.length > 0 && (
+            <div className="no-print gd-radar-pulse flex flex-wrap items-center gap-x-3 gap-y-1 text-red-900 bg-red-50 border border-red-200 rounded px-2.5 py-1.5 font-medium">
+              <span className="inline-flex items-center gap-1.5 font-bold text-red-800">
+                <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                SAP Credit-Block / Overdue ({rowCreditAlerts.hitParties.length}):
+              </span>
+              {rowCreditAlerts.hitParties.map((item) => (
+                <span
+                  key={`${item.drCode}_${item.partyName}`}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-red-300 text-[11px] font-semibold text-red-900"
+                >
+                  <span>{item.partyName}</span>
+                  <span className="font-mono-num text-red-700">({item.label})</span>
+                </span>
+              ))}
+            </div>
+          )}
           {shortVariantsOnly.length > 0 && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-red-800 font-medium">
               <span className="inline-flex items-center gap-1.5 font-semibold">
@@ -470,16 +790,78 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
         </div>
       )}
 
+      {/* Sales Order Copy Progress & Next-SO Highlight Tracker */}
+      {uniqueMatrixSalesOrders.length > 0 && (
+        <div className="no-print px-4 py-2 bg-amber-50/60 border-b border-amber-200/80 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <span className="font-semibold text-slate-700">
+              SO Copy Tracker:{' '}
+              <strong className="font-mono-num text-emerald-700">
+                {soCopyProgress.copiedCount} / {soCopyProgress.totalCount}
+              </strong>{' '}
+              copied
+            </span>
+            {soCopyProgress.nextSo ? (
+              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-200 border border-amber-500 text-amber-950 font-semibold">
+                <span>Next Order to Copy:</span>
+                <strong className="font-mono-num">{soCopyProgress.nextSo}</strong>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 border border-emerald-400 text-emerald-900 font-semibold">
+                <Check className="w-3.5 h-3.5" />
+                All {soCopyProgress.totalCount} Sales Orders Copied
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {soCopyProgress.nextSo && (
+              <button
+                type="button"
+                onClick={() => void handleCopyNextSo()}
+                title="Copy next uncopied Sales Order & highlight the next one [Alt+N]"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-amber-950 bg-amber-200 hover:bg-amber-300 border border-amber-500 rounded-md transition-colors whitespace-nowrap"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                <span>Copy Next SO ({soCopyProgress.nextSo})</span>
+                <kbd className="px-1 text-[10px] font-mono-num bg-white/75 border border-amber-500/60 rounded">
+                  Alt+N
+                </kbd>
+              </button>
+            )}
+            {soCopyProgress.copiedCount > 0 && (
+              <button
+                type="button"
+                onClick={() => resetCopied(uniqueMatrixSalesOrders)}
+                title="Reset copied SO highlights for this demand [Alt+Shift+Z]"
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 hover:text-slate-900 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+              >
+                <Undo2 className="w-3 h-3" />
+                Reset SO Marks
+                <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
+                  Alt+Shift+Z
+                </kbd>
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* High-Density Pivot Table */}
-      <div className="overflow-x-auto">
+      <div className={freezePanes && !compact ? 'gd-freeze-panes' : 'overflow-x-auto'}>
         <table className="w-full border-collapse text-xs">
           <thead>
-            {/* Row 3: Material Codes */}
+            {/* Row 3: Material Codes (individual cells stay perfectly aligned when print toggles hide columns) */}
             <tr style={{ backgroundColor: theme.rowFill, color: theme.rowFont }}>
-              <th
-                colSpan={7}
-                className="px-2.5 py-1.5 text-right font-semibold border-b border-r border-slate-300/80 whitespace-nowrap"
-              >
+              <th className="gd-col-sr py-1.5 border-b border-slate-300/80" />
+              <th className="gd-col-veh py-1.5 border-b border-slate-300/80" />
+              <th className="gd-col-route py-1.5 border-b border-slate-300/80" />
+              <th className="gd-col-ag py-1.5 border-b border-slate-300/80" />
+              <th className="gd-col-dr py-1.5 border-b border-slate-300/80" />
+              <th className="gd-col-so py-1.5 border-b border-slate-300/80" />
+              <th className="gd-col-so-date py-1.5 border-b border-slate-300/80" />
+              <th className="gd-col-dist-ch py-1.5 border-b border-slate-300/80" />
+              <th className="gd-col-plant py-1.5 border-b border-slate-300/80" />
+              <th className="gd-col-party px-2.5 py-1.5 text-right font-semibold border-b border-r border-slate-300/80 whitespace-nowrap">
                 Material Code →
               </th>
               {matrix.products.map((prod) => (
@@ -517,20 +899,20 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
 
             {/* Row 4: Column Titles & Product Descriptions */}
             <tr style={{ backgroundColor: theme.headerFill, color: '#ffffff' }}>
-              <th className="gd-col-sr px-2 py-2.5 text-center font-semibold border-b border-r border-white/20 min-w-[54px]">
+              <th className="gd-col-sr px-1.5 py-2 text-center font-semibold border-b border-r border-white/20 min-w-[46px]">
                 SR
               </th>
-              <th className="gd-col-veh px-2.5 py-2.5 text-left font-semibold border-b border-r border-white/20 min-w-[118px] whitespace-nowrap">
+              <th className="gd-col-veh px-2 py-2 text-left font-semibold border-b border-r border-white/20 min-w-[96px] whitespace-nowrap">
                 Vehicle No
               </th>
-              <th className="gd-col-route px-2 py-2.5 text-center font-semibold border-b border-r border-white/20 min-w-[68px] whitespace-nowrap">
+              <th className="gd-col-route px-1.5 py-2 text-center font-semibold border-b border-r border-white/20 min-w-[58px] whitespace-nowrap">
                 Route
               </th>
-              <th className="gd-col-ag px-2 py-2.5 text-center font-semibold border-b border-r border-white/20 min-w-[72px] whitespace-nowrap">
+              <th className="gd-col-ag px-1.5 py-2 text-center font-semibold border-b border-r border-white/20 min-w-[58px] whitespace-nowrap">
                 AG No
               </th>
-              <th className="gd-col-dr px-2.5 py-2.5 text-left font-semibold border-b border-r border-white/20 min-w-[125px] whitespace-nowrap">
-                <div className="inline-flex items-center gap-1.5">
+              <th className="gd-col-dr px-2 py-2 text-left font-semibold border-b border-r border-white/20 min-w-[100px] whitespace-nowrap">
+                <div className="inline-flex items-center gap-1">
                   <span>DR Code</span>
                   {uniqueMatrixDrCodes.length > 0 && (
                     <button
@@ -549,19 +931,20 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                   )}
                 </div>
               </th>
-              <th className="gd-col-so px-2.5 py-2.5 text-left font-semibold border-b border-r border-white/20 min-w-[145px] whitespace-nowrap">
-                <div className="inline-flex items-center gap-1.5">
+              <th className="gd-col-so px-2 py-2 text-left font-semibold border-b border-r border-white/20 min-w-[118px] whitespace-nowrap">
+                <div className="inline-flex items-center gap-1">
                   <span>Sales Order</span>
                   {uniqueMatrixSalesOrders.length > 0 && (
                     <button
                       type="button"
-                      onClick={() =>
-                        void copyTextToClipboard(
+                      onClick={async () => {
+                        const ok = await copyTextToClipboard(
                           uniqueMatrixSalesOrders.join('\n'),
                           `All Sales Orders (${uniqueMatrixSalesOrders.length})`
-                        )
-                      }
-                      title={`Copy all ${uniqueMatrixSalesOrders.length} Sales Orders in this table (1 per line for SAP)`}
+                        );
+                        if (ok) markManyCopied(uniqueMatrixSalesOrders);
+                      }}
+                      title={`Copy all ${uniqueMatrixSalesOrders.length} Sales Orders in this table (1 per line for SAP) [Alt+C]`}
                       className="no-print p-0.5 rounded bg-white/15 hover:bg-white/30 text-white transition-colors"
                     >
                       <Copy className="w-3 h-3" />
@@ -569,22 +952,31 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                   )}
                 </div>
               </th>
-              <th className="gd-col-party px-2.5 py-2.5 text-left font-semibold border-b border-r border-white/20 min-w-[225px]">
+              <th className="gd-col-so-date px-2 py-2 text-center font-semibold border-b border-r border-white/20 min-w-[82px] whitespace-nowrap">
+                SO Date
+              </th>
+              <th className="gd-col-dist-ch px-2 py-2 text-center font-semibold border-b border-r border-white/20 min-w-[70px] whitespace-nowrap">
+                Dist. Chl
+              </th>
+              <th className="gd-col-plant px-2 py-2 text-center font-semibold border-b border-r border-white/20 min-w-[64px] whitespace-nowrap">
+                Plant
+              </th>
+              <th className="gd-col-party px-2 py-2 text-left font-semibold border-b border-r border-white/20 min-w-[168px]">
                 Farmer / Party Name
               </th>
               {matrix.products.map((prod) => (
                 <th
                   key={`pd_${prod.key}`}
-                  className="gd-col-sku-desc px-2.5 py-2 text-center font-semibold border-b border-r border-white/20 min-w-[112px] leading-snug whitespace-normal"
+                  className="gd-col-sku-desc px-2 py-2 text-center font-semibold border-b border-r border-white/20 min-w-[82px] leading-snug whitespace-normal"
                 >
                   {prod.productDescription}
                 </th>
               ))}
-              <th className="gd-col-total px-2.5 py-2.5 text-right font-semibold border-b border-r border-white/20 min-w-[76px] whitespace-nowrap">
+              <th className="gd-col-total px-2 py-2 text-right font-semibold border-b border-r border-white/20 min-w-[66px] whitespace-nowrap">
                 TOTAL
               </th>
               <th
-                className={`gd-col-remark px-2.5 py-2.5 text-left font-semibold border-b border-white/20 min-w-[195px] whitespace-nowrap ${
+                className={`gd-col-remark px-2 py-2 text-left font-semibold border-b border-white/20 min-w-[115px] whitespace-nowrap ${
                   hasAnyRowRemark ? '' : 'gd-remark-empty'
                 }`}
               >
@@ -602,13 +994,42 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                   : theme;
               const rowBg = isMultiSo ? 'rgb(255, 242, 204)' : rowTheme.rowFill;
               const rowColor = isMultiSo ? 'rgb(120, 53, 15)' : rowTheme.rowFont;
+              const normSo = normalizeSalesOrderKey(row.salesOrder);
+              const soStatus: 'copied' | 'next' | null = !normSo
+                ? null
+                : copiedSos.has(normSo)
+                ? 'copied'
+                : soCopyProgress.nextSo === normSo
+                ? 'next'
+                : null;
 
               return (
                 <tr
                   key={`${row.orderKey}_${rIdx}`}
                   data-demand-row="true"
                   style={{ backgroundColor: rowBg, color: rowColor }}
-                  className="border-b border-slate-300/70"
+                  onDragOver={(e) => {
+                    if (!editable || !onReorderRow || dragRowIdx === null) return;
+                    e.preventDefault();
+                    e.dataTransfer.dropEffect = 'move';
+                    if (dragOverIdx !== rIdx) setDragOverIdx(rIdx);
+                  }}
+                  onDrop={(e) => {
+                    if (!editable || !onReorderRow || dragRowIdx === null) return;
+                    e.preventDefault();
+                    if (dragRowIdx !== rIdx) {
+                      onReorderRow(dragRowIdx, rIdx);
+                    }
+                    setDragRowIdx(null);
+                    setDragOverIdx(null);
+                  }}
+                  className={`border-b border-slate-300/70 ${
+                    soStatus === 'next' ? 'ring-1 ring-inset ring-amber-500/80' : ''
+                  } ${
+                    dragOverIdx === rIdx && dragRowIdx !== null && dragRowIdx !== rIdx
+                      ? 'ring-2 ring-inset ring-blue-600'
+                      : ''
+                  } ${dragRowIdx === rIdx ? 'opacity-65' : ''}`}
                 >
                   <td
                     className={`gd-col-sr px-2 ${
@@ -616,6 +1037,25 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                     } text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap`}
                   >
                     <div className="inline-flex items-center gap-1">
+                      {editable && onReorderRow && matrix.rows.length > 1 && (
+                        <span
+                          draggable
+                          onDragStart={(e) => {
+                            setDragRowIdx(rIdx);
+                            setDragOverIdx(rIdx);
+                            e.dataTransfer.effectAllowed = 'move';
+                            e.dataTransfer.setData('text/plain', String(rIdx));
+                          }}
+                          onDragEnd={() => {
+                            setDragRowIdx(null);
+                            setDragOverIdx(null);
+                          }}
+                          title="Drag row to reorder loading sequence"
+                          className="no-print cursor-grab active:cursor-grabbing text-slate-400 hover:text-slate-700 p-0.5 -ml-1"
+                        >
+                          <GripVertical className="w-3 h-3" />
+                        </span>
+                      )}
                       {editable && onToggleRowSelect && matrix.rows.length > 1 && (
                         <input
                           type="checkbox"
@@ -627,6 +1067,30 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                         />
                       )}
                       <span>{rIdx + 1}</span>
+                      {editable && onEditRow && (
+                        <button
+                          type="button"
+                          onClick={() => setEditingModalRowIdx(rIdx)}
+                          title={`Edit full line #${rIdx + 1} (${row.partyName})`}
+                          aria-label={`Edit demand line ${rIdx + 1}`}
+                          className="no-print inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 bg-white/90 hover:bg-blue-50 border border-blue-300 rounded transition-colors ml-0.5"
+                        >
+                          <Pencil className="w-2.5 h-2.5" />
+                          Edit
+                        </button>
+                      )}
+                      {!editable && onLoadDemand && (row.demandId || !matrix.isMultiDemand) && (
+                        <button
+                          type="button"
+                          onClick={() => onLoadDemand(row.demandId || matrix.demandId)}
+                          title={`Open ${row.demandId || matrix.demandId} in editable Demand View`}
+                          aria-label={`Edit demand ${row.demandId || matrix.demandId}`}
+                          className="no-print inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-semibold text-blue-800 bg-white/90 hover:bg-blue-50 border border-blue-300 rounded transition-colors ml-0.5"
+                        >
+                          <Pencil className="w-2.5 h-2.5" />
+                          Edit
+                        </button>
+                      )}
                       {editable && onMoveRow && (
                         <span className="no-print inline-flex items-center gap-0.5 ml-0.5">
                           <button
@@ -663,35 +1127,269 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                     </div>
                   </td>
                   <td className="gd-col-veh px-2.5 py-1.5 font-mono-num font-medium border-r border-slate-300/70 whitespace-nowrap">
-                    <CopyableValue value={row.vehicleNo} label="Vehicle No" />
-                  </td>
-                  <td className="gd-col-route px-2 py-1.5 text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap">
-                    {row.route || '—'}
-                  </td>
-                  <td className="gd-col-ag px-2 py-1.5 text-center font-mono-num font-semibold border-r border-slate-300/70 whitespace-nowrap">
-                    <CopyableValue value={row.agNo} label="AG No" />
-                  </td>
-                  <td className="gd-col-dr px-2.5 py-1.5 font-mono-num border-r border-slate-300/70 whitespace-nowrap">
-                    <CopyableValue value={row.drCode} label="DR Code" />
-                  </td>
-                  <td className="gd-col-so px-2.5 py-1.5 font-mono-num border-r border-slate-300/70 whitespace-nowrap">
-                    {editable && onSalesOrderChange && editingSoRowIdx === rIdx ? (
+                    {canInlineEditField &&
+                    onInlineRowFieldChange &&
+                    editingCell?.rowIndex === rIdx &&
+                    editingCell.field === 'veh' ? (
                       <form
                         className="inline-flex items-center gap-1"
                         onSubmit={(e) => {
                           e.preventDefault();
-                          onSalesOrderChange(rIdx, editingSoDraft);
-                          setEditingSoRowIdx(null);
+                          commitInlineEdit(rIdx, 'veh');
                         }}
                       >
                         <input
                           type="text"
                           autoFocus
-                          value={editingSoDraft}
-                          onChange={(e) => setEditingSoDraft(e.target.value.toUpperCase())}
+                          value={cellDraft}
+                          onChange={(e) => setCellDraft(e.target.value.toUpperCase())}
                           onKeyDown={(e) => {
                             if (e.key === 'Escape') {
-                              setEditingSoRowIdx(null);
+                              e.stopPropagation();
+                              setEditingCell(null);
+                            }
+                          }}
+                          placeholder="Vehicle No"
+                          className="w-24 px-1.5 py-0.5 text-xs font-mono-num uppercase bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
+                        />
+                        <button
+                          type="submit"
+                          title="Save Vehicle No"
+                          className="p-0.5 rounded bg-blue-700 text-white hover:bg-blue-800"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCell(null)}
+                          title="Cancel"
+                          className="p-0.5 rounded text-slate-600 hover:bg-black/10"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="inline-flex items-center gap-1">
+                        <CopyableValue value={row.vehicleNo} label="Vehicle No" />
+                        {canInlineEditField && onInlineRowFieldChange && (
+                          <button
+                            type="button"
+                            onClick={() => startInlineEdit(rIdx, 'veh', row)}
+                            title="Quick-edit Vehicle No"
+                            aria-label={`Edit Vehicle No for row ${rIdx + 1}`}
+                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                  <td className="gd-col-route px-2 py-1.5 text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap">
+                    {canInlineEditField &&
+                    onInlineRowFieldChange &&
+                    editingCell?.rowIndex === rIdx &&
+                    editingCell.field === 'route' ? (
+                      <form
+                        className="inline-flex items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          commitInlineEdit(rIdx, 'route');
+                        }}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={cellDraft}
+                          onChange={(e) => setCellDraft(e.target.value.toUpperCase())}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setEditingCell(null);
+                            }
+                          }}
+                          placeholder="Route"
+                          className="w-16 px-1.5 py-0.5 text-xs font-mono-num uppercase bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
+                        />
+                        <button
+                          type="submit"
+                          title="Save Route"
+                          className="p-0.5 rounded bg-blue-700 text-white hover:bg-blue-800"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCell(null)}
+                          title="Cancel"
+                          className="p-0.5 rounded text-slate-600 hover:bg-black/10"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <span>{row.route || '—'}</span>
+                        {canInlineEditField && onInlineRowFieldChange && (
+                          <button
+                            type="button"
+                            onClick={() => startInlineEdit(rIdx, 'route', row)}
+                            title="Quick-edit Route"
+                            aria-label={`Edit Route for ${row.partyName}`}
+                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                  <td className="gd-col-ag px-2 py-1.5 text-center font-mono-num font-semibold border-r border-slate-300/70 whitespace-nowrap">
+                    {canInlineEditField &&
+                    onInlineRowFieldChange &&
+                    editingCell?.rowIndex === rIdx &&
+                    editingCell.field === 'ag' ? (
+                      <form
+                        className="inline-flex items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          commitInlineEdit(rIdx, 'ag');
+                        }}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={cellDraft}
+                          onChange={(e) => setCellDraft(e.target.value.toUpperCase())}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setEditingCell(null);
+                            }
+                          }}
+                          placeholder="AG"
+                          className="w-16 px-1.5 py-0.5 text-xs font-mono-num uppercase bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
+                        />
+                        <button
+                          type="submit"
+                          title="Save AG No"
+                          className="p-0.5 rounded bg-blue-700 text-white hover:bg-blue-800"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCell(null)}
+                          title="Cancel"
+                          className="p-0.5 rounded text-slate-600 hover:bg-black/10"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <CopyableValue value={row.agNo} label="AG No" />
+                        {canInlineEditField && onInlineRowFieldChange && (
+                          <button
+                            type="button"
+                            onClick={() => startInlineEdit(rIdx, 'ag', row)}
+                            title="Quick-edit AG No"
+                            aria-label={`Edit AG No for ${row.partyName}`}
+                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                  <td className="gd-col-dr px-2.5 py-1.5 font-mono-num border-r border-slate-300/70 whitespace-nowrap">
+                    {canInlineEditField &&
+                    onInlineRowFieldChange &&
+                    editingCell?.rowIndex === rIdx &&
+                    editingCell.field === 'dr' ? (
+                      <form
+                        className="inline-flex items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          commitInlineEdit(rIdx, 'dr');
+                        }}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={cellDraft}
+                          onChange={(e) => setCellDraft(e.target.value.toUpperCase())}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setEditingCell(null);
+                            }
+                          }}
+                          placeholder="DR Code"
+                          className="w-24 px-1.5 py-0.5 text-xs font-mono-num uppercase bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
+                        />
+                        <button
+                          type="submit"
+                          title="Save DR Code"
+                          className="p-0.5 rounded bg-blue-700 text-white hover:bg-blue-800"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCell(null)}
+                          title="Cancel"
+                          className="p-0.5 rounded text-slate-600 hover:bg-black/10"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="inline-flex items-center gap-1">
+                        <CopyableValue value={row.drCode} label="DR Code" />
+                        {canInlineEditField && onInlineRowFieldChange && (
+                          <button
+                            type="button"
+                            onClick={() => startInlineEdit(rIdx, 'dr', row)}
+                            title="Quick-edit DR Code"
+                            aria-label={`Edit DR Code for ${row.partyName}`}
+                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                  <td
+                    className={`gd-col-so px-2.5 py-1.5 font-mono-num border-r border-slate-300/70 whitespace-nowrap ${
+                      soStatus === 'next'
+                        ? 'border-l-4 border-l-amber-500'
+                        : soStatus === 'copied'
+                        ? 'border-l-4 border-l-emerald-500'
+                        : ''
+                    }`}
+                  >
+                    {canInlineEditField &&
+                    editingCell?.rowIndex === rIdx &&
+                    editingCell.field === 'so' ? (
+                      <form
+                        className="inline-flex items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          commitInlineEdit(rIdx, 'so');
+                        }}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={cellDraft}
+                          onChange={(e) => setCellDraft(e.target.value.toUpperCase())}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setEditingCell(null);
                             }
                           }}
                           placeholder="Sales Order"
@@ -706,7 +1404,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                         </button>
                         <button
                           type="button"
-                          onClick={() => setEditingSoRowIdx(null)}
+                          onClick={() => setEditingCell(null)}
                           title="Cancel"
                           className="p-0.5 rounded text-slate-600 hover:bg-black/10"
                         >
@@ -719,6 +1417,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                           value={row.salesOrder}
                           label="Sales Order"
                           iconAlwaysVisible
+                          soStatus={soStatus}
                           className="font-mono-num font-semibold"
                           title={
                             isMultiSo
@@ -726,14 +1425,11 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                               : `Click to copy Sales Order: ${row.salesOrder}`
                           }
                         />
-                        {editable && onSalesOrderChange && (
+                        {canInlineEditField && (
                           <button
                             type="button"
-                            onClick={() => {
-                              setEditingSoRowIdx(rIdx);
-                              setEditingSoDraft(row.salesOrder || '');
-                            }}
-                            title="Edit Sales Order No"
+                            onClick={() => startInlineEdit(rIdx, 'so', row)}
+                            title="Quick-edit Sales Order No"
                             aria-label={`Edit Sales Order for ${row.partyName}`}
                             className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
                           >
@@ -743,13 +1439,298 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                       </div>
                     )}
                   </td>
+                  <td className="gd-col-so-date px-2 py-1.5 text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap">
+                    {canInlineEditField &&
+                    onInlineRowFieldChange &&
+                    editingCell?.rowIndex === rIdx &&
+                    editingCell.field === 'soDate' ? (
+                      <form
+                        className="inline-flex items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          commitInlineEdit(rIdx, 'soDate');
+                        }}
+                      >
+                        <input
+                          type="date"
+                          autoFocus
+                          value={cellDraft}
+                          onChange={(e) => setCellDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setEditingCell(null);
+                            }
+                          }}
+                          className="w-[116px] px-1 py-0.5 text-[11px] font-mono-num bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
+                        />
+                        <button
+                          type="submit"
+                          title="Save SO Date"
+                          className="p-0.5 rounded bg-blue-700 text-white hover:bg-blue-800"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCell(null)}
+                          title="Cancel"
+                          className="p-0.5 rounded text-slate-600 hover:bg-black/10"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <span className={row.orderDate ? 'text-slate-800 font-medium' : 'opacity-45'}>
+                          {row.orderDate ? formatDisplayDate(row.orderDate) : '—'}
+                        </span>
+                        {canInlineEditField && onInlineRowFieldChange && (
+                          <button
+                            type="button"
+                            onClick={() => startInlineEdit(rIdx, 'soDate', row)}
+                            title="Quick-edit Sales Order Date"
+                            aria-label={`Edit SO Date for ${row.partyName}`}
+                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                  <td className="gd-col-dist-ch px-2 py-1.5 text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap">
+                    {canInlineEditField &&
+                    onInlineRowFieldChange &&
+                    editingCell?.rowIndex === rIdx &&
+                    editingCell.field === 'distCh' ? (
+                      <form
+                        className="inline-flex items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          commitInlineEdit(rIdx, 'distCh');
+                        }}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={cellDraft}
+                          onChange={(e) => setCellDraft(e.target.value.toUpperCase())}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setEditingCell(null);
+                            }
+                          }}
+                          placeholder="10 / 20"
+                          className="w-16 px-1.5 py-0.5 text-xs font-mono-num uppercase bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
+                        />
+                        <button
+                          type="submit"
+                          title="Save Dist. Channel"
+                          className="p-0.5 rounded bg-blue-700 text-white hover:bg-blue-800"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCell(null)}
+                          title="Cancel"
+                          className="p-0.5 rounded text-slate-600 hover:bg-black/10"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="inline-flex items-center justify-center gap-1">
+                        <span className={row.distributionChannel ? 'font-semibold' : 'opacity-50'}>
+                          {row.distributionChannel || '—'}
+                        </span>
+                        {canInlineEditField && onInlineRowFieldChange && (
+                          <button
+                            type="button"
+                            onClick={() => startInlineEdit(rIdx, 'distCh', row)}
+                            title="Quick-edit Distribution Channel"
+                            aria-label={`Edit Distribution Channel for ${row.partyName}`}
+                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </td>
+                  <td className="gd-col-plant px-2 py-1.5 text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap">
+                    {canInlineEditField &&
+                    onInlineRowFieldChange &&
+                    editingCell?.rowIndex === rIdx &&
+                    editingCell.field === 'plant' ? (
+                      <form
+                        className="inline-flex items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          commitInlineEdit(rIdx, 'plant');
+                        }}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={cellDraft}
+                          onChange={(e) => setCellDraft(e.target.value.toUpperCase())}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setEditingCell(null);
+                            }
+                          }}
+                          placeholder="1001"
+                          className="w-16 px-1.5 py-0.5 text-xs font-mono-num uppercase bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
+                        />
+                        <button
+                          type="submit"
+                          title="Save Plant Code"
+                          className="p-0.5 rounded bg-blue-700 text-white hover:bg-blue-800"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCell(null)}
+                          title="Cancel"
+                          className="p-0.5 rounded text-slate-600 hover:bg-black/10"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </form>
+                    ) : (
+                      (() => {
+                        const rowPlantLabel = summarizeRowPlants(
+                          row.plantCodes,
+                          row.quantities,
+                          row.plantCode
+                        );
+                        return (
+                          <div className="inline-flex items-center justify-center gap-1">
+                            <span className={rowPlantLabel ? 'font-semibold' : 'opacity-50'}>
+                              {rowPlantLabel || '—'}
+                            </span>
+                            {canInlineEditField && onInlineRowFieldChange && (
+                              <button
+                                type="button"
+                                onClick={() => startInlineEdit(rIdx, 'plant', row)}
+                                title="Quick-edit Plant Code"
+                                aria-label={`Edit Plant Code for ${row.partyName}`}
+                                className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                              >
+                                <Pencil className="w-3 h-3" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })()
+                    )}
+                  </td>
                   <td className="gd-col-party px-2.5 py-1.5 font-medium border-r border-slate-300/70">
-                    <CopyableValue value={row.partyName} label="Party Name" />
+                    {canInlineEditField &&
+                    onInlineRowFieldChange &&
+                    editingCell?.rowIndex === rIdx &&
+                    editingCell.field === 'party' ? (
+                      <form
+                        className="flex items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          commitInlineEdit(rIdx, 'party');
+                        }}
+                      >
+                        <input
+                          type="text"
+                          autoFocus
+                          value={cellDraft}
+                          onChange={(e) => setCellDraft(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setEditingCell(null);
+                            }
+                          }}
+                          placeholder="Party Name"
+                          className="min-w-[160px] flex-1 px-1.5 py-0.5 text-xs bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
+                        />
+                        <button
+                          type="submit"
+                          title="Save Party Name"
+                          className="p-0.5 rounded bg-blue-700 text-white hover:bg-blue-800 shrink-0"
+                        >
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCell(null)}
+                          title="Cancel"
+                          className="p-0.5 rounded text-slate-600 hover:bg-black/10 shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <CopyableValue value={row.partyName} label="Party Name" />
+                        {onOpenPartyHistory && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onOpenPartyHistory({
+                                drCode: row.drCode,
+                                agNo: row.agNo,
+                                partyName: row.partyName,
+                              })
+                            }
+                            title={`1-Click Past History for ${row.partyName}`}
+                            aria-label={`Past history for ${row.partyName}`}
+                            className="no-print p-0.5 rounded text-slate-500 hover:text-indigo-700 hover:bg-white/70 transition-colors"
+                          >
+                            <History className="w-3 h-3" />
+                          </button>
+                        )}
+                        {canInlineEditField && onInlineRowFieldChange && (
+                          <button
+                            type="button"
+                            onClick={() => startInlineEdit(rIdx, 'party', row)}
+                            title="Quick-edit Farmer / Party Name"
+                            aria-label={`Edit Party Name for row ${rIdx + 1}`}
+                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                        {rowCreditAlerts.map.get(rIdx) && (
+                          <span
+                            title={rowCreditAlerts.map.get(rIdx)!.detail}
+                            className={`no-print inline-flex items-center px-1.5 py-0.5 text-[9px] font-bold rounded border ${
+                              rowCreditAlerts.map.get(rIdx)!.isBlock
+                                ? 'bg-red-100 text-red-900 border-red-400'
+                                : 'bg-amber-100 text-amber-900 border-amber-400'
+                            }`}
+                          >
+                            {rowCreditAlerts.map.get(rIdx)!.label}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </td>
 
                   {matrix.products.map((prod) => {
                     const qty = Number(row.quantities[prod.key]) || 0;
+                    const baseRow = baselineRowByIndex ? baselineRowByIndex[rIdx] : null;
+                    const baseCellQty = baseRow ? Number(baseRow.quantities[prod.key]) || 0 : 0;
+                    const cellDelta = baselineRowByIndex ? qty - baseCellQty : 0;
+                    const itemNo = (row.lineItemNos?.[prod.key] || '').trim();
+                    const itemPlant = normalizePlantCode(row.plantCodes?.[prod.key] || row.plantCode);
                     const overInfo = overQtyMap.get(`${rIdx}::${prod.key}`);
+                    const metaTipParts = [
+                      itemNo ? `SAP Item #${itemNo}` : '',
+                      itemPlant ? `Plant ${itemPlant}` : '',
+                    ].filter(Boolean);
 
                     return (
                       <td
@@ -765,7 +1746,11 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                         }
                         title={
                           overInfo
-                            ? `OVER OPEN QTY! Demand: ${overInfo.demandQty} | Cleaned Data Open Qty: ${overInfo.openAvail}`
+                            ? `OVER OPEN QTY! Demand: ${overInfo.demandQty} | Cleaned Data Open Qty: ${overInfo.openAvail}${
+                                metaTipParts.length > 0 ? ` · ${metaTipParts.join(' · ')}` : ''
+                              }`
+                            : metaTipParts.length > 0
+                            ? metaTipParts.join(' · ')
                             : undefined
                         }
                       >
@@ -783,10 +1768,20 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                                   e.target.value === '' ? 0 : Math.max(0, Number(e.target.value));
                                 onQuantityChange(rIdx, prod.key, Number.isNaN(parsed) ? 0 : parsed);
                               }}
-                              className={`gd-screen-only-input w-full h-full px-2 py-1.5 text-right font-mono-num bg-transparent focus:bg-white focus:text-slate-900 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-600 ${
+                              className={`gd-screen-only-input w-full h-full px-2 py-1 text-right font-mono-num bg-transparent focus:bg-white focus:text-slate-900 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-600 ${
                                 overInfo ? 'font-bold text-red-900' : ''
                               }`}
                             />
+                            {cellDelta !== 0 && (
+                              <div
+                                title={`Before edit: ${baseCellQty}`}
+                                className={`no-print px-1.5 text-[9px] font-mono-num font-bold leading-none pb-0.5 ${
+                                  cellDelta > 0 ? 'text-emerald-700' : 'text-amber-700'
+                                }`}
+                              >
+                                {cellDelta > 0 ? `+${cellDelta}` : cellDelta}
+                              </div>
+                            )}
                             <span
                               className={`gd-print-only font-mono-num ${
                                 overInfo ? 'font-bold' : ''
@@ -794,6 +1789,12 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                             >
                               {qty > 0 ? qty : ''}
                             </span>
+                            {qty > 0 && (itemNo || itemPlant) && (
+                              <div className="gd-sku-subtags flex flex-wrap items-center justify-end gap-1 px-1.5">
+                                {itemNo && <span className="gd-line-item-tag">#{itemNo}</span>}
+                                {itemPlant && <span className="gd-plant-tag">P:{itemPlant}</span>}
+                              </div>
+                            )}
                           </>
                         ) : (
                           <div
@@ -801,7 +1802,23 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                               overInfo ? 'font-bold' : ''
                             }`}
                           >
-                            {qty > 0 ? qty : ''}
+                            <div>{qty > 0 ? qty : ''}</div>
+                            {cellDelta !== 0 && (
+                              <div
+                                title={`Before edit: ${baseCellQty}`}
+                                className={`no-print text-[9px] font-mono-num font-bold leading-none ${
+                                  cellDelta > 0 ? 'text-emerald-700' : 'text-amber-700'
+                                }`}
+                              >
+                                {cellDelta > 0 ? `+${cellDelta}` : cellDelta}
+                              </div>
+                            )}
+                            {qty > 0 && (itemNo || itemPlant) && (
+                              <div className="gd-sku-subtags flex flex-wrap items-center justify-center gap-1">
+                                {itemNo && <span className="gd-line-item-tag">#{itemNo}</span>}
+                                {itemPlant && <span className="gd-plant-tag">P:{itemPlant}</span>}
+                              </div>
+                            )}
                           </div>
                         )}
                       </td>
@@ -809,56 +1826,154 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                   })}
 
                   <td className="gd-col-total px-2.5 py-1.5 text-right font-mono-num font-bold border-r border-slate-300/70">
-                    {rowTotals[rIdx]}
+                    <div>{rowTotals[rIdx]}</div>
+                    {baselineRowByIndex && (() => {
+                      const bRow = baselineRowByIndex[rIdx];
+                      const bSum = bRow
+                        ? Object.values(bRow.quantities || {}).reduce(
+                            (acc, n) => acc + (Number(n) || 0),
+                            0
+                          )
+                        : 0;
+                      const d = rowTotals[rIdx] - bSum;
+                      if (d === 0) return null;
+                      return (
+                        <div
+                          title={`Originally loaded: ${bSum} bags`}
+                          className={`no-print text-[9px] font-mono-num font-bold leading-none ${
+                            d > 0 ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {d > 0 ? `+${d}` : d}
+                        </div>
+                      );
+                    })()}
                   </td>
                   <td
                     className={`gd-col-remark px-2.5 py-1.5 font-semibold whitespace-normal leading-snug ${
                       hasAnyRowRemark ? '' : 'gd-remark-empty'
                     }`}
                   >
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {row.isManual && (
-                        <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide rounded bg-indigo-100 text-indigo-800 border border-indigo-200">
-                          Manual
-                        </span>
-                      )}
-                      {(row.channel && row.channel !== 'STANDARD') || row.posCode ? (
-                        <span
-                          className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-bold rounded border ${
-                            row.channel === 'OPEN_MARKET'
-                              ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
-                              : row.channel === 'POS'
-                              ? 'bg-sky-100 text-sky-900 border-sky-300'
-                              : 'bg-slate-100 text-slate-800 border-slate-300'
-                          }`}
+                    {canInlineEditField &&
+                    onInlineRowFieldChange &&
+                    editingCell?.rowIndex === rIdx &&
+                    editingCell.field === 'remark' ? (
+                      <form
+                        className="no-print flex flex-wrap items-center gap-1"
+                        onSubmit={(e) => {
+                          e.preventDefault();
+                          commitInlineEdit(rIdx, 'remark');
+                        }}
+                      >
+                        <select
+                          autoFocus
+                          value={channelDraft}
+                          onChange={(e) => setChannelDraft(e.target.value as DispatchChannel)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Escape') {
+                              e.stopPropagation();
+                              setEditingCell(null);
+                            }
+                          }}
+                          className="px-1.5 py-0.5 text-[11px] bg-white text-slate-900 border border-blue-500 rounded"
                         >
-                          {formatDispatchChannelLabel(row.channel, row.posCode)}
-                        </span>
-                      ) : null}
-                      {isMultiSo && (
-                        <span
-                          title={`Sales Orders: ${row.multiSoList.join(', ')}`}
-                          className="text-amber-900"
+                          <option value="STANDARD">STANDARD</option>
+                          <option value="OPEN_MARKET">OPEN MARKET</option>
+                          <option value="POS">POS</option>
+                        </select>
+                        {channelDraft === 'POS' && (
+                          <input
+                            type="text"
+                            value={posDraft}
+                            onChange={(e) => setPosDraft(e.target.value.toUpperCase())}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Escape') {
+                                e.stopPropagation();
+                                setEditingCell(null);
+                              }
+                            }}
+                            placeholder="POS Code"
+                            className="w-20 px-1.5 py-0.5 text-[11px] font-mono-num uppercase bg-white text-slate-900 border border-blue-500 rounded"
+                          />
+                        )}
+                        <button
+                          type="submit"
+                          title="Save Channel / POS"
+                          className="p-0.5 rounded bg-blue-700 text-white hover:bg-blue-800"
                         >
-                          {row.multiSoCount} SALES ORDERS (Check SO!)
-                        </span>
-                      )}
-                    </div>
+                          <Check className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCell(null)}
+                          title="Cancel"
+                          className="p-0.5 rounded text-slate-600 hover:bg-black/10"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </form>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {row.isManual && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide rounded bg-indigo-100 text-indigo-800 border border-indigo-200">
+                            Manual
+                          </span>
+                        )}
+                        {(row.channel && row.channel !== 'STANDARD') || row.posCode ? (
+                          <span
+                            className={`inline-flex items-center px-1.5 py-0.5 text-[10px] font-bold rounded border ${
+                              row.channel === 'OPEN_MARKET'
+                                ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                                : row.channel === 'POS'
+                                ? 'bg-sky-100 text-sky-900 border-sky-300'
+                                : 'bg-slate-100 text-slate-800 border-slate-300'
+                            }`}
+                          >
+                            {formatDispatchChannelLabel(row.channel, row.posCode)}
+                          </span>
+                        ) : null}
+                        {isMultiSo && (
+                          <span
+                            title={`Sales Orders: ${row.multiSoList.join(', ')}`}
+                            className="text-amber-900"
+                          >
+                            {row.multiSoCount} SALES ORDERS (Check SO!)
+                          </span>
+                        )}
+                        {canInlineEditField && onInlineRowFieldChange && (
+                          <button
+                            type="button"
+                            onClick={() => startInlineEdit(rIdx, 'remark', row)}
+                            title="Quick-edit Channel / POS Counter"
+                            aria-label={`Edit Channel or POS for ${row.partyName}`}
+                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                          >
+                            <Pencil className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </td>
                 </tr>
               );
             })}
 
-            {/* Bottom TOTAL Row */}
+            {/* Bottom TOTAL Row (individual cells keep TOTAL aligned regardless of hidden print columns) */}
             <tr
               data-demand-row="true"
               style={{ backgroundColor: theme.rowFill, color: theme.rowFont }}
-              className="font-bold border-t-2 border-slate-400"
+              className="gd-matrix-total-row font-bold border-t-2 border-slate-400"
             >
-              <td
-                colSpan={7}
-                className="px-3 py-2 text-right uppercase tracking-wide border-r border-slate-300/80"
-              >
+              <td className="gd-col-sr py-2" />
+              <td className="gd-col-veh py-2" />
+              <td className="gd-col-route py-2" />
+              <td className="gd-col-ag py-2" />
+              <td className="gd-col-dr py-2" />
+              <td className="gd-col-so py-2" />
+              <td className="gd-col-so-date py-2" />
+              <td className="gd-col-dist-ch py-2" />
+              <td className="gd-col-plant py-2" />
+              <td className="gd-col-party px-3 py-2 text-right uppercase tracking-wide border-r border-slate-300/80">
                 TOTAL
               </td>
               {matrix.products.map((prod, pIdx) => {
@@ -902,6 +2017,63 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
           </tbody>
         </table>
       </div>
+      {branding?.showStampOnDemand && (branding.stampDataUrl || branding.signatureDataUrl) && (
+        <div className="gd-print-only-block pt-2 flex items-end justify-end gap-3 text-right">
+          <div className="text-[10px] font-semibold text-slate-700 mr-1">
+            For {(branding.companyLegalName || '').trim() || getDisplayBrandName(branding)}
+          </div>
+          {branding.stampDataUrl && (
+            <img
+              src={branding.stampDataUrl}
+              alt="Company Stamp"
+              className="h-14 w-auto object-contain"
+            />
+          )}
+          <div className="flex flex-col items-end">
+            {branding.signatureDataUrl && (
+              <img
+                src={branding.signatureDataUrl}
+                alt="Authorized Signature"
+                className="h-10 max-w-[110px] object-contain"
+              />
+            )}
+            <div className="text-[9px] font-semibold text-slate-700 border-t border-slate-400 pt-0.5 mt-0.5">
+              {branding.signatoryName.trim() ||
+                branding.signatoryDesignation.trim() ||
+                'Authorized Signatory'}
+            </div>
+          </div>
+        </div>
+      )}
+      <div className="gd-print-only-block gd-matrix-print-footer">
+        <span>
+          {getDisplayBrandName(branding)} · {matrix.vehicleNo} ({matrix.colorCode}) | Demand{' '}
+          {matrix.demandId}
+        </span>
+        <span>
+          {matrix.rows.length} Parties · {grandTotal.toLocaleString()} Units ·{' '}
+          {weightSummary.totalMt.toFixed(2)} MT
+        </span>
+      </div>
+      {editable &&
+        onEditRow &&
+        editingModalRowIdx !== null &&
+        matrix.rows[editingModalRowIdx] && (
+          <EditDemandMatrixRowModal
+            open={true}
+            onClose={() => setEditingModalRowIdx(null)}
+            matrix={matrix}
+            rowIndex={editingModalRowIdx}
+            row={matrix.rows[editingModalRowIdx]}
+            cleanedData={cleanedData}
+            archive={archive}
+            partyRouteMaster={partyRouteMaster}
+            onSaveRow={(idx, payload) => {
+              onEditRow(idx, payload);
+              setEditingModalRowIdx(null);
+            }}
+          />
+        )}
     </div>
   );
 });
@@ -931,10 +2103,16 @@ interface DemandViewPageProps {
   onUndo: () => void;
   onQuantityChange: (rowIndex: number, prodKey: string, newQty: number) => void;
   onSalesOrderChange: (rowIndex: number, newSo: string) => void;
+  onInlineRowFieldChange?: (rowIndex: number, patch: InlineMatrixRowPatch) => void;
+  onEditRow?: (rowIndex: number, payload: MatrixRowEditPayload) => void;
   onMoveRow: (rowIndex: number, direction: -1 | 1) => void;
+  onReorderRow?: (fromIdx: number, toIdx: number) => void;
   onDeleteRow: (rowIndex: number) => void;
   onDeleteColumn: (prodKey: string) => void;
   onRenameVehicleNo: (newVehicleNo: string) => void;
+  onUpdateDemandHeader?: (payload: DemandHeaderEditPayload) => void;
+  headerEditOpen?: boolean;
+  onToggleHeaderEdit?: () => void;
   onAppendParties: (rawParties: string) => boolean;
   onOpenManualModal: () => void;
   onOpenManualExcelModal?: () => void;
@@ -947,8 +2125,11 @@ interface DemandViewPageProps {
   onExportCurrentSheet: () => void;
   onExportWorkbook: () => void;
   onOpenReverseLoading?: () => void;
+  onOpenLoadingSequence?: () => void;
   onOpenA5Challan?: () => void;
   onOpenBatchChallan?: () => void;
+  onOpenThermalSlip?: () => void;
+  onOpenTruckBalancer?: () => void;
   onOpenQrDownload?: () => void;
   onOpenQrScanner?: () => void;
   showQrOnDemands?: boolean;
@@ -957,6 +2138,14 @@ interface DemandViewPageProps {
   onOpenBorrowStockModal?: () => void;
   onApplyFairRationing?: (shortages: VariantShortageInfo[]) => void;
   onSaveMilkRunTemplate?: (name: string) => void;
+  partyRouteMaster?: PartyRouteMasterEntry[];
+  onOpenSkippedDrawer?: () => void;
+  onOpenMasterSheet?: () => void;
+  baselineMatrix?: DemandMatrixData | null;
+  onOpenPartyHistory?: (target: { drCode?: string; agNo?: string; partyName?: string }) => void;
+  branding?: WorkspaceBrandingConfig;
+  onOpenBillingChallan?: () => void;
+  onOpenBrandStudio?: () => void;
 }
 
 export const DemandViewPage: React.FC<DemandViewPageProps> = ({
@@ -984,10 +2173,16 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   onUndo,
   onQuantityChange,
   onSalesOrderChange,
+  onInlineRowFieldChange,
+  onEditRow,
   onMoveRow,
+  onReorderRow,
   onDeleteRow,
   onDeleteColumn,
   onRenameVehicleNo,
+  onUpdateDemandHeader,
+  headerEditOpen,
+  onToggleHeaderEdit,
   onAppendParties,
   onOpenManualModal,
   onOpenManualExcelModal,
@@ -1000,8 +2195,11 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   onExportCurrentSheet,
   onExportWorkbook,
   onOpenReverseLoading,
+  onOpenLoadingSequence,
   onOpenA5Challan,
   onOpenBatchChallan,
+  onOpenThermalSlip,
+  onOpenTruckBalancer,
   onOpenQrDownload,
   onOpenQrScanner,
   showQrOnDemands = true,
@@ -1010,11 +2208,31 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   onOpenBorrowStockModal,
   onApplyFairRationing,
   onSaveMilkRunTemplate,
+  partyRouteMaster = [],
+  onOpenSkippedDrawer,
+  onOpenMasterSheet,
+  baselineMatrix = null,
+  onOpenPartyHistory,
+  branding,
+  onOpenBillingChallan,
+  onOpenBrandStudio,
 }) => {
   const [showAddPartyBar, setShowAddPartyBar] = useState(false);
   const [skippedPartySearch, setSkippedPartySearch] = useState('');
   const [skippedRouteOnly, setSkippedRouteOnly] = useState(false);
   const [showGatePassBar, setShowGatePassBar] = useState(false);
+  const [localHeaderBar, setLocalHeaderBar] = useState(false);
+  const showHeaderEditBar = headerEditOpen !== undefined ? headerEditOpen : localHeaderBar;
+  const toggleHeaderEditBar = () => {
+    if (onToggleHeaderEdit) onToggleHeaderEdit();
+    else setLocalHeaderBar((v) => !v);
+  };
+  const [hdrVehicleDraft, setHdrVehicleDraft] = useState('');
+  const [hdrRouteDraft, setHdrRouteDraft] = useState('');
+  const [hdrDateTimeDraft, setHdrDateTimeDraft] = useState('');
+  const [hdrChannelDraft, setHdrChannelDraft] = useState<DispatchChannel>('STANDARD');
+  const [hdrPosDraft, setHdrPosDraft] = useState('');
+  const [hdrApplyRouteRows, setHdrApplyRouteRows] = useState(true);
   const [showTemplateBar, setShowTemplateBar] = useState(false);
   const [templateNameDraft, setTemplateNameDraft] = useState('');
   const [addPartyInput, setAddPartyInput] = useState('');
@@ -1025,7 +2243,209 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
   const [splitVehicleDraft, setSplitVehicleDraft] = useState('');
   const [kantaGuardWarning, setKantaGuardWarning] = useState('');
+  const [toolsCollapsed, setToolsCollapsed] = useState(false);
+  const [freezePanes, setFreezePanes] = useState(false);
+  const [sanityExpanded, setSanityExpanded] = useState(false);
+  const [showPrintSetupBar, setShowPrintSetupBar] = useState(false);
+  const [printSettings, setPrintSettings] = useState<DemandPrintSettings>(() =>
+    loadDemandPrintSettings()
+  );
+  const [computedFitPct, setComputedFitPct] = useState<number>(100);
   const printAreaRef = useRef<HTMLDivElement | null>(null);
+  const cachedPdfQrUrlRef = useRef<string | undefined>(undefined);
+
+  const sanityReport = useMemo(() => {
+    if (!matrix || matrix.isMultiDemand) return null;
+    return analyzeDemandSanityIssues(matrix, cleanedData, archive);
+  }, [matrix, archive, cleanedData]);
+
+  const editDiffSummary = useMemo(() => {
+    if (
+      !matrix ||
+      matrix.isMultiDemand ||
+      !baselineMatrix ||
+      baselineMatrix.demandId.trim().toUpperCase() !== matrix.demandId.trim().toUpperCase()
+    ) {
+      return null;
+    }
+    const baseOcc = new Map<string, number>();
+    const baseByKey = new Map<string, DemandMatrixData['rows'][number]>();
+    for (const r of baselineMatrix.rows) {
+      const k = (r.orderKey || `${r.drCode}_${r.salesOrder}`).toUpperCase();
+      const occ = baseOcc.get(k) || 0;
+      baseOcc.set(k, occ + 1);
+      baseByKey.set(`${k}__${occ}`, r);
+    }
+    const curOcc = new Map<string, number>();
+    let addedBags = 0;
+    let removedBags = 0;
+    let changedRows = 0;
+    const seenBaseKeys = new Set<string>();
+    for (const row of matrix.rows) {
+      const k = (row.orderKey || `${row.drCode}_${row.salesOrder}`).toUpperCase();
+      const occ = curOcc.get(k) || 0;
+      curOcc.set(k, occ + 1);
+      const fullKey = `${k}__${occ}`;
+      const bRow = baseByKey.get(fullKey);
+      if (bRow) seenBaseKeys.add(fullKey);
+      const prodKeys = new Set<string>([
+        ...Object.keys(row.quantities || {}),
+        ...Object.keys(bRow?.quantities || {}),
+      ]);
+      let rowChanged = !bRow;
+      for (const pk of prodKeys) {
+        const curQ = Number(row.quantities?.[pk]) || 0;
+        const baseQ = Number(bRow?.quantities?.[pk]) || 0;
+        if (curQ !== baseQ) {
+          rowChanged = true;
+          if (curQ > baseQ) addedBags += curQ - baseQ;
+          else removedBags += baseQ - curQ;
+        }
+      }
+      if (rowChanged) changedRows += 1;
+    }
+    for (const [fk, bRow] of baseByKey.entries()) {
+      if (seenBaseKeys.has(fk)) continue;
+      changedRows += 1;
+      for (const q of Object.values(bRow.quantities || {})) {
+        removedBags += Number(q) || 0;
+      }
+    }
+    if (changedRows === 0 && addedBags === 0 && removedBags === 0) return null;
+    return {
+      addedBags,
+      removedBags,
+      changedRows,
+      netDelta: addedBags - removedBags,
+    };
+  }, [matrix, baselineMatrix]);
+
+  const selectedStatusSummary = useMemo(() => {
+    if (!matrix || selectedRows.size === 0) return null;
+    let bags = 0;
+    let weightKg = 0;
+    const prodWeightMap = new Map<string, number>();
+    for (const p of matrix.products) {
+      prodWeightMap.set(
+        p.key,
+        parseUnitWeightKg(p.productDescription, defaultBagWeightKg || 50).kg
+      );
+    }
+    selectedRows.forEach((idx) => {
+      const r = matrix.rows[idx];
+      if (!r) return;
+      for (const p of matrix.products) {
+        const q = Number(r.quantities[p.key]) || 0;
+        if (q > 0) {
+          bags += q;
+          weightKg += q * (prodWeightMap.get(p.key) || 50);
+        }
+      }
+    });
+    return {
+      count: selectedRows.size,
+      bags,
+      mt: weightKg / 1000,
+    };
+  }, [matrix, selectedRows, defaultBagWeightKg]);
+
+  const knownVehicles = useMemo(
+    () => buildKnownVehicleSuggestions(vehicleDirectory, archive),
+    [vehicleDirectory, archive]
+  );
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        DEMAND_PRINT_SETTINGS_STORAGE_KEY,
+        JSON.stringify(printSettings)
+      );
+      window.dispatchEvent(new Event(DEMAND_PRINT_SETTINGS_EVENT));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [printSettings]);
+
+  useEffect(() => {
+    if (!matrix || matrix.isMultiDemand || !showQrOnDemands) {
+      cachedPdfQrUrlRef.current = undefined;
+      return;
+    }
+    let cancelled = false;
+    const obd =
+      archive.find(
+        (r) =>
+          r.demandId.trim().toUpperCase() === matrix.demandId.trim().toUpperCase() &&
+          r.sapObdNo?.trim()
+      )?.sapObdNo || '';
+    void generateDemandDownloadQr({
+      matrix,
+      obdNo: obd,
+      logisticsMeta,
+    })
+      .then((res) => {
+        if (!cancelled) {
+          cachedPdfQrUrlRef.current = res.dataUrl || undefined;
+        }
+      })
+      .catch(() => {
+        if (!cancelled) cachedPdfQrUrlRef.current = undefined;
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [matrix, archive, logisticsMeta, showQrOnDemands]);
+
+  // Inject dynamic @page rule for Demand Print orientation & margin
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const styleId = 'gd-dynamic-print-page';
+    let styleEl = document.getElementById(styleId) as HTMLStyleElement | null;
+    if (!styleEl) {
+      styleEl = document.createElement('style');
+      styleEl.id = styleId;
+      document.head.appendChild(styleEl);
+    }
+    const marginMm =
+      printSettings.marginPreset === 'narrow'
+        ? 4
+        : printSettings.marginPreset === 'wide'
+        ? 12
+        : 8;
+    styleEl.textContent = `@media print { @page { size: A4 ${printSettings.orientation}; margin: ${marginMm}mm; } }`;
+    return () => {
+      const existing = document.getElementById(styleId);
+      if (existing && existing.parentNode) {
+        existing.parentNode.removeChild(existing);
+      }
+    };
+  }, [printSettings.orientation, printSettings.marginPreset]);
+
+  useEffect(() => {
+    if (!matrix) return;
+    setHdrVehicleDraft(matrix.vehicleNo || '');
+    setHdrRouteDraft(matrix.route || '');
+    let dtVal = '';
+    if (matrix.dateTime) {
+      const parsed = new Date(matrix.dateTime);
+      if (!Number.isNaN(parsed.getTime())) {
+        const pad = (n: number) => String(n).padStart(2, '0');
+        dtVal = `${parsed.getFullYear()}-${pad(parsed.getMonth() + 1)}-${pad(
+          parsed.getDate()
+        )}T${pad(parsed.getHours())}:${pad(parsed.getMinutes())}`;
+      }
+    }
+    setHdrDateTimeDraft(dtVal);
+    setHdrChannelDraft((matrix.planChannel || 'STANDARD') as DispatchChannel);
+    setHdrPosDraft(matrix.posCode || '');
+  }, [
+    matrix?.demandId,
+    matrix?.vehicleNo,
+    matrix?.route,
+    matrix?.dateTime,
+    matrix?.planChannel,
+    matrix?.posCode,
+  ]);
 
   const demandArchiveMeta = useMemo(() => {
     if (!matrix) return { isPunched: false, obdNo: '' };
@@ -1110,53 +2530,160 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   const computeAndApplyA4PrintScale = () => {
     const wrapper = printAreaRef.current;
     if (!wrapper) return;
+    const isHalfPage = printSettings.pageFitMode === 'half_page';
+    const isFullFit = printSettings.pageFitMode === 'full';
+    const marginMm =
+      printSettings.marginPreset === 'narrow'
+        ? 4
+        : printSettings.marginPreset === 'wide'
+        ? 12
+        : 8;
+
+    // Apply exact browser @page orientation & margin dynamically for Print A4 / Half-Page
+    let dynStyle = document.getElementById('gd-dynamic-page-rule') as HTMLStyleElement | null;
+    if (!dynStyle) {
+      dynStyle = document.createElement('style');
+      dynStyle.id = 'gd-dynamic-page-rule';
+      document.head.appendChild(dynStyle);
+    }
+    dynStyle.textContent = `@media print { @page { size: A4 ${printSettings.orientation}; margin: ${marginMm}mm; } }`;
+
     wrapper.classList.add('gd-measuring-print');
     wrapper.style.removeProperty('--print-fit-scale');
-    wrapper.style.removeProperty('--print-row-pad-y');
-    wrapper.style.removeProperty('--print-font-pt');
+    wrapper.style.removeProperty('--print-sheet-w');
+    wrapper.style.removeProperty('--print-sku-col-w');
+    wrapper.style.removeProperty('--print-sku-max-w');
+
+    const pageWMm = (printSettings.orientation === 'portrait' ? 210 : 297) - marginMm * 2;
+    const pageHMm = (printSettings.orientation === 'portrait' ? 297 : 210) - marginMm * 2;
+    const targetW = Math.round(pageWMm * 3.7795 - 10);
+    const targetH = Math.round(pageHMm * 3.7795 - 12);
+    const effectiveTargetH = isHalfPage ? Math.round(targetH * 0.482) : targetH;
+
+    let activeFontPt = printSettings.fontSizePt;
+    let activePadY = printSettings.rowPaddingPx;
+    let activeLineH = 1.22;
+    let activeMetaPadY = 5;
+    let activeMetaPt = 9.0;
+
+    if (isHalfPage) {
+      activeFontPt = Math.min(printSettings.fontSizePt, 8.8);
+      activePadY = Math.min(printSettings.rowPaddingPx, 2);
+      activeLineH = 1.12;
+      activeMetaPadY = 3;
+      activeMetaPt = 8.0;
+    }
+
+    const applyMeasureVars = (sheetWidthPx: number) => {
+      wrapper.style.setProperty('--print-measure-w', `${targetW}px`);
+      wrapper.style.setProperty('--print-sheet-w', `${sheetWidthPx}px`);
+      wrapper.style.setProperty('--print-font-pt', `${activeFontPt}pt`);
+      wrapper.style.setProperty(
+        '--print-sku-hdr-pt',
+        `${Math.max(6.4, activeFontPt - 1.1).toFixed(1)}pt`
+      );
+      wrapper.style.setProperty('--print-row-pad-y', `${activePadY}px`);
+      wrapper.style.setProperty('--print-line-h', String(activeLineH));
+      wrapper.style.setProperty('--print-meta-pad-y', `${activeMetaPadY}px`);
+      wrapper.style.setProperty('--print-meta-pt', `${activeMetaPt}pt`);
+      wrapper.style.setProperty(
+        '--print-party-w',
+        `${isHalfPage || isFullFit ? Math.max(115, printSettings.partyColWidthPx) : printSettings.partyColWidthPx}px`
+      );
+      wrapper.style.setProperty('--print-sku-w', `${printSettings.skuColWidthPx}px`);
+    };
 
     try {
-      const table = wrapper.querySelector('table');
-      const contentWidth = Math.max(
-        wrapper.scrollWidth,
-        table ? table.scrollWidth : 0
-      );
-      const contentHeight = wrapper.scrollHeight;
-      // A4 Landscape (297x210mm) minus 5mm margins = 287x200mm (~1084x755 CSS px at 96dpi)
-      const targetW = 1045;
-      const targetH = 710;
-      const scaleX = contentWidth <= targetW ? 1 : targetW / Math.max(contentWidth, 1);
-      const scaleY = contentHeight <= targetH ? 1 : targetH / Math.max(contentHeight, 1);
-      const fitScale = Math.max(0.58, Math.min(1, scaleX, scaleY));
-      wrapper.style.setProperty('--print-fit-scale', fitScale.toFixed(3));
+      applyMeasureVars(targetW);
 
-      // Fill empty bottom page space on short/medium demands with comfortable font & row breathing
-      const scaledHeight = contentHeight * fitScale;
-      const rowCount = Math.max(1, (matrix?.rows.length || 1) + 1);
-      if (scaledHeight < 580) {
-        const sparePx = (645 / fitScale) - contentHeight;
-        const padY = Math.min(16, Math.max(5, Math.floor(5 + sparePx / (rowCount * 2.1))));
-        wrapper.style.setProperty('--print-row-pad-y', `${padY}px`);
-        wrapper.style.setProperty(
-          '--print-font-pt',
-          contentWidth <= 980 && scaledHeight < 460 ? '11pt' : '10.5pt'
-        );
-      } else {
-        wrapper.style.setProperty('--print-row-pad-y', '5px');
-        wrapper.style.setProperty('--print-font-pt', '10pt');
+      const measureBox = () => {
+        const table = wrapper.querySelector('table');
+        const w = Math.max(wrapper.scrollWidth, table ? table.scrollWidth : 0);
+        const h = wrapper.scrollHeight;
+        return { w, h };
+      };
+
+      let dims = measureBox();
+
+      // Step 1: Compact vertical density smoothly before zooming horizontally in Full / Half-Page
+      if ((isHalfPage || isFullFit) && dims.h > effectiveTargetH) {
+        activePadY = Math.min(activePadY, 1);
+        activeLineH = 1.08;
+        activeMetaPadY = 2;
+        activeMetaPt = 7.4;
+        activeFontPt = Math.max(6.8, Number((activeFontPt - 1.1).toFixed(1)));
+        applyMeasureVars(targetW);
+        dims = measureBox();
       }
+
+      let fitScale: number;
+      if (printSettings.pageFitMode === 'custom_scale') {
+        fitScale = Math.max(0.35, Math.min(1.2, printSettings.customScalePct / 100));
+        wrapper.style.setProperty('--print-sheet-w', '100%');
+      } else {
+        const scaleX = dims.w <= targetW ? 1 : (targetW / Math.max(dims.w, 1)) * 0.985;
+        const scaleY =
+          dims.h <= effectiveTargetH
+            ? 1
+            : (effectiveTargetH / Math.max(dims.h, 1)) * 0.975;
+        fitScale = Math.max(0.28, Math.min(1, scaleX, scaleY));
+
+        // Step 2: Edge-to-edge width compensation!
+        // When height constraints shrink fitScale (e.g. Half-Page 50%), expand sheet layout width to targetW / fitScale
+        // so zoomed visual width spans 100% across A4 just like PDF export instead of leaving half the width blank!
+        if (fitScale < 0.995) {
+          for (let pass = 0; pass < 2; pass++) {
+            const desiredCompW = Math.min(
+              Math.round((targetW * 0.992) / fitScale),
+              Math.round(targetW * 2.5)
+            );
+            const layoutW = Math.max(targetW, dims.w, desiredCompW);
+            applyMeasureVars(layoutW);
+            dims = measureBox();
+            const nextScaleX = (targetW / Math.max(dims.w, layoutW, 1)) * 0.99;
+            const nextScaleY =
+              dims.h <= effectiveTargetH
+                ? 1
+                : (effectiveTargetH / Math.max(dims.h, 1)) * 0.975;
+            fitScale = Math.max(0.28, Math.min(1, nextScaleX, nextScaleY));
+          }
+          const finalLayoutW = Math.min(
+            Math.round((targetW * 0.992) / fitScale),
+            Math.round(targetW * 2.5)
+          );
+          wrapper.style.setProperty(
+            '--print-sheet-w',
+            `${Math.max(targetW, finalLayoutW)}px`
+          );
+        } else {
+          wrapper.style.setProperty('--print-sheet-w', '100%');
+        }
+      }
+
+      wrapper.style.setProperty('--print-fit-scale', fitScale.toFixed(3));
+      setComputedFitPct(Math.round(fitScale * 100));
     } finally {
       wrapper.classList.remove('gd-measuring-print');
     }
   };
 
   const resetA4PrintScale = () => {
+    const dynStyle = document.getElementById('gd-dynamic-page-rule');
+    if (dynStyle) dynStyle.remove();
     const wrapper = printAreaRef.current;
     if (wrapper) {
       wrapper.classList.remove('gd-measuring-print');
       wrapper.style.removeProperty('--print-fit-scale');
+      wrapper.style.removeProperty('--print-sheet-w');
+      wrapper.style.removeProperty('--print-measure-w');
       wrapper.style.removeProperty('--print-row-pad-y');
+      wrapper.style.removeProperty('--print-line-h');
+      wrapper.style.removeProperty('--print-meta-pad-y');
+      wrapper.style.removeProperty('--print-meta-pt');
       wrapper.style.removeProperty('--print-font-pt');
+      wrapper.style.removeProperty('--print-sku-hdr-pt');
+      wrapper.style.removeProperty('--print-party-w');
+      wrapper.style.removeProperty('--print-sku-w');
     }
   };
 
@@ -1169,12 +2696,47 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
       window.removeEventListener('beforeprint', onBeforePrint);
       window.removeEventListener('afterprint', onAfterPrint);
     };
-  }, [matrix?.demandId, matrix?.rows.length, matrix?.products.length]);
+  }, [
+    matrix?.demandId,
+    matrix?.rows.length,
+    matrix?.products.length,
+    printSettings,
+  ]);
 
   const handlePrintA4SinglePage = () => {
     computeAndApplyA4PrintScale();
     window.print();
-    setTimeout(resetA4PrintScale, 600);
+  };
+
+  const handleDownloadActiveDemandPdf = () => {
+    if (!matrix) return;
+    const enriched = enrichMatrixOrderMetadata(matrix, cleanedData, archive);
+    downloadDemandPdf(enriched, {
+      obdNo: demandArchiveMeta.obdNo,
+      meta: logisticsMeta,
+      defaultBagWeightKg,
+      qrDataUrl: showQrOnDemands ? cachedPdfQrUrlRef.current : undefined,
+      fitMode: printSettings.pageFitMode,
+      customScalePct: printSettings.customScalePct,
+      orientation: printSettings.orientation,
+      marginPreset: printSettings.marginPreset,
+      halfPage: printSettings.pageFitMode === 'half_page',
+      showCutLine: printSettings.showHalfPageCutLine,
+      fontFamily: printSettings.fontFamily,
+      fontScale: Number((printSettings.fontSizePt / 9.8).toFixed(2)),
+      showVehCol: printSettings.showVehCol,
+      showRouteCol: printSettings.showRouteCol,
+      showAgCol: printSettings.showAgCol,
+      showDrCol: printSettings.showDrCol,
+      showSoCol: printSettings.showSoCol,
+      showSoDateCol: printSettings.showSoDateCol,
+      showDistChCol: printSettings.showDistChCol,
+      showPlantCode: printSettings.showPlantCode,
+      showLineItemNo: printSettings.showLineItemNo,
+      showRemarkCol: printSettings.showRemarkCol,
+      boldNumbers: printSettings.boldDataNumbers,
+      branding,
+    });
   };
 
   useEffect(() => {
@@ -1296,7 +2858,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
 
   const buildMatrixTsv = () => {
     if (!matrix) return '';
-    const matCodeRow = ['', '', '', '', '', '', 'Material Code', ...matrix.products.map((p) => p.materialCode), '', ''].join('\t');
+    const matCodeRow = ['', '', '', '', '', '', '', '', '', 'Material Code', ...matrix.products.map((p) => p.materialCode), '', ''].join('\t');
     const headerRow = [
       'SR',
       'Vehicle No',
@@ -1304,6 +2866,9 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
       'AG No',
       'DR Code',
       'Sales Order',
+      'SO Date',
+      'Dist. Chl',
+      'Plant',
       'Farmer / Party Name',
       ...matrix.products.map((p) => p.productDescription),
       'TOTAL',
@@ -1325,6 +2890,9 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
         row.agNo,
         row.drCode,
         row.salesOrder,
+        row.orderDate ? formatDisplayDate(row.orderDate) : '',
+        row.distributionChannel || '',
+        summarizeRowPlants(row.plantCodes, row.quantities, row.plantCode),
         row.partyName,
         ...vals.map((v) => (v > 0 ? v : '')),
         total,
@@ -1431,6 +2999,103 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
     URL.revokeObjectURL(url);
   };
 
+  const shortcutHandlersRef = useRef({
+    downloadPdf: () => {},
+    togglePrintSetup: () => {},
+    toggleAddParty: () => {},
+    toggleChangeGaadi: () => {},
+    toggleGatePass: () => {},
+    copyMatrixTsv: () => {},
+    copyPartyUpdate: () => {},
+    toggleToolsCollapsed: () => {},
+    openTemplate: () => {
+      if (matrix && !matrix.isMultiDemand && onSaveMilkRunTemplate) {
+        setToolsCollapsed(false);
+        setTemplateNameDraft(`${matrix.route || 'MIX'} Weekly Run`);
+        setShowTemplateBar((v) => !v);
+      }
+    },
+    toggleHalfPagePrint: () => {
+      setShowPrintSetupBar(true);
+      setPrintSettings((p) => ({
+        ...p,
+        pageFitMode: p.pageFitMode === 'half_page' ? 'full' : 'half_page',
+      }));
+    },
+    resetPrintSetup: () => {
+      setPrintSettings(DEFAULT_DEMAND_PRINT_SETTINGS);
+    },
+  });
+  shortcutHandlersRef.current = {
+    downloadPdf: handleDownloadActiveDemandPdf,
+    togglePrintSetup: () => setShowPrintSetupBar((v) => !v),
+    toggleAddParty: () => {
+      if (!isDemandLocked) {
+        setToolsCollapsed(false);
+        setShowAddPartyBar((v) => !v);
+      }
+    },
+    toggleChangeGaadi: () => {
+      if (!isDemandLocked && matrix && !matrix.isMultiDemand) {
+        setToolsCollapsed(false);
+        setVehicleDraft(matrix.vehicleNo);
+        setEditingVehicle((v) => !v);
+      }
+    },
+    toggleGatePass: () => {
+      if (matrix && !matrix.isMultiDemand) {
+        setToolsCollapsed(false);
+        setShowGatePassBar((v) => !v);
+      }
+    },
+    copyMatrixTsv: () => {
+      const tsv = buildMatrixTsv();
+      if (tsv) void copyTextToClipboard(tsv, 'Demand Matrix (Excel TSV)');
+    },
+    copyPartyUpdate: () => {
+      void handleCopyPartyDispatchUpdate();
+    },
+    toggleToolsCollapsed: () => setToolsCollapsed((v) => !v),
+    openTemplate: () => {
+      if (matrix && !matrix.isMultiDemand && onSaveMilkRunTemplate) {
+        setToolsCollapsed(false);
+        setTemplateNameDraft(`${matrix.route || 'MIX'} Weekly Run`);
+        setShowTemplateBar((v) => !v);
+      }
+    },
+    toggleHalfPagePrint: () => {
+      setShowPrintSetupBar(true);
+      setPrintSettings((p) => ({
+        ...p,
+        pageFitMode: p.pageFitMode === 'half_page' ? 'full' : 'half_page',
+      }));
+    },
+    resetPrintSetup: () => {
+      setPrintSettings(DEFAULT_DEMAND_PRINT_SETTINGS);
+    },
+  };
+
+  useEffect(() => {
+    const handler = (e: Event) => {
+      const detail = (e as CustomEvent<{ action?: string }>).detail;
+      const act = detail?.action;
+      if (!act) return;
+      if (act === 'download-pdf') shortcutHandlersRef.current.downloadPdf();
+      else if (act === 'toggle-print-setup') shortcutHandlersRef.current.togglePrintSetup();
+      else if (act === 'toggle-add-party') shortcutHandlersRef.current.toggleAddParty();
+      else if (act === 'toggle-change-gaadi') shortcutHandlersRef.current.toggleChangeGaadi();
+      else if (act === 'toggle-gate-pass') shortcutHandlersRef.current.toggleGatePass();
+      else if (act === 'copy-matrix-tsv') shortcutHandlersRef.current.copyMatrixTsv();
+      else if (act === 'copy-party-update') shortcutHandlersRef.current.copyPartyUpdate();
+      else if (act === 'toggle-tools-collapsed') shortcutHandlersRef.current.toggleToolsCollapsed();
+      else if (act === 'open-save-template') shortcutHandlersRef.current.openTemplate();
+      else if (act === 'toggle-half-page-print') shortcutHandlersRef.current.toggleHalfPagePrint();
+      else if (act === 'reset-print-setup') shortcutHandlersRef.current.resetPrintSetup();
+    };
+    window.addEventListener('gd-demand-action', handler);
+    return () => window.removeEventListener('gd-demand-action', handler);
+  }, []);
+
   if (!matrix) {
     return (
       <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
@@ -1451,27 +3116,79 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   }
 
   return (
-    <div className="space-y-4">
-      <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-3 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="min-w-0">
-            <h1 className="text-base font-semibold text-slate-900">
-              Demand View{matrix.isMultiDemand ? ' (Multi-Demand Preview)' : ' (Editable Matrix)'}
-            </h1>
-            <p className="text-xs text-slate-500 mt-0.5">
+    <div className="space-y-3">
+      <div className="no-print bg-white border border-slate-200 rounded-lg px-3 py-2 space-y-1.5">
+        {/* Strip 1: Demand Info, Lock/Sync & Primary Daily Actions */}
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            <h1 className="text-sm font-bold text-slate-900 whitespace-nowrap mr-0.5">
               {matrix.isMultiDemand
-                ? 'Read-only multi-demand preview. Load a single demand from Preview Saved Demand to edit.'
-                : hasUnsavedEdits
-                ? autoSaveEnabled
-                  ? 'Syncing changes… (if total qty is 0, enter qty or use 7. Delete Demand & Sync).'
-                  : 'Unsaved changes — click 2. Save Edited Demand to update Archive and sync all sheets.'
-                : autoSaveEnabled
-                ? 'Auto-Save & Sync ON — qty edits, row moves, and row/column deletes automatically update Archive & all sheets.'
-                : 'Manual Save mode — edit quantities, reorder/delete rows or columns, then click 2. Save Edited Demand.'}
-            </p>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                ? 'Demand View (Multi-Demand)'
+                : `Demand · ${matrix.vehicleNo} (${matrix.colorCode})`}
+            </h1>
+            {!matrix.isMultiDemand && demandArchiveMeta.isPunched && (
+              <VerifiedStampBadge
+                label="OBD DONE"
+                sublabel={demandArchiveMeta.obdNo || undefined}
+                tone="emerald"
+              />
+            )}
+            {!matrix.isMultiDemand &&
+              !demandArchiveMeta.isPunched &&
+              logisticsMeta?.dockStage === 'OUT' && (
+                <VerifiedStampBadge label="GATE OUT" tone="blue" />
+              )}
+            <span className="px-1.5 py-0.5 rounded text-[11px] font-mono-num font-medium bg-slate-100 text-slate-700 border border-slate-200 whitespace-nowrap">
+              {matrix.rows.length} rows · {matrix.products.length} SKUs
+            </span>
+            <span
+              className={`px-1.5 py-0.5 rounded text-[11px] font-mono-num font-semibold border whitespace-nowrap ${
+                weightSummary.isOverloaded || isBagSpaceOverloaded
+                  ? 'bg-red-50 text-red-800 border-red-300'
+                  : 'bg-slate-50 text-slate-700 border-slate-200'
+              }`}
+            >
+              {weightSummary.totalBags.toLocaleString()} units · {weightSummary.totalMt.toFixed(2)} MT
+              {weightSummary.capacityMt > 0
+                ? ` / ${weightSummary.capacityMt}T (${weightSummary.utilizationPct}%)`
+                : ''}
+            </span>
+            {kantaNetMt > 0 && (
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[11px] font-mono-num font-semibold whitespace-nowrap ${
+                  Math.abs(kantaVarianceKg) > 100
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                }`}
+              >
+                Kanta {kantaNetMt.toFixed(2)}T ({kantaVarianceKg >= 0 ? '+' : ''}
+                {kantaVarianceKg}kg / {kantaVarianceBags >= 0 ? '+' : ''}
+                {kantaVarianceBags}b)
+              </span>
+            )}
+            {editDiffSummary && (
+              <span
+                title={`Before vs After Edit Diff: ${editDiffSummary.changedRows} changed row(s)`}
+                className="px-1.5 py-0.5 rounded border border-indigo-300 bg-indigo-50 text-indigo-900 text-[11px] font-mono-num font-semibold whitespace-nowrap"
+              >
+                Edit Diff: {editDiffSummary.addedBags > 0 ? `+${editDiffSummary.addedBags}` : ''}
+                {editDiffSummary.addedBags > 0 && editDiffSummary.removedBags > 0 ? ' / ' : ''}
+                {editDiffSummary.removedBags > 0 ? `-${editDiffSummary.removedBags}` : ''} ({editDiffSummary.changedRows}r)
+              </span>
+            )}
+            <button
+              type="button"
+              onClick={() => setFreezePanes((v) => !v)}
+              title="Freeze Header, Party Name & Total Row while scrolling (Screen only)"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
+                freezePanes
+                  ? 'bg-sky-700 text-white border-sky-700'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <PanelTop className="w-3 h-3" />
+              <span>Freeze: {freezePanes ? 'ON' : 'OFF'}</span>
+            </button>
             {!matrix.isMultiDemand && (
               <>
                 <button
@@ -1489,293 +3206,1371 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                   }
                   title={
                     isDemandLocked
-                      ? 'Demand locked against accidental edits — click to Unlock'
-                      : 'Lock this demand so quantities or rows cannot be edited accidentally'
+                      ? 'Demand locked against edits — click to Unlock [Alt+Shift+U]'
+                      : 'Lock this demand against accidental edits [Alt+Shift+U]'
                   }
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border transition-colors whitespace-nowrap ${
                     isDemandLocked
                       ? 'bg-amber-100 text-amber-950 border-amber-400 hover:bg-amber-200'
-                      : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                   }`}
                 >
                   {isDemandLocked ? (
-                    <Lock className="w-3.5 h-3.5 text-amber-700" />
+                    <Lock className="w-3 h-3 text-amber-700" />
                   ) : (
-                    <Unlock className="w-3.5 h-3.5 text-slate-500" />
+                    <Unlock className="w-3 h-3 text-slate-500" />
                   )}
-                  {isDemandLocked ? 'Locked (Unlock)' : 'Lock Edits'}
+                  <span>{isDemandLocked ? 'Unlock to Edit' : 'Lock'}</span>
+                  <kbd className="hidden 2xl:inline px-1 text-[9px] font-mono-num opacity-70 bg-black/5 rounded">
+                    Alt+⇧+U
+                  </kbd>
                 </button>
                 <button
                   type="button"
                   onClick={onToggleAutoSave}
-                  title="Automatically save Demand View edits into Archive and sync all sheets"
-                  className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
+                  title="Toggle Auto-Save & Sync [Alt+Shift+S]"
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border transition-colors whitespace-nowrap ${
                     autoSaveEnabled
                       ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
-                      : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                      : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
                   }`}
                 >
-                  <CheckCircle2 className="w-3.5 h-3.5" />
-                  Auto-Save: {autoSaveEnabled ? 'ON' : 'OFF'}
-                </button>
-                {canUndo && !isDemandLocked && (
-                  <button
-                    type="button"
-                    onClick={onUndo}
-                    title="Undo last edit, row delete, or column delete"
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
-                  >
-                    <Undo2 className="w-3.5 h-3.5" />
-                    Undo
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={isDemandLocked}
-                  onClick={onSaveEditedDemand}
-                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
-                    hasUnsavedEdits
-                      ? 'bg-blue-700 text-white hover:bg-blue-800'
-                      : 'bg-slate-900 text-white hover:bg-slate-800'
-                  }`}
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  2. Save Edited Demand
+                  <CheckCircle2 className="w-3 h-3" />
+                  <span>{autoSaveEnabled ? (hasUnsavedEdits ? 'Syncing…' : 'Auto-Save') : 'Manual Save'}</span>
                 </button>
               </>
             )}
-            <button
-              type="button"
-              onClick={onOpenRowWise}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded-md transition-colors whitespace-nowrap shrink-0"
-            >
-              <List className="w-3.5 h-3.5" />
-              Row-Wise
-            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1">
+            {!matrix.isMultiDemand && canUndo && !isDemandLocked && (
+              <button
+                type="button"
+                onClick={onUndo}
+                title="Undo last edit [Alt+Z]"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap"
+              >
+                <Undo2 className="w-3 h-3" />
+                <span>Undo</span>
+                <kbd className="hidden xl:inline px-1 text-[9px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
+                  Alt+Z
+                </kbd>
+              </button>
+            )}
+            {!matrix.isMultiDemand && (
+              <button
+                type="button"
+                disabled={isDemandLocked}
+                onClick={onSaveEditedDemand}
+                title="Save current Demand edits to Archive [Ctrl+S / Alt+S]"
+                className={`inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
+                  hasUnsavedEdits
+                    ? 'bg-blue-700 text-white hover:bg-blue-800'
+                    : 'bg-slate-900 text-white hover:bg-slate-800'
+                }`}
+              >
+                <Save className="w-3 h-3" />
+                <span>2. Save</span>
+                <kbd className="hidden xl:inline-block px-1 text-[9px] font-mono-num bg-white/15 border border-white/25 rounded">
+                  Alt+S
+                </kbd>
+              </button>
+            )}
             <button
               type="button"
               onClick={onExportSapPunch}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
+              title="Generate SAP Punch List [Alt+L]"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap"
             >
-              <ClipboardList className="w-3.5 h-3.5" />
-              4. SAP Punch List
+              <ClipboardList className="w-3 h-3" />
+              <span>SAP Punch</span>
+              <kbd className="hidden 2xl:inline px-1 text-[9px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
+                Alt+L
+              </kbd>
             </button>
             {!matrix.isMultiDemand && (
               <button
                 type="button"
                 onClick={onOpenMarkObdModal}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
+                title="Mark SAP OBD / Billing No [Alt+O]"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap"
               >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                9. Mark OBD
-              </button>
-            )}
-            <QuickCopyButton
-              getText={() => uniqueDrCodes.join('\n')}
-              label={`Copy DRs (${uniqueDrCodes.length})`}
-              copiedLabel={`Copied ${uniqueDrCodes.length} DRs`}
-              toastLabel={`DR Codes (${uniqueDrCodes.length})`}
-              title="Copy all unique DR Codes in this demand together (1 per line)"
-              disabled={uniqueDrCodes.length === 0}
-              tone="blue"
-            />
-            <QuickCopyButton
-              getText={() => uniqueSalesOrders.join('\n')}
-              label={`Copy SOs (${uniqueSalesOrders.length})`}
-              copiedLabel={`Copied ${uniqueSalesOrders.length} SOs`}
-              toastLabel={`Sales Orders (${uniqueSalesOrders.length})`}
-              title="Copy all unique Sales Orders in this demand (1 per line — ready to paste into SAP VL10B)"
-              disabled={uniqueSalesOrders.length === 0}
-              tone="amber"
-            />
-            <QuickCopyButton
-              getText={buildMatrixTsv}
-              label="Copy Matrix"
-              copiedLabel="Matrix Copied"
-              toastLabel="Demand Matrix (Excel TSV)"
-              title="Copy full demand matrix table as tab-separated text for Excel paste"
-            />
-            <QuickCopyButton
-              getText={() => buildSapVl01nGridText(matrix, materialSlocs)}
-              label="VL01N Grid"
-              copiedLabel="VL01N Copied"
-              toastLabel="SAP VL01N Grid (SO + Material + Qty + SLoc)"
-              title="Copy Sales Order + Material Code + Qty + SLoc TSV grid ready for SAP VL01N / Excel"
-              tone="blue"
-            />
-            <button
-              type="button"
-              onClick={handleDownloadSapVbs}
-              title="Download SAP GUI .vbs script to open VL01N automatically for each Sales Order on Windows"
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap shrink-0"
-            >
-              <Download className="w-3.5 h-3.5 text-indigo-700" />
-              SAP .vbs
-            </button>
-            <button
-              type="button"
-              onClick={() => void handleCopyPartyDispatchUpdate()}
-              title="Copy Party / Transporter Dispatch Confirmation message with OBD No, Driver & Bags"
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 rounded-md transition-colors whitespace-nowrap shrink-0"
-            >
-              {copiedPartyUpdate ? (
-                <Check className="w-3.5 h-3.5 text-emerald-600" />
-              ) : (
-                <Send className="w-3.5 h-3.5 text-sky-700" />
-              )}
-              {copiedPartyUpdate ? 'Party Update Copied' : 'Party Dispatch'}
-            </button>
-            <button
-              type="button"
-              onClick={handleCopySlip}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
-            >
-              {copiedSlip ? (
-                <Check className="w-3.5 h-3.5 text-emerald-600" />
-              ) : (
-                <MessageSquareText className="w-3.5 h-3.5 text-emerald-700" />
-              )}
-              {copiedSlip ? 'Slip Copied' : 'WhatsApp Slip'}
-            </button>
-            {whatsAppDispatchUrl && (
-              <a
-                href={whatsAppDispatchUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                title={
-                  logisticsMeta?.driverMobile
-                    ? `Send Dispatch Slip directly on WhatsApp to ${logisticsMeta.driverMobile}`
-                    : 'Open WhatsApp with Dispatch Slip pre-filled'
-                }
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <ExternalLink className="w-3.5 h-3.5" />
-                Send WhatsApp
-              </a>
-            )}
-            {onOpenReverseLoading && (
-              <button
-                type="button"
-                onClick={onOpenReverseLoading}
-                title="Generate LIFO Reverse Unloading-Order Loading Slip grouped by Godown SLoc"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <Layers className="w-3.5 h-3.5 text-amber-700" />
-                LIFO Loader Slip
-              </button>
-            )}
-            {onToggleShowQrOnDemands && !matrix.isMultiDemand && (
-              <button
-                type="button"
-                onClick={onToggleShowQrOnDemands}
-                title="Har Demand sheet aur print par unique QR code dikhana hai ya hide rakhna hai toggle karein"
-                className={`inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
-                  showQrOnDemands
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300 hover:bg-emerald-100'
-                    : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                <QrCode className="w-3.5 h-3.5" />
-                Sheet QR: {showQrOnDemands ? 'ON' : 'OFF'}
+                <CheckCircle2 className="w-3 h-3" />
+                <span>Mark OBD</span>
+                <kbd className="hidden 2xl:inline px-1 text-[9px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
+                  Alt+O
+                </kbd>
               </button>
             )}
             {onOpenQrDownload && (
               <button
                 type="button"
                 onClick={onOpenQrDownload}
-                title="Generate Scannable Demand QR Code — scan karte hi Demand .xlsx download ho jayegi"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                title="Open Unique Demand QR Card [Alt+Q]"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded whitespace-nowrap"
               >
-                <QrCode className="w-3.5 h-3.5 text-blue-700" />
-                Demand QR (Scan &amp; Download)
+                <QrCode className="w-3 h-3 text-blue-700" />
+                <span>QR Card</span>
+                <kbd className="hidden 2xl:inline px-1 text-[9px] font-mono-num opacity-70 bg-white border border-blue-200 rounded">
+                  Alt+Q
+                </kbd>
               </button>
             )}
             {onOpenQrScanner && (
               <button
                 type="button"
                 onClick={onOpenQrScanner}
-                title="Scan Demand QR via Camera or Image for Gate Stage / Excel Download"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                title="Scan Demand QR via Camera or Image [Alt+Shift+Q]"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 rounded whitespace-nowrap"
               >
-                <ScanLine className="w-3.5 h-3.5 text-sky-700" />
-                Scan QR
+                <ScanLine className="w-3 h-3 text-sky-700" />
+                <span>Scan QR</span>
               </button>
             )}
-            {onOpenA5Challan && (
+            {onToggleShowQrOnDemands && !matrix.isMultiDemand && (
               <button
                 type="button"
-                onClick={onOpenA5Challan}
-                title="Printable A5 Driver Gate Challan with Barcode & 2D QR"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-300 hover:bg-slate-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                onClick={onToggleShowQrOnDemands}
+                title="Toggle Unique QR stamp inside Demand Sheet header [Alt+Shift+3]"
+                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border whitespace-nowrap ${
+                  showQrOnDemands
+                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                    : 'bg-white text-slate-600 border-slate-300'
+                }`}
               >
-                <QrCode className="w-3.5 h-3.5 text-blue-700" />
-                A5 Challan (QR)
-              </button>
-            )}
-            {onOpenBatchChallan && (
-              <button
-                type="button"
-                onClick={onOpenBatchChallan}
-                title="Print Batch A5 Driver Gate Challans for all trucks"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <Printer className="w-3.5 h-3.5 text-slate-700" />
-                Batch A5
-              </button>
-            )}
-            {!matrix.isMultiDemand && onOpenDowngradeModal && (
-              <button
-                type="button"
-                disabled={isDemandLocked}
-                onClick={onOpenDowngradeModal}
-                title="What-If Truck Resize / Downgrade Simulator"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
-              >
-                <Scale className="w-3.5 h-3.5" />
-                Resize Truck
-              </button>
-            )}
-            {!matrix.isMultiDemand && onSaveMilkRunTemplate && (
-              <button
-                type="button"
-                onClick={() => {
-                  setTemplateNameDraft(`${matrix.route || 'MIX'} Weekly Run`);
-                  setShowTemplateBar((v) => !v);
-                }}
-                title="Save party sequence as recurring Weekly Milk-Run Template"
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <BookmarkPlus className="w-3.5 h-3.5 text-teal-700" />
-                Save Template
+                <QrCode className="w-3 h-3" />
+                <span>QR: {showQrOnDemands ? 'ON' : 'OFF'}</span>
               </button>
             )}
             <button
               type="button"
               onClick={handlePrintA4SinglePage}
-              title="Auto-fit this single demand onto 1 A4 Landscape B&W page"
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
+              title="Auto-fit Print per Page Setup [Ctrl+P]"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap"
             >
-              <Printer className="w-3.5 h-3.5" />
-              Print A4 (1 Page)
+              <Printer className="w-3 h-3" />
+              <span>Print A4</span>
+              <kbd className="hidden xl:inline px-1 text-[9px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
+                Ctrl+P
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setShowPrintSetupBar(true);
+                setPrintSettings((p) => ({
+                  ...p,
+                  pageFitMode: p.pageFitMode === 'half_page' ? 'full' : 'half_page',
+                }));
+              }}
+              title="Toggle Half-Page (50% A4) Auto-Fit Print & PDF [Ctrl+Alt+P]"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border whitespace-nowrap ${
+                printSettings.pageFitMode === 'half_page'
+                  ? 'bg-indigo-700 text-white border-indigo-700'
+                  : 'bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100'
+              }`}
+            >
+              <SlidersHorizontal className="w-3 h-3" />
+              <span>{printSettings.pageFitMode === 'half_page' ? 'Half Page: ON' : 'Half Page (50%)'}</span>
+              <kbd className="hidden 2xl:inline px-1 text-[9px] font-mono-num opacity-80 bg-white/80 text-indigo-900 border border-indigo-200 rounded">
+                Ctrl+Alt+P
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowPrintSetupBar((v) => !v)}
+              title="Excel-like Page Setup: Rows, Columns, Font pt, 50% Half-Page & Scale [Alt+Shift+1]"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border whitespace-nowrap ${
+                showPrintSetupBar
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <SlidersHorizontal className="w-3 h-3" />
+              <span>Page Setup</span>
+              <kbd className="hidden 2xl:inline px-1 text-[9px] font-mono-num opacity-70 bg-black/5 rounded">
+                Alt+⇧+1
+              </kbd>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setPrintSettings((p) => ({ ...p, showSoDateCol: !p.showSoDateCol }))
+              }
+              title="Active Demand, Print & PDF mein Sales Order Date column ON/OFF karein"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border whitespace-nowrap ${
+                printSettings.showSoDateCol
+                  ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                  : 'bg-white text-slate-500 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <span>SO Date: {printSettings.showSoDateCol ? 'ON' : 'OFF'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setPrintSettings((p) => ({ ...p, showDistChCol: !p.showDistChCol }))
+              }
+              title="Print & PDF mein Dist. Channel column ON/OFF karein"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border whitespace-nowrap ${
+                printSettings.showDistChCol
+                  ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                  : 'bg-white text-slate-500 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <span>Dist Chl: {printSettings.showDistChCol ? 'ON' : 'OFF'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setPrintSettings((p) => ({ ...p, showPlantCode: !p.showPlantCode }))
+              }
+              title="Active Demand, Print & PDF mein Plant Code column & item tags ON/OFF karein"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border whitespace-nowrap ${
+                printSettings.showPlantCode
+                  ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                  : 'bg-white text-slate-500 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <span>Plant: {printSettings.showPlantCode ? 'ON' : 'OFF'}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                setPrintSettings((p) => ({ ...p, showLineItemNo: !p.showLineItemNo }))
+              }
+              title="Print & PDF mein Product Item No (#10/#20) ON/OFF karein"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border whitespace-nowrap ${
+                printSettings.showLineItemNo
+                  ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                  : 'bg-white text-slate-500 border-slate-300 hover:bg-slate-50'
+              }`}
+            >
+              <span>Item #: {printSettings.showLineItemNo ? 'ON' : 'OFF'}</span>
+            </button>
+            <label
+              title="Active Demand, Print aur PDF ke liye Font Style badlein"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border border-slate-300 bg-white text-slate-700 whitespace-nowrap"
+            >
+              <span className="text-slate-500">Font:</span>
+              <select
+                aria-label="Demand Sheet Font Family"
+                value={printSettings.fontFamily}
+                onChange={(e) =>
+                  setPrintSettings((p) => ({
+                    ...p,
+                    fontFamily: normalizeDemandFontFamily(e.target.value as DemandFontFamily),
+                  }))
+                }
+                className="bg-transparent text-slate-900 font-semibold focus:outline-none cursor-pointer"
+              >
+                {DEMAND_FONT_FAMILY_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={() => setPrintSettings(DEFAULT_DEMAND_PRINT_SETTINGS)}
+              title="Print, Font & Column settings ko Default par reset karein [Ctrl+Alt+L]"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded whitespace-nowrap"
+            >
+              <span>Default</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleDownloadActiveDemandPdf}
+              title="Download Demand Sheet PDF (.pdf) [Alt+Shift+J]"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-rose-800 bg-rose-50 border border-rose-300 hover:bg-rose-100 rounded whitespace-nowrap"
+            >
+              <FileText className="w-3 h-3 text-rose-700" />
+              <span>PDF</span>
+              <kbd className="hidden 2xl:inline px-1 text-[9px] font-mono-num opacity-70 bg-white border border-rose-200 rounded">
+                Alt+⇧+J
+              </kbd>
             </button>
             <button
               type="button"
               onClick={onExportCurrentSheet}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
+              title="Download Current Demand Sheet .xlsx [Ctrl+Alt+E]"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap"
             >
-              <Download className="w-3.5 h-3.5 text-blue-700" />
-              Sheet .xlsx
+              <Download className="w-3 h-3 text-blue-700" />
+              <span>Sheet .xlsx</span>
             </button>
             <button
               type="button"
               onClick={onExportWorkbook}
-              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
+              title="Download full multi-sheet Excel workbook [Alt+E]"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-              Full Workbook .xlsx
+              <FileSpreadsheet className="w-3 h-3 text-emerald-700" />
+              <span>Workbook .xlsx</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setToolsCollapsed((v) => !v)}
+              title="Toggle extra toolbar rows [Alt+/]"
+              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-600 bg-slate-100 border border-slate-200 hover:bg-slate-200 rounded whitespace-nowrap"
+            >
+              {toolsCollapsed ? 'Show Tools' : 'Compact'}
             </button>
           </div>
         </div>
+
+        {/* Shared Vehicle Auto-Suggest Datalist for all Demand View Vehicle inputs */}
+        <datalist id="dv-known-vehicles">
+          {knownVehicles.map((v) => (
+            <option key={v.vehicleNo} value={v.vehicleNo}>
+              {v.transporterName || v.driverName || `${v.tripCount} trip(s)`}
+            </option>
+          ))}
+        </datalist>
+
+        {/* Excel-like Page Setup & Row / Column / Font / 50% Half-Page Panel */}
+        {showPrintSetupBar && (
+          <div className="pt-2.5 border-t border-slate-200 bg-slate-50/90 -mx-3 px-3 py-3 space-y-2.5 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                <SlidersHorizontal className="w-3.5 h-3.5 text-blue-700" />
+                <span>
+                  Excel-Style Demand Page Setup (Row Height, Column Widths, Font Size &amp; 50% Half-Page Fit)
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono-num text-slate-600">
+                  Mode:{' '}
+                  <strong>
+                    {printSettings.pageFitMode === 'half_page'
+                      ? `Half Page 50% (Auto ${computedFitPct}%)`
+                      : printSettings.pageFitMode === 'full'
+                      ? `1-Page Auto (${computedFitPct}%)`
+                      : `Custom ${printSettings.customScalePct}%`}
+                  </strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setPrintSettings(DEFAULT_DEMAND_PRINT_SETTINGS)}
+                  title="Reset Page Setup [Ctrl+Alt+L]"
+                  className="px-2 py-0.5 text-[10px] font-medium text-slate-600 bg-white border border-slate-300 rounded hover:bg-slate-100"
+                >
+                  Reset Default <span className="opacity-70">[Ctrl+Alt+L]</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadActiveDemandPdf}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-rose-800 bg-rose-50 border border-rose-300 hover:bg-rose-100 rounded"
+                >
+                  <FileText className="w-3 h-3" />
+                  Export PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePrintA4SinglePage}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded"
+                >
+                  <Printer className="w-3 h-3" />
+                  Print Preview
+                </button>
+              </div>
+            </div>
+
+            {/* Row 1: Fit Mode + Orientation + Margins + Custom Zoom */}
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex items-center rounded border border-slate-300 bg-white p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setPrintSettings((p) => ({ ...p, pageFitMode: 'full' }))}
+                  className={`px-2.5 py-1 rounded font-semibold ${
+                    printSettings.pageFitMode === 'full'
+                      ? 'bg-blue-700 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Force Fit 1 Page (100%)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintSettings((p) => ({ ...p, pageFitMode: 'half_page' }))}
+                  className={`px-2.5 py-1 rounded font-semibold ${
+                    printSettings.pageFitMode === 'half_page'
+                      ? 'bg-indigo-700 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Half Page Auto (50%)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPrintSettings((p) => ({ ...p, pageFitMode: 'custom_scale' }))}
+                  className={`px-2.5 py-1 rounded font-semibold ${
+                    printSettings.pageFitMode === 'custom_scale'
+                      ? 'bg-slate-800 text-white'
+                      : 'text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  Custom Scale %
+                </button>
+              </div>
+
+              {printSettings.pageFitMode === 'custom_scale' && (
+                <label className="inline-flex items-center gap-2 bg-white px-2.5 py-1 rounded border border-slate-300">
+                  <span className="font-medium text-slate-700">Zoom:</span>
+                  <input
+                    type="range"
+                    min={35}
+                    max={120}
+                    step={2}
+                    value={printSettings.customScalePct}
+                    onChange={(e) =>
+                      setPrintSettings((p) => ({
+                        ...p,
+                        customScalePct: Number(e.target.value) || 85,
+                      }))
+                    }
+                    className="w-24 accent-blue-700"
+                  />
+                  <span className="font-mono-num font-bold text-blue-800 w-9 text-right">
+                    {printSettings.customScalePct}%
+                  </span>
+                </label>
+              )}
+
+              {printSettings.pageFitMode === 'half_page' && (
+                <label className="inline-flex items-center gap-1.5 cursor-pointer bg-indigo-50 px-2.5 py-1 rounded border border-indigo-200 text-indigo-950 font-medium">
+                  <input
+                    type="checkbox"
+                    checked={printSettings.showHalfPageCutLine}
+                    onChange={(e) =>
+                      setPrintSettings((p) => ({ ...p, showHalfPageCutLine: e.target.checked }))
+                    }
+                    className="rounded border-indigo-300 text-indigo-700"
+                  />
+                  <span>Show Cut/Fold Line at 50%</span>
+                </label>
+              )}
+
+              <label className="inline-flex items-center gap-1.5">
+                <span className="font-medium text-slate-600">Font:</span>
+                <select
+                  value={printSettings.fontFamily}
+                  onChange={(e) =>
+                    setPrintSettings((p) => ({
+                      ...p,
+                      fontFamily: normalizeDemandFontFamily(e.target.value as DemandFontFamily),
+                    }))
+                  }
+                  className="px-2 py-1 bg-white border border-slate-300 rounded font-medium"
+                >
+                  {DEMAND_FONT_FAMILY_OPTIONS.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5">
+                <span className="font-medium text-slate-600">Page:</span>
+                <select
+                  value={printSettings.orientation}
+                  onChange={(e) =>
+                    setPrintSettings((p) => ({
+                      ...p,
+                      orientation: e.target.value === 'portrait' ? 'portrait' : 'landscape',
+                    }))
+                  }
+                  className="px-2 py-1 bg-white border border-slate-300 rounded font-medium"
+                >
+                  <option value="landscape">A4 Landscape</option>
+                  <option value="portrait">A4 Portrait</option>
+                </select>
+              </label>
+
+              <label className="inline-flex items-center gap-1.5">
+                <span className="font-medium text-slate-600">Margins:</span>
+                <select
+                  value={printSettings.marginPreset}
+                  onChange={(e) =>
+                    setPrintSettings((p) => ({
+                      ...p,
+                      marginPreset: e.target.value as 'narrow' | 'normal' | 'wide',
+                    }))
+                  }
+                  className="px-2 py-1 bg-white border border-slate-300 rounded font-medium"
+                >
+                  <option value="narrow">Narrow (4mm)</option>
+                  <option value="normal">Normal (8mm)</option>
+                  <option value="wide">Wide (12mm)</option>
+                </select>
+              </label>
+            </div>
+
+            {/* Row 2: Font Size, Row Height Padding, Party Width, SKU Col Width */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1 border-t border-slate-200/70">
+              <div className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded border border-slate-300">
+                <span className="font-medium text-slate-700 whitespace-nowrap">Font Size:</span>
+                <div className="flex items-center gap-1.5 flex-1 justify-end">
+                  <input
+                    type="range"
+                    min={7}
+                    max={13}
+                    step={0.5}
+                    value={printSettings.fontSizePt}
+                    onChange={(e) =>
+                      setPrintSettings((p) => ({
+                        ...p,
+                        fontSizePt: clampNum(e.target.value, 7, 13, 9.8),
+                      }))
+                    }
+                    className="w-20 accent-blue-700"
+                  />
+                  <span className="font-mono-num font-bold text-slate-900 w-11 text-right">
+                    {printSettings.fontSizePt}pt
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded border border-slate-300">
+                <span className="font-medium text-slate-700 whitespace-nowrap">Row Height/Pad:</span>
+                <div className="flex items-center gap-1.5 flex-1 justify-end">
+                  <input
+                    type="range"
+                    min={1}
+                    max={14}
+                    step={1}
+                    value={printSettings.rowPaddingPx}
+                    onChange={(e) =>
+                      setPrintSettings((p) => ({
+                        ...p,
+                        rowPaddingPx: Math.round(clampNum(e.target.value, 1, 14, 5)),
+                      }))
+                    }
+                    className="w-20 accent-blue-700"
+                  />
+                  <span className="font-mono-num font-bold text-slate-900 w-10 text-right">
+                    {printSettings.rowPaddingPx}px
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded border border-slate-300">
+                <span className="font-medium text-slate-700 whitespace-nowrap">Party Col Width:</span>
+                <div className="flex items-center gap-1.5 flex-1 justify-end">
+                  <input
+                    type="range"
+                    min={100}
+                    max={280}
+                    step={10}
+                    value={printSettings.partyColWidthPx}
+                    onChange={(e) =>
+                      setPrintSettings((p) => ({
+                        ...p,
+                        partyColWidthPx: Math.round(clampNum(e.target.value, 100, 280, 155)),
+                      }))
+                    }
+                    className="w-20 accent-blue-700"
+                  />
+                  <span className="font-mono-num font-bold text-slate-900 w-11 text-right">
+                    {printSettings.partyColWidthPx}px
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 bg-white px-2.5 py-1.5 rounded border border-slate-300">
+                <span className="font-medium text-slate-700 whitespace-nowrap">SKU Col Width:</span>
+                <div className="flex items-center gap-1.5 flex-1 justify-end">
+                  <input
+                    type="range"
+                    min={36}
+                    max={90}
+                    step={2}
+                    value={printSettings.skuColWidthPx}
+                    onChange={(e) =>
+                      setPrintSettings((p) => ({
+                        ...p,
+                        skuColWidthPx: Math.round(clampNum(e.target.value, 36, 90, 64)),
+                      }))
+                    }
+                    className="w-20 accent-blue-700"
+                  />
+                  <span className="font-mono-num font-bold text-slate-900 w-10 text-right">
+                    {printSettings.skuColWidthPx}px
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Row 3: Column Visibility & Formatting Toggles */}
+            <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200/70">
+              <span className="font-semibold text-slate-700">Columns:</span>
+              {(
+                [
+                  ['showVehCol', 'Vehicle No'],
+                  ['showRouteCol', 'Route'],
+                  ['showAgCol', 'AG No'],
+                  ['showDrCol', 'DR Code'],
+                  ['showSoCol', 'Sales Order'],
+                  ['showSoDateCol', 'SO Date'],
+                  ['showDistChCol', 'Dist. Chl'],
+                  ['showPlantCode', 'Plant'],
+                  ['showLineItemNo', 'Line Item #'],
+                  ['showRemarkCol', 'Remark'],
+                ] as const
+              ).map(([field, label]) => (
+                <button
+                  key={field}
+                  type="button"
+                  onClick={() =>
+                    setPrintSettings((p) => ({ ...p, [field]: !p[field] }))
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border font-semibold transition-colors ${
+                    printSettings[field]
+                      ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                      : 'bg-white text-slate-500 border-slate-300 hover:bg-slate-50'
+                  }`}
+                >
+                  <span>
+                    {label}: {printSettings[field] ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              ))}
+
+              <span className="h-4 w-px bg-slate-300 mx-0.5 hidden sm:inline-block" aria-hidden="true" />
+
+              <label className="inline-flex items-center gap-1 cursor-pointer bg-white px-2 py-0.5 rounded border border-slate-300 font-medium">
+                <input
+                  type="checkbox"
+                  checked={printSettings.boldDataNumbers}
+                  onChange={(e) =>
+                    setPrintSettings((p) => ({ ...p, boldDataNumbers: e.target.checked }))
+                  }
+                  className="rounded border-slate-300 text-blue-700"
+                />
+                <span>Bold Qty Numbers</span>
+              </label>
+
+              <label className="inline-flex items-center gap-1 cursor-pointer bg-white px-2 py-0.5 rounded border border-slate-300 font-medium">
+                <input
+                  type="checkbox"
+                  checked={printSettings.bwHighContrast}
+                  onChange={(e) =>
+                    setPrintSettings((p) => ({ ...p, bwHighContrast: e.target.checked }))
+                  }
+                  className="rounded border-slate-300 text-blue-700"
+                />
+                <span>B&amp;W High-Contrast Ink Saver</span>
+              </label>
+            </div>
+          </div>
+        )}
+
+        {!toolsCollapsed && (
+          <>
+            {/* Strip 2: Edit, Party Additions & SAP / Clipboard Copy Tools */}
+            <div className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5 text-[11px]">
+              {!matrix.isMultiDemand && onUpdateDemandHeader && (
+                <button
+                  type="button"
+                  disabled={isDemandLocked}
+                  onClick={toggleHeaderEditBar}
+                  title="Edit Vehicle No, Route, Date/Time, Plan Channel & POS Code [Alt+Shift+H]"
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border transition-colors whitespace-nowrap disabled:opacity-45 ${
+                    showHeaderEditBar
+                      ? 'bg-blue-700 text-white border-blue-700'
+                      : 'bg-blue-50 text-blue-900 border-blue-300 hover:bg-blue-100'
+                  }`}
+                >
+                  <Pencil className="w-3 h-3" />
+                  Edit Header
+                </button>
+              )}
+              {!matrix.isMultiDemand && (
+                <>
+                  <button
+                    type="button"
+                    disabled={isDemandLocked}
+                    onClick={() => setShowAddPartyBar((v) => !v)}
+                    title="Add Skipped Agency inline [Alt+Shift+4]"
+                    className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border whitespace-nowrap disabled:opacity-45 ${
+                      showAddPartyBar
+                        ? 'bg-blue-50 text-blue-800 border-blue-300'
+                        : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Plus className="w-3 h-3" />
+                    Add Skipped Agency
+                  </button>
+                  {onOpenSkippedDrawer && (
+                    <button
+                      type="button"
+                      disabled={isDemandLocked}
+                      onClick={onOpenSkippedDrawer}
+                      title="Open Fast Search & Multi-Select Skipped Orders Drawer [Ctrl+Alt+S]"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded whitespace-nowrap disabled:opacity-45"
+                    >
+                      <Plus className="w-3 h-3" />
+                      Fast Skipped
+                      <kbd className="hidden xl:inline px-1 text-[9px] font-mono-num bg-white border border-amber-200 rounded">
+                        Ctrl+Alt+S
+                      </kbd>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    disabled={isDemandLocked}
+                    onClick={onOpenManualModal}
+                    title="Add Manual Line / POS Order [Alt+M]"
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded whitespace-nowrap disabled:opacity-45"
+                  >
+                    <Plus className="w-3 h-3" />
+                    Manual Line / POS
+                  </button>
+                  {onOpenManualExcelModal && (
+                    <button
+                      type="button"
+                      disabled={isDemandLocked}
+                      onClick={onOpenManualExcelModal}
+                      title="Upload Manual Excel (FG500014) [Alt+X]"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded whitespace-nowrap disabled:opacity-45"
+                    >
+                      <FileSpreadsheet className="w-3 h-3" />
+                      + Manual Excel
+                    </button>
+                  )}
+                  {!editingVehicle ? (
+                    <button
+                      type="button"
+                      disabled={isDemandLocked}
+                      onClick={() => {
+                        setVehicleDraft(matrix.vehicleNo);
+                        setEditingVehicle(true);
+                      }}
+                      title="Rename Gaadi No [Alt+Shift+6]"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap disabled:opacity-45"
+                    >
+                      <Pencil className="w-3 h-3 text-slate-500" />
+                      Change Gaadi
+                    </button>
+                  ) : (
+                    <form
+                      className="inline-flex items-center gap-1"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const trimmed = vehicleDraft.trim().toUpperCase();
+                        if (trimmed && trimmed !== matrix.vehicleNo) {
+                          onRenameVehicleNo(trimmed);
+                        }
+                        setEditingVehicle(false);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        list="dv-known-vehicles"
+                        autoFocus
+                        value={vehicleDraft}
+                        onChange={(e) => setVehicleDraft(e.target.value.toUpperCase())}
+                        placeholder="New Gaadi No"
+                        className="px-2 py-0.5 text-[11px] font-mono-num uppercase border border-blue-400 rounded w-32 bg-white"
+                      />
+                      <button
+                        type="submit"
+                        className="px-2 py-0.5 text-[11px] font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded"
+                      >
+                        OK
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEditingVehicle(false)}
+                        className="px-1.5 py-0.5 text-[11px] text-slate-600 hover:text-slate-900"
+                      >
+                        ×
+                      </button>
+                    </form>
+                  )}
+                  {onSaveMilkRunTemplate && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTemplateNameDraft(`${matrix.route || 'MIX'} Weekly Run`);
+                        setShowTemplateBar((v) => !v);
+                      }}
+                      title="Save Weekly Milk-Run Template [Ctrl+Alt+M]"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap"
+                    >
+                      <BookmarkPlus className="w-3 h-3 text-teal-700" />
+                      Save Template
+                    </button>
+                  )}
+                  {onOpenMasterSheet && (
+                    <button
+                      type="button"
+                      onClick={onOpenMasterSheet}
+                      title="Open Vehicle & DR/Agency/Route Master Sheet [Ctrl+Alt+V]"
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded whitespace-nowrap"
+                    >
+                      <Truck className="w-3 h-3" />
+                      Master Sheet
+                    </button>
+                  )}
+                </>
+              )}
+              <button
+                type="button"
+                onClick={onOpenRowWise}
+                title="Open Row-Wise Demand sheet [Alt+5]"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded whitespace-nowrap"
+              >
+                <List className="w-3 h-3" />
+                Row-Wise
+              </button>
+
+              <span className="h-4 w-px bg-slate-200 mx-0.5 hidden sm:inline-block" aria-hidden="true" />
+
+              <QuickCopyButton
+                getText={() => uniqueSalesOrders.join('\n')}
+                label={`Copy SOs (${uniqueSalesOrders.length})`}
+                copiedLabel={`Copied ${uniqueSalesOrders.length} SOs`}
+                toastLabel={`Sales Orders (${uniqueSalesOrders.length})`}
+                title="Copy all unique Sales Orders [Alt+C]"
+                disabled={uniqueSalesOrders.length === 0}
+                tone="amber"
+                shortcutHint="Alt+C"
+                onCopied={() => markSalesOrdersCopied(uniqueSalesOrders)}
+              />
+              <QuickCopyButton
+                getText={() => uniqueDrCodes.join('\n')}
+                label={`Copy DRs (${uniqueDrCodes.length})`}
+                copiedLabel={`Copied ${uniqueDrCodes.length} DRs`}
+                toastLabel={`DR Codes (${uniqueDrCodes.length})`}
+                title="Copy all unique DR Codes [Alt+Shift+K]"
+                disabled={uniqueDrCodes.length === 0}
+                tone="blue"
+                shortcutHint="Alt+⇧+K"
+              />
+              <QuickCopyButton
+                getText={buildMatrixTsv}
+                label="Copy Matrix TSV"
+                copiedLabel="Matrix Copied"
+                toastLabel="Demand Matrix (Excel TSV)"
+                title="Copy full demand matrix table for Excel"
+              />
+              <QuickCopyButton
+                getText={() => buildSapVl01nGridText(matrix, materialSlocs)}
+                label="VL01N Grid"
+                copiedLabel="VL01N Copied"
+                toastLabel="SAP VL01N Grid"
+                title="Copy SO + Material + Qty + SLoc TSV grid [Alt+Shift+L]"
+                tone="blue"
+                shortcutHint="Alt+⇧+L"
+              />
+              <button
+                type="button"
+                onClick={handleDownloadSapVbs}
+                title="Download SAP GUI .vbs script [Alt+Shift+X]"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded whitespace-nowrap"
+              >
+                <Download className="w-3 h-3 text-indigo-700" />
+                SAP .vbs
+              </button>
+            </div>
+
+            {/* Strip 3: Dock Stage, Capacity/Pack, Driver/Kanta, Challans, Truck Resize & WhatsApp */}
+            <div className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5 text-[11px]">
+              {!matrix.isMultiDemand && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowGatePassBar((v) => !v)}
+                    className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border whitespace-nowrap ${
+                      showGatePassBar
+                        ? 'bg-emerald-700 text-white border-emerald-700'
+                        : 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                    }`}
+                  >
+                    <Truck className="w-3 h-3" />
+                    Driver / Kanta / Freight
+                  </button>
+
+                  <div className="inline-flex flex-wrap items-center gap-0.5 bg-slate-50 border border-slate-200 rounded p-0.5">
+                    {DOCK_STAGES.map((st) => {
+                      const currentStage = logisticsMeta?.dockStage || 'PLANNED';
+                      const active = currentStage === st.id;
+                      const activeClassByStage: Record<DockStageId, string> = {
+                        PLANNED: 'bg-slate-800 text-white',
+                        GATE_IN: 'bg-sky-700 text-white',
+                        LOADING: 'bg-blue-700 text-white',
+                        KANTA: 'bg-amber-600 text-white',
+                        OUT: 'bg-emerald-700 text-white',
+                      };
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => {
+                            if (
+                              st.id === 'OUT' &&
+                              kantaNetMt > 0 &&
+                              Math.abs(kantaVarianceKg) > 250 &&
+                              !(logisticsMeta?.kantaOverrideReason || '').trim()
+                            ) {
+                              playSoundFx('alert_warn');
+                              setKantaGuardWarning(
+                                `Kanta Gate Lock: Net Weight variance ${
+                                  kantaVarianceKg > 0 ? `+${kantaVarianceKg}` : kantaVarianceKg
+                                } kg (> ±250 kg). Override Reason likhkar hi Gaadi OUT karein!`
+                              );
+                              setShowGatePassBar(true);
+                              return;
+                            }
+                            setKantaGuardWarning('');
+                            if (st.id === 'KANTA') {
+                              setShowGatePassBar(true);
+                            }
+                            playSoundFx(st.id === 'OUT' ? 'obd_done' : 'scanner_beep');
+                            onUpdateLogisticsMeta(matrix.demandId, {
+                              dockStage: st.id,
+                              stageUpdatedAt: new Date().toISOString(),
+                            });
+                          }}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors whitespace-nowrap ${
+                            active
+                              ? activeClassByStage[st.id]
+                              : 'text-slate-600 hover:bg-slate-200/70'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      );
+                    })}
+                    {dockElapsedLabel && (
+                      <span className="inline-flex items-center gap-0.5 px-1.5 text-[10px] font-mono-num text-slate-500">
+                        <Clock className="w-2.5 h-2.5" />
+                        {dockElapsedLabel}
+                      </span>
+                    )}
+                  </div>
+
+                  <label className="inline-flex items-center gap-1 text-slate-600">
+                    <span>Cap:</span>
+                    <select
+                      aria-label="Truck capacity in Metric Tons"
+                      disabled={isDemandLocked}
+                      value={logisticsMeta?.truckCapacityMt || 0}
+                      onChange={(e) =>
+                        onUpdateLogisticsMeta(matrix.demandId, {
+                          truckCapacityMt: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="px-1.5 py-0.5 text-[11px] font-mono-num bg-white border border-slate-300 rounded disabled:opacity-50"
+                    >
+                      {TRUCK_CAPACITY_PRESETS.map((mt) => (
+                        <option key={mt} value={mt}>
+                          {mt === 0 ? 'No Limit' : `${mt} MT`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-slate-600">
+                    <span>Bags:</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step={10}
+                      disabled={isDemandLocked}
+                      value={logisticsMeta?.maxBags || 0}
+                      onChange={(e) =>
+                        onUpdateLogisticsMeta(matrix.demandId, {
+                          maxBags: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                      className="w-14 px-1.5 py-0.5 text-[11px] font-mono-num bg-white border border-slate-300 rounded disabled:opacity-50"
+                    />
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-slate-600">
+                    <span>Pack:</span>
+                    <select
+                      disabled={isDemandLocked}
+                      value={defaultBagWeightKg}
+                      onChange={(e) => onChangeDefaultBagWeightKg(Number(e.target.value) || 50)}
+                      className="px-1.5 py-0.5 text-[11px] font-mono-num bg-white border border-slate-300 rounded disabled:opacity-50"
+                    >
+                      {[10, 20, 25, 40, 45, 50, 100].map((kg) => (
+                        <option key={kg} value={kg}>
+                          {kg}kg
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="inline-flex items-center gap-1 cursor-pointer px-1.5 py-0.5 rounded border border-amber-200 bg-amber-50 text-amber-900 font-medium whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      disabled={isDemandLocked}
+                      checked={Boolean(logisticsMeta?.holdForMillBatch)}
+                      onChange={(e) =>
+                        onUpdateLogisticsMeta(matrix.demandId, {
+                          holdForMillBatch: e.target.checked,
+                        })
+                      }
+                      className="rounded border-amber-400 text-amber-700"
+                    />
+                    <Factory className="w-3 h-3 text-amber-700" />
+                    <span>Hold Mill</span>
+                  </label>
+                  {logisticsMeta?.holdForMillBatch && (
+                    <input
+                      type="text"
+                      disabled={isDemandLocked}
+                      value={logisticsMeta?.holdMillEta || ''}
+                      onChange={(e) =>
+                        onUpdateLogisticsMeta(matrix.demandId, { holdMillEta: e.target.value })
+                      }
+                      placeholder="ETA 15:30"
+                      className="px-1.5 py-0.5 text-[11px] font-mono-num border border-amber-300 rounded w-20 bg-white"
+                    />
+                  )}
+                </>
+              )}
+
+              {onOpenReverseLoading && (
+                <button
+                  type="button"
+                  onClick={onOpenReverseLoading}
+                  title="LIFO Reverse Loading Slip [Alt+F]"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded whitespace-nowrap"
+                >
+                  <Layers className="w-3 h-3 text-amber-700" />
+                  LIFO Slip
+                </button>
+              )}
+              {onOpenLoadingSequence && (
+                <button
+                  type="button"
+                  onClick={onOpenLoadingSequence}
+                  title="Open Truck Loading Sequence & Bay Planner with Autofit Print [Ctrl+Alt+J]"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 rounded whitespace-nowrap"
+                >
+                  <Layers className="w-3 h-3 text-sky-700" />
+                  Bay Sequence
+                </button>
+              )}
+              {onOpenA5Challan && (
+                <button
+                  type="button"
+                  onClick={onOpenA5Challan}
+                  title="A5 Driver Gate Challan [Alt+T]"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded whitespace-nowrap"
+                >
+                  <QrCode className="w-3 h-3 text-blue-700" />
+                  A5 Challan
+                </button>
+              )}
+              {onOpenBatchChallan && (
+                <button
+                  type="button"
+                  onClick={onOpenBatchChallan}
+                  title="Print Batch A5 Driver Gate Challans [Alt+Shift+A]"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded whitespace-nowrap"
+                >
+                  <Printer className="w-3 h-3 text-slate-700" />
+                  Batch A5
+                </button>
+              )}
+              {!matrix.isMultiDemand && onOpenThermalSlip && (
+                <button
+                  type="button"
+                  onClick={onOpenThermalSlip}
+                  title="80mm Thermal Gate Token & Bag-Bundle Tag Print"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded whitespace-nowrap"
+                >
+                  <Receipt className="w-3 h-3 text-emerald-700" />
+                  80mm Slip
+                </button>
+              )}
+              {!matrix.isMultiDemand && onOpenBillingChallan && (
+                <button
+                  type="button"
+                  onClick={onOpenBillingChallan}
+                  title="Generate Rule 55 Delivery Challan or GST / Billing Invoice PDF"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded whitespace-nowrap"
+                >
+                  <FileText className="w-3 h-3 text-blue-700" />
+                  Challan / Bill
+                </button>
+              )}
+              {onOpenBrandStudio && (
+                <button
+                  type="button"
+                  onClick={onOpenBrandStudio}
+                  title="App Name, Firm Profile, Digital Stamp & Signature"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-indigo-900 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded whitespace-nowrap"
+                >
+                  <Stamp className="w-3 h-3 text-indigo-700" />
+                  Stamp / Brand
+                </button>
+              )}
+              {!matrix.isMultiDemand && onOpenTruckBalancer && (
+                <button
+                  type="button"
+                  onClick={onOpenTruckBalancer}
+                  title="Side-by-Side 2-Truck Load Balancer"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded whitespace-nowrap"
+                >
+                  <ArrowRightLeft className="w-3 h-3" />
+                  2-Truck Balance
+                </button>
+              )}
+              {!matrix.isMultiDemand && onOpenDowngradeModal && (
+                <button
+                  type="button"
+                  disabled={isDemandLocked}
+                  onClick={onOpenDowngradeModal}
+                  title="Resize / Split Truck [Alt+Shift+R]"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded whitespace-nowrap disabled:opacity-45"
+                >
+                  <Scale className="w-3 h-3" />
+                  Resize Truck
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleCopySlip}
+                title="Copy WhatsApp Dispatch Slip [Alt+Shift+Y]"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap"
+              >
+                {copiedSlip ? (
+                  <Check className="w-3 h-3 text-emerald-600" />
+                ) : (
+                  <MessageSquareText className="w-3 h-3 text-emerald-700" />
+                )}
+                {copiedSlip ? 'Copied' : 'WA Slip'}
+              </button>
+              {whatsAppDispatchUrl && (
+                <a
+                  href={whatsAppDispatchUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded whitespace-nowrap"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  WhatsApp
+                </a>
+              )}
+              <button
+                type="button"
+                onClick={() => void handleCopyPartyDispatchUpdate()}
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 rounded whitespace-nowrap"
+              >
+                {copiedPartyUpdate ? (
+                  <Check className="w-3 h-3 text-emerald-600" />
+                ) : (
+                  <Send className="w-3 h-3 text-sky-700" />
+                )}
+                {copiedPartyUpdate ? 'Party Update Copied' : 'Party Update'}
+              </button>
+            </div>
+        {!matrix.isMultiDemand && !toolsCollapsed && (
+          <div className="pt-1 border-t border-slate-100">
+            <TruckStageTrack
+              compact
+              stage={logisticsMeta?.dockStage || 'PLANNED'}
+              onSelectStage={(nextStage) => {
+                if (
+                  nextStage === 'OUT' &&
+                  kantaNetMt > 0 &&
+                  Math.abs(kantaVarianceKg) > 250 &&
+                  !(logisticsMeta?.kantaOverrideReason || '').trim()
+                ) {
+                  playSoundFx('alert_warn');
+                  setKantaGuardWarning(
+                    `Kanta Gate Lock: Net Weight variance ${
+                      kantaVarianceKg > 0 ? `+${kantaVarianceKg}` : kantaVarianceKg
+                    } kg (> ±250 kg). Override Reason likhkar hi Gaadi OUT karein!`
+                  );
+                  setShowGatePassBar(true);
+                  return;
+                }
+                setKantaGuardWarning('');
+                if (nextStage === 'KANTA') {
+                  setShowGatePassBar(true);
+                }
+                playSoundFx(nextStage === 'OUT' ? 'obd_done' : 'scanner_beep');
+                onUpdateLogisticsMeta(matrix.demandId, {
+                  dockStage: nextStage,
+                  stageUpdatedAt: new Date().toISOString(),
+                });
+              }}
+            />
+          </div>
+        )}
+          </>
+        )}
+
+        {/* Short FG Variant Rationing & Borrow Actions (Always directly visible when shortage exists) */}
+        {!matrix.isMultiDemand && shortVariantsOnly.length > 0 && (
+          <div className="gd-radar-pulse pt-1.5 border-t border-amber-200 flex flex-wrap items-center justify-between gap-2 text-[11px] bg-amber-50/80 -mx-3 px-3 py-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-amber-950 font-medium">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+              <span>
+                <strong>{shortVariantsOnly.length} SKU Short in FG:</strong>{' '}
+                {shortVariantsOnly
+                  .slice(0, 3)
+                  .map((v) => `${v.productDescription} (−${v.shortageQty})`)
+                  .join(', ')}
+                {shortVariantsOnly.length > 3 ? ` +${shortVariantsOnly.length - 3} more` : ''}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onApplyFairRationing && (
+                <button
+                  type="button"
+                  disabled={isDemandLocked}
+                  onClick={() => onApplyFairRationing(shortVariantsOnly)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-950 bg-amber-200 hover:bg-amber-300 border border-amber-400 rounded whitespace-nowrap disabled:opacity-45"
+                >
+                  <Scale className="w-3 h-3" />
+                  Fair Ration ({shortVariantsOnly.length} Short)
+                </button>
+              )}
+              {onOpenBorrowStockModal && (
+                <button
+                  type="button"
+                  disabled={isDemandLocked}
+                  onClick={onOpenBorrowStockModal}
+                  title="Borrow / Swap Stock from another planned truck [Alt+Shift+O]"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-300 rounded whitespace-nowrap disabled:opacity-45"
+                >
+                  <ArrowRightLeft className="w-3 h-3" />
+                  Borrow / Swap Stock
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Full Header Details Editor (Vehicle No, Route, Date/Time, Plan Channel, POS Code) */}
+        {!matrix.isMultiDemand && showHeaderEditBar && onUpdateDemandHeader && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              const parsedIso = hdrDateTimeDraft
+                ? new Date(hdrDateTimeDraft).toISOString()
+                : matrix.dateTime;
+              onUpdateDemandHeader({
+                vehicleNo: hdrVehicleDraft.trim().toUpperCase() || matrix.vehicleNo,
+                route: hdrRouteDraft.trim().toUpperCase(),
+                dateTime: parsedIso,
+                planChannel: hdrChannelDraft,
+                posCode: hdrChannelDraft === 'POS' ? hdrPosDraft.trim().toUpperCase() : '',
+                applyRouteToRows: hdrApplyRouteRows,
+              });
+              toggleHeaderEditBar();
+            }}
+            className="pt-2.5 border-t border-blue-200 bg-blue-50/70 -mx-3 px-3 py-3 space-y-2.5 text-xs"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-blue-950 flex items-center gap-1.5">
+                <Pencil className="w-3.5 h-3.5 text-blue-700" />
+                <span>
+                  Edit Demand Header Details —{' '}
+                  <span className="font-mono-num">{matrix.demandId}</span> ({matrix.colorCode})
+                </span>
+              </div>
+              <label className="inline-flex items-center gap-1.5 text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={hdrApplyRouteRows}
+                  onChange={(e) => setHdrApplyRouteRows(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                />
+                <span>Also update Route across all {matrix.rows.length} rows</span>
+              </label>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Vehicle No
+                </label>
+                <input
+                  type="text"
+                  list="dv-known-vehicles"
+                  value={hdrVehicleDraft}
+                  onChange={(e) => setHdrVehicleDraft(e.target.value.toUpperCase())}
+                  placeholder="HR38AB1234"
+                  className="w-full px-2.5 py-1.5 text-xs font-mono-num uppercase bg-white border border-blue-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Route
+                </label>
+                <input
+                  type="text"
+                  value={hdrRouteDraft}
+                  onChange={(e) => setHdrRouteDraft(e.target.value.toUpperCase())}
+                  placeholder="R01 / MIX / ALL"
+                  className="w-full px-2.5 py-1.5 text-xs font-mono-num uppercase bg-white border border-blue-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Demand Date &amp; Time
+                </label>
+                <input
+                  type="datetime-local"
+                  value={hdrDateTimeDraft}
+                  onChange={(e) => setHdrDateTimeDraft(e.target.value)}
+                  className="w-full px-2.5 py-1.5 text-xs font-mono-num bg-white border border-blue-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  Plan Channel
+                </label>
+                <select
+                  value={hdrChannelDraft}
+                  onChange={(e) => setHdrChannelDraft(e.target.value as DispatchChannel)}
+                  className="w-full px-2.5 py-1.5 text-xs bg-white border border-blue-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                >
+                  <option value="STANDARD">STANDARD</option>
+                  <option value="OPEN_MARKET">OPEN MARKET</option>
+                  <option value="POS">POS COUNTER</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-700 mb-1">
+                  POS / Counter Code
+                </label>
+                <input
+                  type="text"
+                  disabled={hdrChannelDraft !== 'POS'}
+                  value={hdrPosDraft}
+                  onChange={(e) => setHdrPosDraft(e.target.value.toUpperCase())}
+                  placeholder={hdrChannelDraft === 'POS' ? 'e.g. POS-01' : 'Only for POS'}
+                  className="w-full px-2.5 py-1.5 text-xs font-mono-num uppercase bg-white border border-blue-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:bg-slate-100 disabled:text-slate-400"
+                />
+              </div>
+            </div>
+            <div className="flex items-center gap-2 pt-0.5">
+              <button
+                type="submit"
+                disabled={isDemandLocked}
+                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50"
+              >
+                Apply Header Changes
+              </button>
+              <button
+                type="button"
+                onClick={toggleHeaderEditBar}
+                className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-300 rounded-md"
+              >
+                Cancel
+              </button>
+            </div>
+          </form>
+        )}
 
         {/* Save Weekly Milk-Run Template inline prompt */}
         {!matrix.isMultiDemand && showTemplateBar && onSaveMilkRunTemplate && (
@@ -1786,7 +4581,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               onSaveMilkRunTemplate(templateNameDraft.trim());
               setShowTemplateBar(false);
             }}
-            className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs bg-teal-50/50 -mx-4 px-4 py-2"
+            className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs bg-teal-50/50 -mx-3 px-3 py-2"
           >
             <span className="font-semibold text-teal-900">Save Milk-Run Template:</span>
             <input
@@ -1813,9 +4608,9 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
         )}
 
         {!matrix.isMultiDemand && isDemandLocked && (
-          <div className="p-2.5 rounded-md bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
+          <div className="p-2 rounded-md bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950">
             <div className="flex items-center gap-2 font-medium">
-              <Lock className="w-4 h-4 text-amber-700 shrink-0" />
+              <Lock className="w-3.5 h-3.5 text-amber-700 shrink-0" />
               <span>
                 <strong>Demand Edit-Locked:</strong>{' '}
                 {demandArchiveMeta.isPunched
@@ -1823,7 +4618,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                   : logisticsMeta?.dockStage === 'OUT'
                   ? 'Truck Dispatched Gate OUT'
                   : 'Manually locked by operator'}{' '}
-                — quantities, rows &amp; vehicle edits blocked to avoid SAP mismatch.
+                — quantities, rows &amp; vehicle edits blocked.
               </span>
             </div>
             <button
@@ -1838,251 +4633,15 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-900 bg-white border border-amber-300 hover:bg-amber-100 rounded"
             >
               <Unlock className="w-3 h-3" />
-              Unlock to Edit
+              Unlock
             </button>
           </div>
         )}
 
-        {/* Truck Weight (MT), Body Bag Space & Short-Stock Recovery Bar */}
-        <div
-          className={`pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs ${
-            weightSummary.isOverloaded || isBagSpaceOverloaded
-              ? 'bg-red-50/70 -mx-4 px-4 py-2.5 border-y border-red-200'
-              : ''
-          }`}
-        >
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900">
-              <Scale
-                className={`w-3.5 h-3.5 ${
-                  weightSummary.isOverloaded || isBagSpaceOverloaded ? 'text-red-600' : 'text-blue-700'
-                }`}
-              />
-              Load Weight:
-              <span
-                className={`font-mono-num ${
-                  weightSummary.isOverloaded ? 'text-red-700 font-bold' : 'text-slate-900'
-                }`}
-              >
-                {weightSummary.totalBags.toLocaleString()} units · {weightSummary.totalMt.toFixed(2)} MT
-              </span>
-            </span>
-            {weightSummary.capacityMt > 0 && (
-              <span
-                className={`font-mono-num font-medium ${
-                  weightSummary.isOverloaded
-                    ? 'text-red-700 font-bold'
-                    : weightSummary.utilizationPct >= 90
-                    ? 'text-amber-700'
-                    : 'text-emerald-700'
-                }`}
-              >
-                {weightSummary.isOverloaded
-                  ? `OVERLOAD +${weightSummary.overloadMt.toFixed(2)} MT (${weightSummary.utilizationPct}%)`
-                  : `${weightSummary.utilizationPct}% of ${weightSummary.capacityMt} MT`}
-              </span>
-            )}
-            {maxBagsLimit > 0 && (
-              <span
-                className={`font-mono-num font-medium ${
-                  isBagSpaceOverloaded ? 'text-red-700 font-bold' : 'text-slate-600'
-                }`}
-              >
-                · Body: {weightSummary.totalBags}/{maxBagsLimit} bags
-                {isBagSpaceOverloaded ? ` (+${weightSummary.totalBags - maxBagsLimit} OVER)` : ''}
-              </span>
-            )}
-            {kantaNetMt > 0 && (
-              <span
-                className={`font-mono-num font-semibold px-2 py-0.5 rounded border ${
-                  Math.abs(kantaVarianceKg) > 100
-                    ? 'bg-amber-50 border-amber-300 text-amber-900'
-                    : 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                }`}
-              >
-                Kanta: {kantaNetMt.toFixed(2)} MT ({kantaVarianceKg >= 0 ? '+' : ''}
-                {kantaVarianceKg} kg / {kantaVarianceBags >= 0 ? '+' : ''}
-                {kantaVarianceBags} bags)
-              </span>
-            )}
-          </div>
-
-          {!matrix.isMultiDemand && (
-            <div className="flex flex-wrap items-center gap-2.5">
-              {shortVariantsOnly.length > 0 && onApplyFairRationing && (
-                <button
-                  type="button"
-                  disabled={isDemandLocked}
-                  onClick={() => onApplyFairRationing(shortVariantsOnly)}
-                  title="Proportionally scale short SKUs across dealers so total fits ready FG Stock & log reductions in Partial Materials"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-900 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded disabled:opacity-45 disabled:cursor-not-allowed"
-                >
-                  <Scale className="w-3 h-3" />
-                  Fair Ration ({shortVariantsOnly.length} Short)
-                </button>
-              )}
-              {shortVariantsOnly.length > 0 && onOpenBorrowStockModal && (
-                <button
-                  type="button"
-                  disabled={isDemandLocked}
-                  onClick={onOpenBorrowStockModal}
-                  title="Borrow/Swap short material from another un-punched demand"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 hover:bg-blue-100 border border-blue-300 rounded disabled:opacity-45 disabled:cursor-not-allowed"
-                >
-                  <ArrowRightLeft className="w-3 h-3" />
-                  Borrow / Swap Stock
-                </button>
-              )}
-              <label className="inline-flex items-center gap-1.5 text-slate-600">
-                <span>Cap:</span>
-                <select
-                  aria-label="Truck capacity in Metric Tons"
-                  disabled={isDemandLocked}
-                  value={logisticsMeta?.truckCapacityMt || 0}
-                  onChange={(e) =>
-                    onUpdateLogisticsMeta(matrix.demandId, {
-                      truckCapacityMt: Math.max(0, Number(e.target.value) || 0),
-                    })
-                  }
-                  className="px-2 py-1 text-xs font-mono-num bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {TRUCK_CAPACITY_PRESETS.map((mt) => (
-                    <option key={mt} value={mt}>
-                      {mt === 0 ? 'No MT Limit' : `${mt} MT`}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="inline-flex items-center gap-1.5 text-slate-600">
-                <span>Max Bags:</span>
-                <input
-                  type="number"
-                  min={0}
-                  step={10}
-                  disabled={isDemandLocked}
-                  aria-label="Truck body max bags capacity"
-                  value={logisticsMeta?.maxBags || 0}
-                  onChange={(e) =>
-                    onUpdateLogisticsMeta(matrix.demandId, {
-                      maxBags: Math.max(0, Number(e.target.value) || 0),
-                    })
-                  }
-                  className="w-16 px-2 py-1 text-xs font-mono-num bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
-                />
-              </label>
-
-              <label className="inline-flex items-center gap-1.5 text-slate-600">
-                <span>Pack:</span>
-                <select
-                  aria-label="Default unit weight in kg"
-                  disabled={isDemandLocked}
-                  value={defaultBagWeightKg}
-                  onChange={(e) => onChangeDefaultBagWeightKg(Number(e.target.value) || 50)}
-                  className="px-2 py-1 text-xs font-mono-num bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600 disabled:opacity-50 disabled:cursor-not-allowed"
-                >
-                  {[10, 20, 25, 40, 45, 50, 100].map((kg) => (
-                    <option key={kg} value={kg}>
-                      {kg} kg
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
-          )}
-        </div>
-
-        {/* Godown Dock Stage & Mill Pipeline Hold Strip */}
-        {!matrix.isMultiDemand && (
-          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-600 mr-1">
-                <Clock className="w-3.5 h-3.5 text-slate-500" />
-                Dock Stage:
-              </span>
-              {DOCK_STAGES.map((st) => {
-                const currentStage = logisticsMeta?.dockStage || 'PLANNED';
-                const active = currentStage === st.id;
-                return (
-                  <button
-                    key={st.id}
-                    type="button"
-                    onClick={() => {
-                      if (
-                        st.id === 'OUT' &&
-                        kantaNetMt > 0 &&
-                        Math.abs(kantaVarianceKg) > 250 &&
-                        !(logisticsMeta?.kantaOverrideReason || '').trim()
-                      ) {
-                        setKantaGuardWarning(
-                          `Kanta Gate Lock: Net Weight variance ${
-                            kantaVarianceKg > 0 ? `+${kantaVarianceKg}` : kantaVarianceKg
-                          } kg (> ±250 kg). Override Reason likhkar hi Gaadi OUT karein!`
-                        );
-                        setShowGatePassBar(true);
-                        return;
-                      }
-                      setKantaGuardWarning('');
-                      onUpdateLogisticsMeta(matrix.demandId, {
-                        dockStage: st.id,
-                        stageUpdatedAt: new Date().toISOString(),
-                      });
-                    }}
-                    className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors ${
-                      active
-                        ? st.id === 'OUT'
-                          ? 'bg-emerald-700 text-white border-emerald-700'
-                          : 'bg-slate-900 text-white border-slate-900'
-                        : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-                    }`}
-                  >
-                    {st.label}
-                  </button>
-                );
-              })}
-              {dockElapsedLabel && (
-                <span className="ml-1 px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-mono-num text-[11px]">
-                  Detention: {dockElapsedLabel}
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer px-2.5 py-1 rounded border border-amber-200 bg-amber-50/70 text-amber-900 font-medium">
-                <input
-                  type="checkbox"
-                  disabled={isDemandLocked}
-                  checked={Boolean(logisticsMeta?.holdForMillBatch)}
-                  onChange={(e) =>
-                    onUpdateLogisticsMeta(matrix.demandId, {
-                      holdForMillBatch: e.target.checked,
-                    })
-                  }
-                  className="rounded border-amber-400 text-amber-700 disabled:opacity-50"
-                />
-                <Factory className="w-3.5 h-3.5 text-amber-700" />
-                <span>Hold for Mill Batch</span>
-              </label>
-              {logisticsMeta?.holdForMillBatch && (
-                <input
-                  type="text"
-                  disabled={isDemandLocked}
-                  value={logisticsMeta?.holdMillEta || ''}
-                  onChange={(e) =>
-                    onUpdateLogisticsMeta(matrix.demandId, { holdMillEta: e.target.value })
-                  }
-                  placeholder="Mill Batch ETA (e.g. 15:30)"
-                  className="px-2.5 py-1 text-xs font-mono-num border border-amber-300 rounded w-44 bg-white disabled:opacity-50"
-                />
-              )}
-            </div>
-          </div>
-        )}
-
         {!matrix.isMultiDemand && (kantaGuardWarning || (kantaNetMt > 0 && Math.abs(kantaVarianceKg) > 250)) && (
-          <div className="p-2.5 rounded-md bg-red-50 border border-red-300 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="p-2 rounded-md bg-red-50 border border-red-300 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="text-red-900 font-medium">
-              <strong>Kanta Misload Guard Alert:</strong>{' '}
+              <strong>Kanta Guard Alert:</strong>{' '}
               {kantaGuardWarning ||
                 `Planned (${weightSummary.totalMt.toFixed(2)} MT) vs Kanta (${kantaNetMt.toFixed(
                   2
@@ -2096,133 +4655,14 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 onUpdateLogisticsMeta(matrix.demandId, { kantaOverrideReason: e.target.value });
                 if (e.target.value.trim()) setKantaGuardWarning('');
               }}
-              placeholder="Override reason for Kanta variance (e.g. Bag moisture/recheck OK)"
-              className="px-2.5 py-1 border border-red-300 rounded bg-white text-xs min-w-[260px] flex-1 max-w-sm"
+              placeholder="Override reason for Kanta variance"
+              className="px-2.5 py-1 border border-red-300 rounded bg-white text-xs min-w-[220px] flex-1 max-w-sm"
             />
           </div>
         )}
 
-        {/* Secondary Dispatch Tools: + Add Party, Driver/Gate Pass Details & Change Gaadi No */}
-        {!matrix.isMultiDemand && (
-          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                disabled={isDemandLocked}
-                onClick={() => setShowAddPartyBar((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed ${
-                  showAddPartyBar
-                    ? 'bg-blue-50 text-blue-800 border-blue-300'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add Skipped Agency / Order (Same Code)
-              </button>
-
-              <button
-                type="button"
-                disabled={isDemandLocked}
-                onClick={onOpenManualModal}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-800 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Manual / POS / Open Market
-              </button>
-
-              {onOpenManualExcelModal && (
-                <button
-                  type="button"
-                  disabled={isDemandLocked}
-                  onClick={onOpenManualExcelModal}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded-md transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
-                >
-                  <FileSpreadsheet className="w-3.5 h-3.5" />
-                  + Manual Excel
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => setShowGatePassBar((v) => !v)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
-                  showGatePassBar ||
-                  Boolean(
-                    logisticsMeta?.driverName ||
-                      logisticsMeta?.transporterName ||
-                      logisticsMeta?.lrChallanNo ||
-                      logisticsMeta?.kantaNetMt ||
-                      logisticsMeta?.freightAmount
-                  )
-                    ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                <Truck className="w-3.5 h-3.5" />
-                Driver / Kanta / Freight Details
-              </button>
-
-              {!editingVehicle ? (
-                <button
-                  type="button"
-                  disabled={isDemandLocked}
-                  onClick={() => {
-                    setVehicleDraft(matrix.vehicleNo);
-                    setEditingVehicle(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed"
-                >
-                  <Pencil className="w-3.5 h-3.5 text-slate-500" />
-                  Change Gaadi No ({matrix.vehicleNo})
-                </button>
-              ) : (
-                <form
-                  className="inline-flex items-center gap-1.5"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const trimmed = vehicleDraft.trim().toUpperCase();
-                    if (trimmed && trimmed !== matrix.vehicleNo) {
-                      onRenameVehicleNo(trimmed);
-                    }
-                    setEditingVehicle(false);
-                  }}
-                >
-                  <input
-                    type="text"
-                    autoFocus
-                    value={vehicleDraft}
-                    onChange={(e) => setVehicleDraft(e.target.value.toUpperCase())}
-                    placeholder="New Gaadi No"
-                    className="px-2.5 py-1 text-xs font-mono-num uppercase border border-blue-400 rounded-md w-36 focus:outline-none focus:ring-2 focus:ring-blue-600"
-                  />
-                  <button
-                    type="submit"
-                    className="px-2.5 py-1 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
-                  >
-                    Update
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setEditingVehicle(false)}
-                    className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900"
-                  >
-                    Cancel
-                  </button>
-                </form>
-              )}
-            </div>
-
-            <div className="text-xs text-slate-500 font-mono-num">
-              {matrix.rows.length} rows · {matrix.products.length} materials
-              {matrix.rows.length > 1 && selectedRows.size === 0
-                ? ' · tick checkboxes to split rows onto another truck'
-                : ''}
-            </div>
-          </div>
-        )}
-
         {!matrix.isMultiDemand && matrixUnderLoadTopups.length > 0 && (
-          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5 text-[11px] bg-emerald-50/70 -mx-4 px-4 py-2">
+          <div className="pt-1.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5 text-[11px] bg-emerald-50/70 -mx-3 px-3 py-1.5">
             <span className="font-semibold text-emerald-900">
               Under-Load Top-up ({(weightSummary.capacityMt - weightSummary.totalMt).toFixed(2)} MT free on {weightSummary.capacityMt}T):
             </span>
@@ -2258,6 +4698,8 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                     const estFreight =
                       entry.freightMode === 'PER_MT'
                         ? Math.round(entry.freightRate * weightSummary.totalMt)
+                        : entry.freightMode === 'PER_BAG'
+                        ? Math.round(entry.freightRate * 20 * weightSummary.totalMt)
                         : entry.freightRate;
                     onUpdateLogisticsMeta(matrix.demandId, {
                       driverName: entry.driverName,
@@ -2374,9 +4816,23 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                  Estimated Freight (Rs)
-                </label>
+                <div className="flex items-center justify-between gap-1 mb-1">
+                  <label className="block text-[11px] font-medium text-slate-600">
+                    Estimated Freight (Rs)
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateLogisticsMeta(matrix.demandId, {
+                        freightAmount: Math.round(30 * 20 * weightSummary.totalMt),
+                      })
+                    }
+                    title={`Set @ ₹30/50kg bag (25kg = ₹15) across ${weightSummary.totalMt.toFixed(2)} MT`}
+                    className="text-[10px] font-mono-num font-semibold text-indigo-700 hover:underline"
+                  >
+                    @₹30/50kg (25kg ₹15)
+                  </button>
+                </div>
                 <input
                   type="number"
                   min={0}
@@ -2412,7 +4868,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
 
         {/* Inline Split Selected Rows to New Truck Bar */}
         {!matrix.isMultiDemand && selectedRows.size > 0 && (
-          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-indigo-50/60 -mx-4 px-4 py-2.5">
+          <div className="pt-2.5 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-indigo-50/60 -mx-3 px-3 py-2.5">
             <div className="flex items-center gap-2 text-xs font-medium text-indigo-950">
               <GitFork className="w-4 h-4 text-indigo-700 shrink-0" />
               <span>
@@ -2437,6 +4893,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
             >
               <input
                 type="text"
+                list="dv-known-vehicles"
                 value={splitVehicleDraft}
                 onChange={(e) => setSplitVehicleDraft(e.target.value.toUpperCase())}
                 placeholder="New Gaadi No (e.g. HR38X2211)"
@@ -2463,7 +4920,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
 
         {/* Expandable + Add Skipped Agency / Unplanned Order Bar (Preserves Exact Colour Code & Demand ID) */}
         {!matrix.isMultiDemand && showAddPartyBar && (
-          <div className="pt-3 border-t border-slate-100 space-y-2.5 bg-blue-50/40 -mx-4 px-4 py-3">
+          <div className="pt-3 border-t border-slate-100 space-y-2.5 bg-blue-50/40 -mx-3 px-3 py-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="text-slate-800">
                 <strong>Edit Same Demand:</strong> Adding or removing orders updates{' '}
@@ -2569,9 +5026,68 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
             </div>
           </div>
         )}
+        {/* Sanity Guard Non-Blocking Alert Strip */}
+        {sanityReport && sanityReport.issues.length > 0 && (
+          <div className="pt-1.5 border-t border-amber-200 bg-amber-50/75 -mx-3 px-3 py-1.5 text-[11px]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-amber-950 font-medium">
+                <ShieldAlert className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span>
+                  <strong>Sanity Guard:</strong>{' '}
+                  {sanityReport.dangerCount > 0 && (
+                    <span className="text-red-700 font-bold">
+                      {sanityReport.dangerCount} Critical{' '}
+                    </span>
+                  )}
+                  {sanityReport.warningCount > 0 && (
+                    <span className="text-amber-800 font-semibold">
+                      {sanityReport.warningCount} Check(s)
+                    </span>
+                  )}
+                  {' — '}
+                  {sanityReport.issues[0].title}
+                  {sanityReport.issues.length > 1 ? ` (+${sanityReport.issues.length - 1} more)` : ''}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSanityExpanded((v) => !v)}
+                className="px-2 py-0.5 text-[10px] font-semibold bg-white border border-amber-300 text-amber-900 rounded hover:bg-amber-100"
+              >
+                {sanityExpanded ? 'Hide Details' : `Review (${sanityReport.issues.length})`}
+              </button>
+            </div>
+            {sanityExpanded && (
+              <div className="mt-1.5 space-y-1 max-h-40 overflow-y-auto pr-1">
+                {sanityReport.issues.map((issue) => (
+                  <div
+                    key={issue.id}
+                    className={`px-2 py-1 rounded border flex flex-wrap items-center justify-between gap-2 ${
+                      issue.severity === 'danger'
+                        ? 'bg-red-50 border-red-200 text-red-900'
+                        : 'bg-white border-amber-200 text-amber-950'
+                    }`}
+                  >
+                    <span>
+                      <strong>{issue.title}:</strong> {issue.detail}
+                    </span>
+                    {issue.partyName && (
+                      <span className="font-mono-num text-[10px] opacity-80">
+                        {issue.partyName}
+                      </span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
-      <div ref={printAreaRef} className="print-a4-single-page">
+      <div
+        ref={printAreaRef}
+        className={`print-a4-single-page ${buildDemandHideClassNames(printSettings)}`}
+      >
         <DemandMatrixTable
           matrix={matrix}
           cleanedData={cleanedData}
@@ -2582,17 +5098,74 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
           logisticsMeta={logisticsMeta}
           defaultBagWeightKg={defaultBagWeightKg}
           editable={!matrix.isMultiDemand && !isDemandLocked}
+          freezePanes={freezePanes}
+          baselineMatrix={baselineMatrix}
+          onOpenPartyHistory={onOpenPartyHistory}
+          bwPrint={printSettings.bwHighContrast}
+          partyRouteMaster={partyRouteMaster}
           onQuantityChange={onQuantityChange}
           onSalesOrderChange={onSalesOrderChange}
-          onMoveRow={onMoveRow}
-          onDeleteRow={onDeleteRow}
+          onInlineRowFieldChange={onInlineRowFieldChange}
+          onEditRow={onEditRow}
+          onMoveRow={(rowIndex, direction) => {
+            if (selectedRows.size > 0) setSelectedRows(new Set());
+            onMoveRow(rowIndex, direction);
+          }}
+          onReorderRow={
+            onReorderRow
+              ? (fromIdx, toIdx) => {
+                  if (selectedRows.size > 0) setSelectedRows(new Set());
+                  onReorderRow(fromIdx, toIdx);
+                }
+              : undefined
+          }
+          onDeleteRow={(rowIndex) => {
+            if (selectedRows.size > 0) setSelectedRows(new Set());
+            onDeleteRow(rowIndex);
+          }}
           onDeleteColumn={onDeleteColumn}
           selectedRows={selectedRows}
           onToggleRowSelect={handleToggleRowSelect}
           showUniqueQr={showQrOnDemands}
           onOpenQrDownload={onOpenQrDownload}
+          onOpenEditHeader={!matrix.isMultiDemand && onUpdateDemandHeader ? toggleHeaderEditBar : undefined}
+          branding={branding}
         />
+        {printSettings.pageFitMode === 'half_page' && printSettings.showHalfPageCutLine && (
+          <div className="gd-half-page-cut-line mt-2 pt-1 border-t border-dashed border-slate-500 text-center text-[10px] font-mono-num tracking-wider text-slate-600 uppercase">
+            ✂ --- CUT / FOLD HALF A4 SHEET (50% HEIGHT TARGET) --- ✂
+          </div>
+        )}
       </div>
+
+      {/* Excel-Style Live Status Bar for Selected Rows */}
+      {selectedStatusSummary && (
+        <div className="no-print sticky bottom-2 z-30 bg-slate-900 text-white rounded-lg shadow-lg px-4 py-2 flex flex-wrap items-center justify-between gap-3 text-xs border border-slate-700">
+          <div className="flex flex-wrap items-center gap-3 font-mono-num">
+            <span className="px-2 py-0.5 rounded bg-indigo-600 font-bold text-[11px]">
+              EXCEL STATUS BAR
+            </span>
+            <span>
+              Selected: <strong>{selectedStatusSummary.count} rows</strong>
+            </span>
+            <span>·</span>
+            <span>
+              <strong>{selectedStatusSummary.bags.toLocaleString()}</strong> Bags
+            </span>
+            <span>·</span>
+            <span>
+              <strong>{selectedStatusSummary.mt.toFixed(2)}</strong> MT
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setSelectedRows(new Set())}
+            className="px-2.5 py-1 text-[11px] font-semibold bg-white/10 hover:bg-white/20 rounded"
+          >
+            Clear Selection
+          </button>
+        </div>
+      )}
     </div>
   );
 };

@@ -22,6 +22,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { FIRESTORE_QUOTA_UPGRADE_URL } from '../firebase';
+import { CloudSyncMode } from '../utils/cloudSync';
 import {
   ArchiveBackupSnapshot,
   ArchiveRecord,
@@ -76,7 +78,7 @@ const ModalShell: React.FC<ModalShellProps> = ({
       <div
         className={`w-full ${maxWidth} bg-white border border-slate-200 rounded-lg shadow-xl overflow-hidden flex flex-col max-h-[88vh]`}
       >
-        <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-4">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-4 shrink-0">
           <div>
             <h2 className="text-base font-semibold text-slate-900">{title}</h2>
             {subtitle && <p className="text-xs text-slate-500 mt-0.5">{subtitle}</p>}
@@ -90,7 +92,7 @@ const ModalShell: React.FC<ModalShellProps> = ({
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-5 overflow-y-auto">{children}</div>
+        <div className="p-5 overflow-y-auto flex-1">{children}</div>
       </div>
     </div>
   );
@@ -472,6 +474,9 @@ interface BackupManagerModalProps {
   onImportBackupExcel: () => void;
   onExportFullJson?: () => void;
   onImportFullJson?: () => void;
+  onDownloadOfflineHtml?: (includeData: boolean) => void;
+  onDownloadWindowsPortableKit?: (includeData: boolean) => void;
+  onDownloadExeBuilderKit?: (includeData: boolean) => void;
   onRestoreBackup: (snapshot: ArchiveBackupSnapshot) => void;
   onDownloadBackupExcel: (snapshot: ArchiveBackupSnapshot) => void;
   onStartNewDay: () => void;
@@ -487,6 +492,9 @@ export const BackupManagerModal: React.FC<BackupManagerModalProps> = ({
   onImportBackupExcel,
   onExportFullJson,
   onImportFullJson,
+  onDownloadOfflineHtml,
+  onDownloadWindowsPortableKit,
+  onDownloadExeBuilderKit,
   onRestoreBackup,
   onDownloadBackupExcel,
   onStartNewDay,
@@ -547,6 +555,78 @@ export const BackupManagerModal: React.FC<BackupManagerModalProps> = ({
             </button>
           </div>
         </div>
+
+        {onDownloadOfflineHtml && (
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-sky-50/80 border border-sky-200 rounded-md">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-sky-950 flex items-center gap-1.5">
+                <FileCode2 className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                Exact Offline Single-File HTML App (.html) · Ctrl+Alt+O
+              </div>
+              <div className="text-[11px] text-sky-900/80 mt-0.5 leading-relaxed">
+                App ki exact standalone <strong className="font-mono-num">.html</strong> copy
+                download karein — bina server/internet ke kisi bhi PC par double-click karke
+                chalega (saare 18 sheets, Demand Print, PDF, Excel &amp; QR Image Scan offline
+                kaam karte hain).
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => onDownloadOfflineHtml(false)}
+                title="Download blank standalone GaadiDispatch_Offline_App.html"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-sky-900 bg-white border border-sky-300 hover:bg-sky-100 rounded-md whitespace-nowrap"
+              >
+                <FileCode2 className="w-3.5 h-3.5 text-sky-700" />
+                Blank HTML App
+              </button>
+              <button
+                type="button"
+                onClick={() => onDownloadOfflineHtml(true)}
+                title="Download exact standalone .html with your current Pending, Archive, Masters & FG Stock embedded inside"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded-md whitespace-nowrap"
+              >
+                <Download className="w-3.5 h-3.5" />
+                Offline HTML (+ Data)
+              </button>
+            </div>
+          </div>
+        )}
+
+        {(onDownloadWindowsPortableKit || onDownloadExeBuilderKit) && (
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-indigo-50/75 border border-indigo-200 rounded-md">
+            <div className="min-w-0 flex-1">
+              <div className="text-xs font-semibold text-indigo-950">
+                Option 3 &amp; 4: Windows Portable Launcher &amp; Asli Portable .exe Builder (.zip)
+              </div>
+              <div className="text-[11px] text-indigo-900/85 mt-0.5 leading-relaxed">
+                Bina install PC par chalane aur local folder (<strong className="font-mono-num">GaadiDispatch_Data</strong>) me data rakhne ke liye Portable Launcher ya Electron .exe Builder Kit download karein.
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {onDownloadWindowsPortableKit && (
+                <button
+                  type="button"
+                  onClick={() => onDownloadWindowsPortableKit(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Win Portable (.zip)
+                </button>
+              )}
+              {onDownloadExeBuilderKit && (
+                <button
+                  type="button"
+                  onClick={() => onDownloadExeBuilderKit(true)}
+                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  .exe Builder (.zip)
+                </button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* 18. Start New Day (Auto-Backup & Clear) */}
         <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-amber-50/70 border border-amber-200 rounded-md">
@@ -690,6 +770,125 @@ export const ConfirmDialogModal: React.FC<ConfirmDialogModalProps> = ({
             }`}
           >
             {confirmLabel}
+          </button>
+        </div>
+      </div>
+    </ModalShell>
+  );
+};
+
+interface ResetDataOptionsModalProps {
+  open: boolean;
+  isDemoData: boolean;
+  pendingRowsCount: number;
+  pendingTotalBags: number;
+  archiveDemandsCount: number;
+  colorCounter: number;
+  onResetPendingOnly: () => void;
+  onResetPendingAndArchive: () => void;
+  onHardResetAll: () => void;
+  onClose: () => void;
+}
+
+export const ResetDataOptionsModal: React.FC<ResetDataOptionsModalProps> = ({
+  open,
+  isDemoData,
+  pendingRowsCount,
+  pendingTotalBags,
+  archiveDemandsCount,
+  colorCounter,
+  onResetPendingOnly,
+  onResetPendingAndArchive,
+  onHardResetAll,
+  onClose,
+}) => {
+  if (!open) return null;
+
+  return (
+    <ModalShell
+      title={isDemoData ? 'Remove Demo / Reset Data' : 'Reset / Clear Data Options'}
+      subtitle="Choose whether to reset only Pending Orders or clear full workspace records"
+      onClose={onClose}
+      maxWidth="max-w-lg"
+    >
+      <div className="space-y-3 text-xs">
+        <div className="p-3.5 rounded-lg border border-amber-300 bg-amber-50/70 space-y-2">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="font-semibold text-amber-950 text-sm">
+                1. Reset All Pending Orders Only
+              </div>
+              <p className="text-amber-900 mt-0.5 leading-relaxed">
+                Sirf <strong>Pending Orders ({pendingRowsCount} lines · {pendingTotalBags.toLocaleString()} bags)</strong> clear honge taaki aap fresh SAP file load kar sakein.
+              </p>
+              <p className="text-[11px] text-emerald-800 font-medium mt-1">
+                Safe: Demand Archive ({archiveDemandsCount} demands), Colour Counter (#{colorCounter}), aur FG Stock bilkul safe rahenge.
+              </p>
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={pendingRowsCount === 0}
+              onClick={onResetPendingOnly}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md disabled:opacity-45"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Reset Pending Orders ({pendingRowsCount})
+            </button>
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-lg border border-red-300 bg-red-50/60 space-y-2">
+          <div>
+            <div className="font-semibold text-red-950 text-sm">
+              2. Clear Pending Orders + Demand Archive
+            </div>
+            <p className="text-red-900 mt-0.5 leading-relaxed">
+              Pending Orders ({pendingRowsCount} lines) aur Demand Archive ({archiveDemandsCount} demands) dono clear honge. FG Stock aur Colour Counter (#{colorCounter}) preserved rahenge.
+            </p>
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              disabled={pendingRowsCount === 0 && archiveDemandsCount === 0}
+              onClick={onResetPendingAndArchive}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-red-700 hover:bg-red-800 rounded-md disabled:opacity-45"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              Clear Pending + Archive
+            </button>
+          </div>
+        </div>
+
+        <div className="p-3.5 rounded-lg border border-rose-300 bg-rose-50/70 space-y-2">
+          <div>
+            <div className="font-semibold text-rose-950 text-sm">
+              3. Hard Reset Everything (All Data + CLR-001)
+            </div>
+            <p className="text-rose-900 mt-0.5 leading-relaxed">
+              Pending Orders, Archive, FG Stock, Backups, aur Unique Colour Counter sab zero se start hoga.
+            </p>
+          </div>
+          <div className="flex justify-end">
+            <button
+              type="button"
+              onClick={onHardResetAll}
+              className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-rose-900 bg-white border border-rose-400 hover:bg-rose-100 rounded-md"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Hard Reset Everything
+            </button>
+          </div>
+        </div>
+
+        <div className="flex justify-end pt-1">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-1.5 text-xs font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50"
+          >
+            Cancel
           </button>
         </div>
       </div>
@@ -1046,8 +1245,12 @@ interface CloudSyncModalProps {
   userName: string | null;
   workspace: CloudWorkspaceInfo | null;
   syncBusy: boolean;
+  quotaPausedUntilMs?: number;
+  syncMode?: CloudSyncMode;
+  onChangeSyncMode?: (mode: CloudSyncMode) => void;
   onClose: () => void;
   onSignInGoogle: () => Promise<void>;
+  onOpenAccountLogin?: () => void;
   onSignOut: () => Promise<void>;
   onPushNow: () => Promise<void>;
   onJoinWorkspaceCode: (code: string) => Promise<void>;
@@ -1058,14 +1261,19 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   userName,
   workspace,
   syncBusy,
+  quotaPausedUntilMs = 0,
+  syncMode = 'SMART',
+  onChangeSyncMode,
   onClose,
   onSignInGoogle,
+  onOpenAccountLogin,
   onSignOut,
   onPushNow,
   onJoinWorkspaceCode,
 }) => {
   const [joinInput, setJoinInput] = useState('');
   const [copiedCode, setCopiedCode] = useState(false);
+  const isQuotaPaused = quotaPausedUntilMs > Date.now();
 
   const handleCopyCode = async () => {
     if (!workspace?.joinCode) return;
@@ -1083,6 +1291,44 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
       onClose={onClose}
       maxWidth="max-w-lg"
     >
+      {isQuotaPaused && (
+        <div className="mb-4 p-3.5 bg-amber-50 border border-amber-300 rounded-lg space-y-1.5 text-xs text-amber-900">
+          <div className="flex items-center gap-2 font-semibold text-amber-950">
+            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" />
+            Cloud Daily Write Quota Reached (Auto-Sync Paused)
+          </div>
+          <p className="leading-relaxed text-amber-900">
+            Firestore free tier daily write units limit ho chuke hain. Aapka sara kaam is browser
+            me safely save ho raha hai. Auto-sync agle daily reset (midnight Pacific /{' '}
+            <span className="font-semibold">
+              {new Date(quotaPausedUntilMs).toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              })}
+            </span>{' '}
+            local) par resume hoga, ya turant upgrade ke liye link khol kar &ldquo;Sync Now&rdquo;
+            dabayein:
+          </p>
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-0.5">
+            <a
+              href={FIRESTORE_QUOTA_UPGRADE_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-block font-semibold text-blue-800 underline hover:text-blue-950 break-all"
+            >
+              Open Firebase Console Database Upgrade Dialog
+            </a>
+            <a
+              href="https://firebase.google.com/pricing#cloud-firestore"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-block font-medium text-amber-900 underline hover:text-amber-950"
+            >
+              Firestore Enterprise Spark Plan Limits
+            </a>
+          </div>
+        </div>
+      )}
       {!userEmail ? (
         <div className="space-y-4">
           <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-2 text-xs text-slate-700 leading-relaxed">
@@ -1091,8 +1337,8 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
               Connect Your Dispatch Desk to Cloud
             </div>
             <p>
-              Sign in with Google to automatically back up your workspace in real time. Log in with
-              the same Google account on another PC, or share your Workspace Join Code with a
+              Sign in with Google or Email/Password to automatically back up your workspace in real time. Log in with
+              the same account on another PC, or share your Workspace Join Code with a
               colleague so multiple operators can work together live.
             </p>
             <p className="text-slate-500">
@@ -1100,7 +1346,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
             </p>
           </div>
 
-          <div className="flex items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <button
               type="button"
               onClick={onClose}
@@ -1108,6 +1354,18 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
             >
               Stay Offline
             </button>
+            {onOpenAccountLogin && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenAccountLogin();
+                }}
+                className="px-4 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded-md"
+              >
+                Email / New User / Forgot
+              </button>
+            )}
             <button
               type="button"
               disabled={syncBusy}
@@ -1193,6 +1451,51 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                     {syncBusy ? 'Syncing...' : 'Sync Now'}
                   </button>
                 </div>
+
+                {onChangeSyncMode && (
+                  <div className="pt-2.5 border-t border-slate-200 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-slate-700">
+                        Cloud Write Quota Mode
+                      </span>
+                      <span className="text-[10px] text-slate-500">
+                        {syncMode === 'SMART'
+                          ? 'Batched (25s · saves 85% writes)'
+                          : syncMode === 'MANUAL'
+                          ? 'Zero auto writes (Sync Now only)'
+                          : 'Live 6s full mirror'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'SMART', label: 'Smart Saver', hint: 'Recommended' },
+                          { id: 'FULL', label: 'Full Live', hint: 'Heavy writes' },
+                          { id: 'MANUAL', label: 'Manual Only', hint: 'Zero auto' },
+                        ] as const
+                      ).map((opt) => {
+                        const active = syncMode === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => onChangeSyncMode(opt.id)}
+                            className={`px-2 py-1.5 rounded-md border text-left transition ${
+                              active
+                                ? 'bg-blue-50 border-blue-600 text-blue-900'
+                                : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                            }`}
+                          >
+                            <div className="text-[11px] font-semibold leading-tight">
+                              {opt.label}
+                            </div>
+                            <div className="text-[10px] opacity-75">{opt.hint}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

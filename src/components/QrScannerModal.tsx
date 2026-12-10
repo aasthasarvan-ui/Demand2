@@ -65,6 +65,12 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ open, onClose, o
   );
 
   const startCamera = useCallback(async () => {
+    if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
+      setCameraError(
+        'Browser security ki wajah se local file:// .html me live webcam blocked rahta hai. Niche Upload QR Image ya Paste Link 100% offline kaam karta hai.'
+      );
+      return;
+    }
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
       setCameraError('Is browser/device me live camera support nahi hai. Niche QR Image upload ya link paste karein.');
       return;
@@ -182,7 +188,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ open, onClose, o
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[2px] flex items-center justify-center p-4">
       <div className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-md max-h-[92vh] flex flex-col overflow-hidden">
-        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+        <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">
           <div className="flex items-center gap-2">
             <ScanLine className="w-4 h-4 text-blue-700" />
             <h2 className="text-sm font-semibold text-slate-900">
@@ -202,7 +208,7 @@ export const QrScannerModal: React.FC<QrScannerModalProps> = ({ open, onClose, o
           </button>
         </div>
 
-        <div className="p-5 overflow-y-auto space-y-4 text-xs">
+        <div className="p-5 overflow-y-auto flex-1 space-y-4 text-xs">
           {/* Camera Preview Box */}
           <div className="border-2 border-dashed border-slate-300 rounded-xl overflow-hidden bg-slate-950 relative min-h-[210px] flex items-center justify-center">
             <video

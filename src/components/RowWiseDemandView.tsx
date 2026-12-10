@@ -4,35 +4,56 @@ import {
   Copy,
   FileSpreadsheet,
   MessageSquareText,
+  Pencil,
   Printer,
+  RotateCcw,
   Search,
 } from 'lucide-react';
-import { ArchiveRecord, DemandMatrixData, RowWiseDemandLine } from '../types/demand';
+import {
+  ArchiveRecord,
+  CleanedOrderRow,
+  DemandMatrixData,
+  PartyRouteMasterEntry,
+  RowWiseDemandLine,
+} from '../types/demand';
 import { copyTextToClipboard, uniqueNonEmpty } from '../utils/clipboard';
 import { getDemandColorTheme } from '../utils/colorEngine';
 import {
   buildRowWiseLinesFromArchive,
   buildRowWiseLinesFromMatrix,
   formatDispatchChannelLabel,
+  formatDisplayDate,
   formatDisplayDateTime,
 } from '../utils/demandEngine';
+import {
+  getSoCopyProgress,
+  normalizeSalesOrderKey,
+  useCopiedSalesOrders,
+} from '../utils/soCopyTracker';
 import { CopyableValue, QuickCopyButton } from './CopyableValue';
+import { EditRowWiseLineModal, RowWiseLineEditPayload } from './EditDemandLineModal';
 
 interface RowWiseDemandViewProps {
   currentMatrix: DemandMatrixData | null;
+  cleanedData?: CleanedOrderRow[];
   archive: ArchiveRecord[];
+  partyRouteMaster?: PartyRouteMasterEntry[];
   onExportRowWiseExcel: (lines: RowWiseDemandLine[], label: string) => void;
   onExportWorkbook: () => void;
   onLoadDemand: (demandId: string) => void;
+  onEditLine?: (originalLine: RowWiseDemandLine, payload: RowWiseLineEditPayload) => void;
   onGoToQuickInput: () => void;
 }
 
 export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
   currentMatrix,
+  cleanedData = [],
   archive,
+  partyRouteMaster = [],
   onExportRowWiseExcel,
   onExportWorkbook,
   onLoadDemand,
+  onEditLine,
   onGoToQuickInput,
 }) => {
   const [scope, setScope] = useState<'current' | 'all'>(() =>
@@ -46,6 +67,8 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
   const [showAllRows, setShowAllRows] = useState(false);
   const [copiedTsv, setCopiedTsv] = useState(false);
   const [copiedSlip, setCopiedSlip] = useState(false);
+  const [editingLine, setEditingLine] = useState<RowWiseDemandLine | null>(null);
+  const { copiedSos, markCopied, markManyCopied, resetCopied } = useCopiedSalesOrders();
 
   useEffect(() => {
     setPage(1);
@@ -89,9 +112,14 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
         l.agNo.toLowerCase().includes(q) ||
         l.drCode.toLowerCase().includes(q) ||
         l.salesOrder.toLowerCase().includes(q) ||
+        (l.orderDate || '').toLowerCase().includes(q) ||
+        formatDisplayDate(l.orderDate || '').toLowerCase().includes(q) ||
         l.partyName.toLowerCase().includes(q) ||
         l.materialCode.toLowerCase().includes(q) ||
         l.productDescription.toLowerCase().includes(q) ||
+        (l.lineItemNo || '').toLowerCase().includes(q) ||
+        (l.distributionChannel || '').toLowerCase().includes(q) ||
+        (l.plantCode || '').toLowerCase().includes(q) ||
         (l.posCode || '').toLowerCase().includes(q) ||
         (l.channel || '').toLowerCase().includes(q) ||
         l.sapObdNo.toLowerCase().includes(q)
@@ -131,6 +159,22 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
     [filtered]
   );
 
+  const soCopyProgress = useMemo(
+    () => getSoCopyProgress(uniqueSalesOrders, copiedSos),
+    [uniqueSalesOrders, copiedSos]
+  );
+
+  const handleCopyNextSo = async () => {
+    if (!soCopyProgress.nextSo) return;
+    const ok = await copyTextToClipboard(
+      soCopyProgress.nextSo,
+      `Next Sales Order (${soCopyProgress.copiedCount + 1}/${soCopyProgress.totalCount})`
+    );
+    if (ok) {
+      markCopied(soCopyProgress.nextSo);
+    }
+  };
+
   const uniqueDrCodes = useMemo(
     () => uniqueNonEmpty(filtered.map((l) => l.drCode)),
     [filtered]
@@ -147,8 +191,12 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
       'AG No',
       'DR Code',
       'Sales Order',
+      'SO Date',
+      'Dist. Chl',
+      'Plant',
       'Farmer / Party Name',
       'Material Code',
+      'Item #',
       'Product Description',
       'Dispatch Qty',
       'Status',
@@ -168,8 +216,12 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
           l.agNo,
           l.drCode,
           l.salesOrder,
+          l.orderDate ? formatDisplayDate(l.orderDate) : '',
+          l.distributionChannel || '',
+          l.plantCode || '',
           l.partyName,
           l.materialCode,
+          l.lineItemNo || '',
           l.productDescription,
           l.qty,
           l.isManual ? `${l.status} (Manual)` : l.status,
@@ -291,9 +343,11 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
               label={`Copy SOs (${uniqueSalesOrders.length})`}
               copiedLabel={`Copied ${uniqueSalesOrders.length} SOs`}
               toastLabel={`Sales Orders (${uniqueSalesOrders.length})`}
-              title="Copy all filtered unique Sales Orders (1 per line for SAP VL10B)"
+              title="Copy all filtered unique Sales Orders (1 per line for SAP VL10B) [Alt+C]"
               disabled={uniqueSalesOrders.length === 0}
               tone="amber"
+              shortcutHint="Alt+C"
+              onCopied={() => markManyCopied(uniqueSalesOrders)}
             />
 
             <QuickCopyButton
@@ -309,6 +363,7 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
             <button
               type="button"
               onClick={handleCopyTsv}
+              title="Copy Rows as Excel TSV [Ctrl+Alt+C]"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
             >
               {copiedTsv ? (
@@ -316,7 +371,7 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
               ) : (
                 <Copy className="w-3.5 h-3.5" />
               )}
-              {copiedTsv ? 'Copied TSV' : 'Copy Rows'}
+              <span>{copiedTsv ? 'Copied TSV' : 'Copy Rows'}</span>
             </button>
 
             <button
@@ -329,16 +384,20 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
               ) : (
                 <MessageSquareText className="w-3.5 h-3.5 text-emerald-700" />
               )}
-              {copiedSlip ? 'Slip Copied' : 'WhatsApp Slip'}
+              <span>{copiedSlip ? 'Slip Copied' : 'WhatsApp Slip'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => window.print()}
+              title="Print B&W [Ctrl+P]"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
-              Print B&amp;W
+              <span>Print B&amp;W</span>
+              <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
+                Ctrl+P
+              </kbd>
             </button>
 
             <button
@@ -351,19 +410,27 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
                     : 'All_Demands'
                 )
               }
+              title="Export Row-Wise Excel [Ctrl+Alt+E]"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors whitespace-nowrap"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              Row-Wise .xlsx
+              <span>Row-Wise .xlsx</span>
+              <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num bg-teal-800 text-teal-100 border border-teal-500 rounded">
+                Ctrl+Alt+E
+              </kbd>
             </button>
 
             <button
               type="button"
               onClick={onExportWorkbook}
+              title="Export Full Workbook (.xlsx) [Alt+E]"
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-              Full Workbook .xlsx
+              <span>Full Workbook .xlsx</span>
+              <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
+                Alt+E
+              </kbd>
             </button>
           </div>
         </div>
@@ -413,6 +480,59 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
             </select>
           )}
         </div>
+
+        {/* Sales Order Copy Progress & Next-SO Highlight Tracker */}
+        {uniqueSalesOrders.length > 0 && (
+          <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="font-semibold text-slate-700">
+                SO Copy Tracker:{' '}
+                <strong className="font-mono-num text-emerald-700">
+                  {soCopyProgress.copiedCount} / {soCopyProgress.totalCount}
+                </strong>{' '}
+                copied
+              </span>
+              {soCopyProgress.nextSo ? (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded bg-amber-100 border border-amber-400 text-amber-950 font-semibold">
+                  <span>Next to Copy:</span>
+                  <strong className="font-mono-num">{soCopyProgress.nextSo}</strong>
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-100 border border-emerald-400 text-emerald-900 font-semibold">
+                  <Check className="w-3.5 h-3.5" />
+                  All {soCopyProgress.totalCount} Sales Orders Copied
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2">
+              {soCopyProgress.nextSo && (
+                <button
+                  type="button"
+                  onClick={() => void handleCopyNextSo()}
+                  title="Copy next uncopied Sales Order & move highlight [Alt+N]"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-amber-950 bg-amber-200 hover:bg-amber-300 border border-amber-500 rounded-md transition-colors whitespace-nowrap"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  <span>Copy Next SO ({soCopyProgress.nextSo})</span>
+                  <kbd className="px-1 text-[10px] font-mono-num bg-white/70 border border-amber-500/50 rounded">
+                    Alt+N
+                  </kbd>
+                </button>
+              )}
+              {soCopyProgress.copiedCount > 0 && (
+                <button
+                  type="button"
+                  onClick={() => resetCopied(uniqueSalesOrders)}
+                  title="Reset copied SO highlights for this view"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  Reset SO Marks
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Material-Wise Godown Pick Summary Strip */}
@@ -460,11 +580,23 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
               <th className="gd-col-so px-2.5 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">
                 Sales Order
               </th>
+              <th className="gd-col-so-date px-2.5 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">
+                SO Date
+              </th>
+              <th className="gd-col-dist-ch px-2.5 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">
+                Dist. Chl
+              </th>
+              <th className="gd-col-plant px-2.5 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">
+                Plant
+              </th>
               <th className="gd-col-party px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[215px]">
                 Farmer / Party Name
               </th>
               <th className="gd-col-sku-code px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[120px] whitespace-nowrap">
                 Material Code
+              </th>
+              <th className="px-2 py-2.5 text-center font-semibold border-r border-white/15 whitespace-nowrap">
+                Item #
               </th>
               <th className="gd-col-sku-desc px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[195px]">
                 Product Description
@@ -478,21 +610,36 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
               <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 whitespace-nowrap">
                 Status
               </th>
-              <th className="px-2.5 py-2.5 text-left font-semibold min-w-[110px] whitespace-nowrap">
+              <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15 min-w-[110px] whitespace-nowrap">
                 SAP OBD
               </th>
+              {onEditLine && (
+                <th className="no-print px-2.5 py-2.5 text-center font-semibold whitespace-nowrap">
+                  Edit
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
             {renderedLines.map((line, idx) => {
               const rowNumber = showAllRows ? idx + 1 : (safePage - 1) * PAGE_SIZE + idx + 1;
               const theme = getDemandColorTheme(line.colorCode || 'CLR-001');
+              const normSo = normalizeSalesOrderKey(line.salesOrder);
+              const soStatus: 'copied' | 'next' | null = !normSo
+                ? null
+                : copiedSos.has(normSo)
+                ? 'copied'
+                : soCopyProgress.nextSo === normSo
+                ? 'next'
+                : null;
               return (
                 <tr
                   key={`${line.demandId}_${line.salesOrder}_${line.materialCode}_${rowNumber}`}
                   data-demand-row="true"
                   style={{ backgroundColor: theme.rowFill, color: theme.rowFont }}
-                  className="border-b border-slate-300/70"
+                  className={`border-b border-slate-300/70 ${
+                    soStatus === 'next' ? 'ring-1 ring-inset ring-amber-500/80' : ''
+                  }`}
                 >
                   <td className="px-2.5 py-1.5 text-center font-mono-num border-r border-slate-300/70">
                     {rowNumber}
@@ -522,20 +669,41 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
                   <td className="px-2.5 py-1.5 font-mono-num border-r border-slate-300/70 whitespace-nowrap">
                     <CopyableValue value={line.drCode} label="DR Code" nowrap />
                   </td>
-                  <td className="px-2.5 py-1.5 font-mono-num border-r border-slate-300/70 whitespace-nowrap">
+                  <td
+                    className={`px-2.5 py-1.5 font-mono-num border-r border-slate-300/70 whitespace-nowrap ${
+                      soStatus === 'next'
+                        ? 'border-l-4 border-l-amber-500'
+                        : soStatus === 'copied'
+                        ? 'border-l-4 border-l-emerald-500'
+                        : ''
+                    }`}
+                  >
                     <CopyableValue
                       value={line.salesOrder}
                       label="Sales Order"
                       iconAlwaysVisible
                       nowrap
+                      soStatus={soStatus}
                       className="font-mono-num font-semibold"
                     />
+                  </td>
+                  <td className="gd-col-so-date px-2.5 py-1.5 text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap">
+                    {line.orderDate ? formatDisplayDate(line.orderDate) : '—'}
+                  </td>
+                  <td className="px-2.5 py-1.5 text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap">
+                    {line.distributionChannel || '—'}
+                  </td>
+                  <td className="px-2.5 py-1.5 text-center font-mono-num font-semibold border-r border-slate-300/70 whitespace-nowrap">
+                    {line.plantCode || '—'}
                   </td>
                   <td className="px-2.5 py-1.5 font-medium border-r border-slate-300/70">
                     <CopyableValue value={line.partyName} label="Party Name" />
                   </td>
                   <td className="px-2.5 py-1.5 font-mono-num border-r border-slate-300/70 whitespace-nowrap">
                     <CopyableValue value={line.materialCode} label="Material Code" nowrap />
+                  </td>
+                  <td className="px-2 py-1.5 text-center font-mono-num text-[11px] border-r border-slate-300/70 whitespace-nowrap">
+                    {line.lineItemNo ? `#${line.lineItemNo}` : '—'}
                   </td>
                   <td className="px-2.5 py-1.5 border-r border-slate-300/70 whitespace-normal leading-snug">
                     {line.productDescription}
@@ -556,24 +724,51 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
                   <td className="px-2.5 py-1.5 border-r border-slate-300/70 whitespace-nowrap">
                     {line.status}
                   </td>
-                  <td className="px-2.5 py-1.5 font-mono-num whitespace-nowrap">
+                  <td className="px-2.5 py-1.5 font-mono-num border-r border-slate-300/70 whitespace-nowrap">
                     <CopyableValue value={line.sapObdNo} label="SAP OBD" nowrap />
                   </td>
+                  {onEditLine && (
+                    <td className="no-print px-2 py-1.5 text-center whitespace-nowrap">
+                      <button
+                        type="button"
+                        onClick={() => setEditingLine(line)}
+                        title={`Edit line #${rowNumber} (${line.partyName} · ${line.materialCode})`}
+                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-800 bg-white/90 hover:bg-blue-50 border border-blue-300 rounded transition-colors"
+                      >
+                        <Pencil className="w-3 h-3" />
+                        Edit
+                      </button>
+                    </td>
+                  )}
                 </tr>
               );
             })}
             <tr className="bg-slate-100 font-bold border-t-2 border-slate-400 text-slate-900">
-              <td colSpan={11} className="px-3 py-2.5 text-right uppercase tracking-wide border-r border-slate-300">
+              <td colSpan={15} className="px-3 py-2.5 text-right uppercase tracking-wide border-r border-slate-300">
                 TOTAL QTY
               </td>
               <td className="px-2.5 py-2.5 text-right font-mono-num border-r border-slate-300">
                 {totalQty}
               </td>
-              <td colSpan={3} className="px-2.5 py-2.5" />
+              <td colSpan={onEditLine ? 4 : 3} className="px-2.5 py-2.5" />
             </tr>
           </tbody>
         </table>
       </div>
+      {editingLine && onEditLine && (
+        <EditRowWiseLineModal
+          open={Boolean(editingLine)}
+          onClose={() => setEditingLine(null)}
+          line={editingLine}
+          cleanedData={cleanedData}
+          archive={archive}
+          partyRouteMaster={partyRouteMaster}
+          onSaveLine={(orig, payload) => {
+            onEditLine(orig, payload);
+            setEditingLine(null);
+          }}
+        />
+      )}
       {filtered.length > PAGE_SIZE && (
         <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
           <span>

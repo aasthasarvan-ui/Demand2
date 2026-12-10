@@ -6,6 +6,8 @@ import {
   DemandMatrixData,
   DispatchChannel,
   ManualDemandEntryPayload,
+  PartyRouteMasterEntry,
+  VehicleDirectoryEntry,
 } from '../types/demand';
 import {
   formatDispatchChannelLabel,
@@ -13,10 +15,19 @@ import {
   lookupPartyMeta,
   lookupProductDescription,
 } from '../utils/demandEngine';
+import {
+  buildKnownPartySuggestions,
+  buildKnownVehicleSuggestions,
+  filterPartySuggestions,
+  filterVehicleSuggestions,
+  KnownPartySuggestion,
+} from '../utils/partyVehicleCatalog';
 
 interface ManualRowState {
   id: string;
   productCode: string;
+  lineItemNo: string;
+  plantCode: string;
   productDescription: string;
   qty: string;
   descAutoMatched: boolean;
@@ -28,6 +39,8 @@ interface ManualDemandModalProps {
   activeMatrix: DemandMatrixData | null;
   cleanedData: CleanedOrderRow[];
   archive: ArchiveRecord[];
+  vehicleDirectory?: VehicleDirectoryEntry[];
+  partyRouteMaster?: PartyRouteMasterEntry[];
   defaultVehicleNo?: string;
   defaultRoute?: string;
   defaultChannel?: DispatchChannel;
@@ -48,6 +61,8 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
   activeMatrix,
   cleanedData,
   archive,
+  vehicleDirectory = [],
+  partyRouteMaster = [],
   defaultVehicleNo = '',
   defaultRoute = '',
   defaultChannel = 'STANDARD',
@@ -94,12 +109,18 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
     initialPartyMatch?.route || defaultRoute || (mode === 'append' && activeMatrix?.route && activeMatrix.route !== 'ALL' ? activeMatrix.route : '')
   );
   const [partyName, setPartyName] = useState(() => initialPartyMatch?.partyName || '');
+  const [distributionChannel, setDistributionChannel] = useState('');
+  const [plantCode, setPlantCode] = useState('');
   const [partyManuallyEdited, setPartyManuallyEdited] = useState(false);
+  const [syncToPendingList, setSyncToPendingList] = useState(true);
+  const [activePartyQuery, setActivePartyQuery] = useState('');
 
   const [items, setItems] = useState<ManualRowState[]>([
     {
       id: `mr_${Date.now()}`,
       productCode: '',
+      lineItemNo: '',
+      plantCode: '',
       productDescription: '',
       qty: '',
       descAutoMatched: true,
@@ -112,6 +133,58 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
     () => getUniqueCatalogProducts(cleanedData, archive),
     [cleanedData, archive]
   );
+
+  const knownVehicles = useMemo(
+    () => buildKnownVehicleSuggestions(vehicleDirectory, archive),
+    [vehicleDirectory, archive]
+  );
+
+  const vehicleSuggestions = useMemo(
+    () =>
+      vehicleNo.trim()
+        ? filterVehicleSuggestions(knownVehicles, vehicleNo, 6)
+        : knownVehicles.slice(0, 6),
+    [knownVehicles, vehicleNo]
+  );
+
+  const knownParties = useMemo(
+    () => buildKnownPartySuggestions(cleanedData, archive, partyRouteMaster),
+    [cleanedData, archive, partyRouteMaster]
+  );
+
+  const partyQueryEffective =
+    activePartyQuery.trim() ||
+    drCode.trim() ||
+    agNo.trim() ||
+    posCode.trim() ||
+    partyName.trim();
+
+  const partySuggestions = useMemo(
+    () =>
+      partyQueryEffective
+        ? filterPartySuggestions(knownParties, partyQueryEffective, 6)
+        : [],
+    [knownParties, partyQueryEffective]
+  );
+
+  const handleApplyPartySuggestion = (sugg: KnownPartySuggestion) => {
+    if (sugg.drCode) setDrCode(sugg.drCode);
+    if (sugg.agNo) setAgNo(sugg.agNo);
+    if (sugg.posCode) setPosCode(sugg.posCode);
+    if (sugg.partyName) {
+      setPartyName(sugg.partyName);
+      setPartyManuallyEdited(true);
+    }
+    if (sugg.route) setRoute(sugg.route);
+    if (sugg.channel) setChannel(sugg.channel);
+    if (sugg.defaultVehicleNo && !vehicleNo.trim() && targetMode !== 'append') {
+      setVehicleNo(sugg.defaultVehicleNo);
+    }
+    if (!salesOrder.trim() && sugg.latestSalesOrder) {
+      setSalesOrder(sugg.latestSalesOrder);
+    }
+    setActivePartyQuery('');
+  };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -144,12 +217,14 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
   const handleDrChange = (val: string) => {
     const up = val.toUpperCase();
     setDrCode(up);
+    setActivePartyQuery(up);
     tryAutoFillPartyMeta(up, agNo);
   };
 
   const handlePosChange = (val: string) => {
     const up = val.toUpperCase();
     setPosCode(up);
+    setActivePartyQuery(up);
     if (up.trim()) {
       tryAutoFillPartyMeta(up, agNo);
     }
@@ -158,6 +233,7 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
   const handleAgChange = (val: string) => {
     const up = val.toUpperCase();
     setAgNo(up);
+    setActivePartyQuery(up);
     tryAutoFillPartyMeta(drCode, up);
   };
 
@@ -200,6 +276,8 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
       {
         id: `mr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
         productCode: '',
+        lineItemNo: String((prev.length + 1) * 10),
+        plantCode: plantCode.trim().toUpperCase(),
         productDescription: '',
         qty: '',
         descAutoMatched: true,
@@ -239,6 +317,8 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
     const parsedItems = items
       .map((r) => ({
         productCode: r.productCode.trim(),
+        lineItemNo: r.lineItemNo.trim() || undefined,
+        plantCode: (r.plantCode.trim() || plantCode.trim()).toUpperCase() || undefined,
         productDescription: r.productDescription.trim(),
         qty: Math.max(0, Number(r.qty) || 0),
       }))
@@ -259,7 +339,10 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
         partyName: partyName.trim(),
         channel,
         posCode: posCode.trim().toUpperCase(),
+        distributionChannel: distributionChannel.trim().toUpperCase() || undefined,
+        plantCode: plantCode.trim().toUpperCase() || undefined,
         items: parsedItems,
+        syncToPendingList,
       },
       targetMode
     );
@@ -279,7 +362,7 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
     >
       <div className="w-full max-w-4xl bg-white border border-slate-200 rounded-lg shadow-xl overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-4 bg-slate-50">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-4 bg-slate-50 shrink-0">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
               Manual Demand Entry — Missing Pending Order / POS / Open Market
@@ -300,7 +383,7 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-5 overflow-y-auto space-y-5">
+        <form onSubmit={handleSubmit} className="p-5 overflow-y-auto flex-1 space-y-5">
           {/* Target Mode Switcher (when an active editable truck exists) */}
           {canAppend && activeMatrix && (
             <div className="p-3 bg-indigo-50/70 border border-indigo-200 rounded-md flex flex-wrap items-center justify-between gap-3">
@@ -372,6 +455,38 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
           </div>
 
           {/* Vehicle / POS / Party / Order Identity Grid */}
+          <datalist id="manual-known-vehicles">
+            {knownVehicles.map((v) => (
+              <option key={v.vehicleNo} value={v.vehicleNo}>
+                {[
+                  v.transporterName,
+                  v.driverName,
+                  v.defaultCapacityMt > 0 ? `${v.defaultCapacityMt}T` : '',
+                  v.tripCount > 0 ? `${v.tripCount} trip` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')}
+              </option>
+            ))}
+          </datalist>
+          <datalist id="manual-known-dr-codes">
+            {knownParties
+              .filter((p) => p.drCode)
+              .slice(0, 250)
+              .map((p) => (
+                <option key={`dr_${p.key}`} value={p.drCode}>
+                  {`${p.agNo ? `AG ${p.agNo} · ` : ''}${p.partyName}${p.route ? ` (${p.route})` : ''}`}
+                </option>
+              ))}
+          </datalist>
+          <datalist id="manual-known-party-names">
+            {knownParties.slice(0, 250).map((p) => (
+              <option key={`pn_${p.key}`} value={p.partyName}>
+                {`${p.agNo ? `AG ${p.agNo} · ` : ''}${p.drCode}${p.route ? ` (${p.route})` : ''}`}
+              </option>
+            ))}
+          </datalist>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
@@ -379,6 +494,7 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
               </label>
               <input
                 type="text"
+                list="manual-known-vehicles"
                 disabled={targetMode === 'append' && canAppend}
                 value={
                   targetMode === 'append' && activeMatrix ? activeMatrix.vehicleNo : vehicleNo
@@ -387,6 +503,24 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
                 placeholder="e.g. HR38X1446"
                 className="w-full px-3 py-2 text-xs font-mono-num uppercase border border-slate-300 rounded-md disabled:bg-slate-100 disabled:text-slate-600 focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
+              {!(targetMode === 'append' && canAppend) && vehicleSuggestions.length > 0 && (
+                <div className="mt-1 flex flex-wrap gap-1">
+                  {vehicleSuggestions.slice(0, 3).map((vs) => (
+                    <button
+                      key={vs.vehicleNo}
+                      type="button"
+                      onClick={() => setVehicleNo(vs.vehicleNo)}
+                      title={`${vs.transporterName || 'Saved Truck'}${
+                        vs.defaultCapacityMt > 0 ? ` · ${vs.defaultCapacityMt}T` : ''
+                      }${vs.tripCount > 0 ? ` · ${vs.tripCount} trips` : ''}`}
+                      className="px-1.5 py-0.5 text-[10px] font-mono-num font-semibold bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-800 border border-slate-300 rounded"
+                    >
+                      {vs.vehicleNo}
+                      {vs.tripCount > 0 ? ` (${vs.tripCount})` : ''}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div>
@@ -412,6 +546,7 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
               </label>
               <input
                 type="text"
+                list="manual-known-dr-codes"
                 value={drCode}
                 onChange={(e) => handleDrChange(e.target.value)}
                 placeholder="e.g. DR001122"
@@ -458,22 +593,90 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
               />
             </div>
 
-            <div className="sm:col-span-2">
+            <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
                 Party / Shop Name
               </label>
               <input
                 type="text"
+                list="manual-known-party-names"
                 value={partyName}
                 onChange={(e) => {
                   setPartyManuallyEdited(true);
                   setPartyName(e.target.value);
+                  setActivePartyQuery(e.target.value);
                 }}
-                placeholder="Auto-fills if DR / Agency found, or enter party name"
+                placeholder="Auto-fills if DR / Agency found, or type to pick known party"
                 className="w-full px-3 py-2 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
               />
             </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Distribution Channel
+              </label>
+              <datalist id="manual-dist-channels">
+                <option value="10">10 - Trade / Dealer</option>
+                <option value="20">20 - Institutional / Direct</option>
+                <option value="30">30 - POS / Retail</option>
+                <option value="TRADE" />
+                <option value="INSTITUTIONAL" />
+                <option value="OPEN MARKET" />
+              </datalist>
+              <input
+                type="text"
+                list="manual-dist-channels"
+                value={distributionChannel}
+                onChange={(e) => setDistributionChannel(e.target.value.toUpperCase())}
+                placeholder="e.g. 10, 20, TRADE"
+                className="w-full px-3 py-2 text-xs font-mono-num uppercase border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-medium text-slate-700 mb-1">
+                Default Plant Code
+              </label>
+              <input
+                type="text"
+                value={plantCode}
+                onChange={(e) => setPlantCode(e.target.value.toUpperCase())}
+                placeholder="e.g. 1001"
+                className="w-full px-3 py-2 text-xs font-mono-num uppercase border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+            </div>
           </div>
+
+          {partySuggestions.length > 0 && (
+            <div className="p-2.5 bg-blue-50/70 border border-blue-200 rounded-md">
+              <div className="text-[11px] font-semibold text-blue-900 mb-1.5">
+                Quick Party Auto-Fill Suggestions (click to populate DR, AG, POS, Route &amp; Party):
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {partySuggestions.map((ps) => (
+                  <button
+                    key={ps.key}
+                    type="button"
+                    onClick={() => handleApplyPartySuggestion(ps)}
+                    className={`px-2 py-1 text-[11px] rounded border text-left transition-colors ${
+                      ps.creditBlocked || ps.overdueDays > 0
+                        ? 'bg-rose-50 border-rose-300 text-rose-900 hover:bg-rose-100'
+                        : 'bg-white border-blue-200 text-slate-800 hover:bg-blue-100'
+                    }`}
+                  >
+                    <span className="font-mono-num font-bold text-blue-800">
+                      {ps.agNo ? `AG ${ps.agNo}` : ps.posCode || ps.drCode}
+                    </span>
+                    {ps.drCode ? (
+                      <span className="font-mono-num text-slate-500"> · {ps.drCode}</span>
+                    ) : null}
+                    <span className="font-medium"> · {ps.partyName}</span>
+                    {ps.route ? <span className="text-slate-500"> ({ps.route})</span> : null}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Product Lines Table (Auto Product Description Lookup from Pending Orders) */}
           <div className="border border-slate-200 rounded-lg overflow-hidden">
@@ -511,7 +714,7 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
                   key={row.id}
                   className="p-3 grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-start"
                 >
-                  <div className="sm:col-span-3">
+                  <div className="sm:col-span-2">
                     <label className="block text-[11px] font-medium text-slate-600 mb-1">
                       Product Code #{idx + 1} *
                     </label>
@@ -520,19 +723,57 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
                       list="manual-product-catalog"
                       value={row.productCode}
                       onChange={(e) => handleProductCodeChange(row.id, e.target.value)}
-                      placeholder="Type / pick Product Code"
+                      placeholder="Product Code"
                       className="w-full px-2.5 py-1.5 text-xs font-mono-num border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                   </div>
 
-                  <div className="sm:col-span-6">
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Item # (SAP)
+                    </label>
+                    <input
+                      type="text"
+                      value={row.lineItemNo}
+                      onChange={(e) =>
+                        setItems((prev) =>
+                          prev.map((r) =>
+                            r.id === row.id ? { ...r, lineItemNo: e.target.value.toUpperCase() } : r
+                          )
+                        )
+                      }
+                      placeholder="e.g. 10"
+                      className="w-full px-2.5 py-1.5 text-xs font-mono-num uppercase border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-2">
+                    <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                      Item Plant
+                    </label>
+                    <input
+                      type="text"
+                      value={row.plantCode}
+                      onChange={(e) =>
+                        setItems((prev) =>
+                          prev.map((r) =>
+                            r.id === row.id ? { ...r, plantCode: e.target.value.toUpperCase() } : r
+                          )
+                        )
+                      }
+                      placeholder={plantCode || '1001'}
+                      className="w-full px-2.5 py-1.5 text-xs font-mono-num uppercase border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
+                    />
+                  </div>
+
+                  <div className="sm:col-span-3">
                     <div className="flex items-center justify-between mb-1">
                       <label className="text-[11px] font-medium text-slate-600">
                         Product Description
                       </label>
                       {row.matchSource === 'cleaned' && (
                         <span className="text-[10px] font-semibold text-emerald-700">
-                          Auto from Pending Order
+                          Auto from Pending
                         </span>
                       )}
                       {row.matchSource === 'archive' && (
@@ -542,7 +783,7 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
                       )}
                       {row.productCode.trim() && row.matchSource === 'none' && (
                         <span className="text-[10px] text-amber-700">
-                          Custom (not in Pending Orders)
+                          Custom
                         </span>
                       )}
                     </div>
@@ -550,7 +791,7 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
                       type="text"
                       value={row.productDescription}
                       onChange={(e) => handleDescriptionChange(row.id, e.target.value)}
-                      placeholder="Auto-fills on Product Code match (editable)"
+                      placeholder="Auto-fills on Product Code match"
                       className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-600"
                     />
                   </div>
@@ -595,6 +836,24 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
               {formError}
             </div>
           )}
+
+          {/* Pending Orders List Sync Option */}
+          <label className="flex items-start gap-2.5 p-3 bg-emerald-50/70 border border-emerald-200 rounded-md cursor-pointer select-none">
+            <input
+              type="checkbox"
+              checked={syncToPendingList}
+              onChange={(e) => setSyncToPendingList(e.target.checked)}
+              className="mt-0.5 rounded border-emerald-400 text-emerald-700 focus:ring-emerald-600"
+            />
+            <span className="text-xs text-emerald-950">
+              <strong className="font-semibold">
+                Also add / update in Pending Orders List (Cleaned Data)
+              </strong>
+              <span className="block text-[11px] text-emerald-800 mt-0.5">
+                Checked hone par yeh manual order Cleaned Data (Pending Orders), Remaining Balance aur future demand checks mein bhi reflect hoga (Over-Planned warning nahi aayegi).
+              </span>
+            </span>
+          </label>
 
           {/* Footer Buttons */}
           <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100">
