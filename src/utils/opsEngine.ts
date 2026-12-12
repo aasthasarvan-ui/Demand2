@@ -3,6 +3,11 @@ import {
   AgencyRule,
   ArchiveRecord,
   CleanedOrderRow,
+  CustomDemandFieldDef,
+  DailyPlanVsBillingDemandRow,
+  DailyPlanVsBillingReport,
+  DailyPlanVsBillingSkuRow,
+  DailyPlanVsBillingVariantShortItem,
   DealerAnomalyItem,
   DemandLogisticsMeta,
   DemandMatrixData,
@@ -54,12 +59,17 @@ import {
   formatDisplayDateTime,
   getDemandMetaEntry,
   localDateIso,
+  matchesPartyToken,
   normalizeDateIso,
   normalizeSkuKey,
   parseFlexibleDateTimeMs,
   parseUnitWeightKg,
   routeMatches,
 } from './demandEngine';
+import {
+  createEmptyCustomBuilderConfig,
+  normalizeCustomBuilderConfig,
+} from './customBuilderEngine';
 
 export const DEFAULT_WORKSPACE_OPS_CONFIG: WorkspaceOpsConfig = {
   productionReceipts: [],
@@ -77,6 +87,7 @@ export const DEFAULT_WORKSPACE_OPS_CONFIG: WorkspaceOpsConfig = {
   fgBaselineAt: '',
   billingSkuRates: {},
   partyBillingDetails: {},
+  customBuilder: createEmptyCustomBuilderConfig(),
 };
 
 export function createEmptyWorkspaceOpsConfig(): WorkspaceOpsConfig {
@@ -96,6 +107,7 @@ export function createEmptyWorkspaceOpsConfig(): WorkspaceOpsConfig {
     fgBaselineAt: '',
     billingSkuRates: {},
     partyBillingDetails: {},
+    customBuilder: createEmptyCustomBuilderConfig(),
   };
 }
 
@@ -994,8 +1006,9 @@ export function buildWhatsAppDispatchSlip(params: {
   meta?: DemandLogisticsMeta;
   defaultBagWeightKg?: number;
   statusLabel?: string;
+  customFields?: CustomDemandFieldDef[];
 }): string {
-  const { matrix, meta, defaultBagWeightKg = 50, statusLabel } = params;
+  const { matrix, meta, defaultBagWeightKg = 50, statusLabel, customFields = [] } = params;
   const lines: string[] = [];
   lines.push(`*GAADI DISPATCH SLIP — ${matrix.vehicleNo}*`);
   lines.push(
@@ -1043,6 +1056,15 @@ export function buildWhatsAppDispatchSlip(params: {
     `*TOTAL: ${totalQty} Bags · ${(totalKg / 1000).toFixed(2)} MT* (${matrix.rows.length} stops)`
   );
   if (meta?.lrChallanNo) lines.push(`Gate Pass / LR: ${meta.lrChallanNo}`);
+  if (customFields.length > 0 && meta?.customValues) {
+    for (const cf of customFields) {
+      if (!cf.enabled || !cf.showInWhatsApp) continue;
+      const val = (meta.customValues[cf.id] || '').trim();
+      if (val) {
+        lines.push(`${cf.label}: ${val}`);
+      }
+    }
+  }
   return lines.join('\n');
 }
 
@@ -1382,6 +1404,72 @@ export function applyFairRationingToMatrix(params: {
     for (const c of rowClaims) {
       nextRows[c.rowIdx].quantities[prod.key] = c.alloc;
       totalReducedBags += c.want - c.alloc;
+    }
+  }
+
+  if (adjustedSkus === 0) return null;
+
+  return {
+    updatedMatrix: {
+      ...params.matrix,
+      rows: nextRows,
+    },
+    adjustedSkus,
+    totalReducedBags,
+  };
+}
+
+export function fitAvailableFgFifoToMatrix(params: {
+  matrix: DemandMatrixData;
+  shortages: VariantShortageInfo[];
+}): {
+  updatedMatrix: DemandMatrixData;
+  adjustedSkus: number;
+  totalReducedBags: number;
+} | null {
+  const shortSkuTargets = new Map<string, number>();
+  for (const s of params.shortages) {
+    if (s.isShort && s.fgAvailableForDemand !== null) {
+      shortSkuTargets.set(normalizeSkuKey(s.materialCode), Math.max(0, Math.round(s.fgAvailableForDemand)));
+    }
+  }
+  if (shortSkuTargets.size === 0) return null;
+
+  const nextRows = params.matrix.rows.map((r) => ({
+    ...r,
+    quantities: { ...r.quantities },
+    originalQuantities: { ...(r.originalQuantities || r.quantities) },
+  }));
+
+  let adjustedSkus = 0;
+  let totalReducedBags = 0;
+
+  for (const prod of params.matrix.products) {
+    const norm = normalizeSkuKey(prod.materialCode);
+    if (!shortSkuTargets.has(norm)) continue;
+    const availPool = shortSkuTargets.get(norm)!;
+
+    let totalWanted = 0;
+    for (const row of nextRows) {
+      totalWanted += Math.max(0, Math.round(Number(row.quantities[prod.key]) || 0));
+    }
+    if (totalWanted <= availPool) continue;
+
+    let remainingPool = availPool;
+    let changedThisSku = false;
+    for (let idx = 0; idx < nextRows.length; idx += 1) {
+      const want = Math.max(0, Math.round(Number(nextRows[idx].quantities[prod.key]) || 0));
+      if (want <= 0) continue;
+      const alloc = Math.min(want, Math.max(0, remainingPool));
+      remainingPool = Math.max(0, remainingPool - alloc);
+      if (alloc !== want) {
+        nextRows[idx].quantities[prod.key] = alloc;
+        totalReducedBags += want - alloc;
+        changedThisSku = true;
+      }
+    }
+    if (changedThisSku) {
+      adjustedSkus += 1;
     }
   }
 
@@ -2842,6 +2930,14 @@ export function buildTransporterFreightLedger(params: {
     const varianceKg = kantaNetMt > 0 ? Math.round((kantaNetMt - plannedMt) * 1000) : 0;
 
     const effectiveMt = kantaNetMt > 0 ? kantaNetMt : plannedMt;
+    const resolvedFreightMode =
+      meta?.freightMode || dir?.freightMode || 'FIXED';
+    const resolvedFreightRate =
+      meta?.freightRate !== undefined && Number(meta.freightRate) > 0
+        ? Number(meta.freightRate)
+        : dir?.freightRate && Number(dir.freightRate) > 0
+        ? Number(dir.freightRate)
+        : 0;
     const masterSuggestedFreight = dir
       ? dir.freightMode === 'PER_MT'
         ? Math.round((Number(dir.freightRate) || 0) * effectiveMt)
@@ -2853,6 +2949,12 @@ export function buildTransporterFreightLedger(params: {
     const baseFreight =
       meta?.freightAmount !== undefined && Number(meta.freightAmount) > 0
         ? Math.round(Number(meta.freightAmount))
+        : resolvedFreightRate > 0 && resolvedFreightMode !== 'FIXED'
+        ? resolvedFreightMode === 'PER_MT'
+          ? Math.round(resolvedFreightRate * effectiveMt)
+          : Math.round(resolvedFreightRate * 20 * effectiveMt)
+        : resolvedFreightRate > 0 && resolvedFreightMode === 'FIXED'
+        ? Math.round(resolvedFreightRate)
         : masterSuggestedFreight;
     const detentionHours = Math.max(0, Number(meta?.detentionHours) || 0);
     const detentionCharge = Math.max(0, Math.round(Number(meta?.detentionCharge) || 0));
@@ -2877,6 +2979,8 @@ export function buildTransporterFreightLedger(params: {
       kantaNetMt,
       varianceKg,
       baseFreight,
+      freightMode: resolvedFreightMode,
+      freightRate: resolvedFreightRate,
       masterSuggestedFreight,
       detentionHours,
       detentionCharge,
@@ -3150,7 +3254,11 @@ export function parseFullWorkspaceJsonPayload(rawJson: string): WorkspaceFullBac
         parsed.demandMeta && typeof parsed.demandMeta === 'object' ? parsed.demandMeta : {},
       opsConfig:
         parsed.opsConfig && typeof parsed.opsConfig === 'object'
-          ? { ...createEmptyWorkspaceOpsConfig(), ...parsed.opsConfig }
+          ? {
+              ...createEmptyWorkspaceOpsConfig(),
+              ...parsed.opsConfig,
+              customBuilder: normalizeCustomBuilderConfig(parsed.opsConfig.customBuilder),
+            }
           : createEmptyWorkspaceOpsConfig(),
       colorCounter: Number(parsed.colorCounter) || 0,
       defaultBagWeightKg: Number(parsed.defaultBagWeightKg) || 50,
@@ -3559,6 +3667,562 @@ export function buildMonthlyMisSummary(params: {
     parties,
   };
 }
+
+/* =========================================================
+   REPEAT LAST TRIP MATCHER (1-CLICK VEHICLE HISTORY RECALL)
+   ========================================================= */
+
+export interface LastTripSuggestion {
+  vehicleNo: string;
+  lastDemandId: string;
+  lastColorCode: string;
+  lastDateTime: string;
+  lastRoute: string;
+  totalPrevParties: number;
+  matchingTokens: string[];
+  missingTokens: string[];
+  totalMatchQty: number;
+  totalMatchMt: number;
+}
+
+export function findLastTripForVehicle(params: {
+  vehicleNo: string;
+  archive: ArchiveRecord[];
+  cleanedData: CleanedOrderRow[];
+  defaultBagWeightKg?: number;
+}): LastTripSuggestion | null {
+  const normVeh = (params.vehicleNo || '').trim().toUpperCase().replace(/\s+/g, '');
+  if (normVeh.length < 4 || params.archive.length === 0) return null;
+
+  const tripBuckets = new Map<
+    string,
+    {
+      demandId: string;
+      colorCode: string;
+      dateTime: string;
+      tsMs: number;
+      orderIdx: number;
+      records: ArchiveRecord[];
+    }
+  >();
+
+  params.archive.forEach((rec, idx) => {
+    const recVeh = (rec.vehicleNo || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (!recVeh || recVeh !== normVeh) return;
+    const dId = (rec.demandId || '').trim();
+    if (!dId) return;
+    const key = dId.toUpperCase();
+    const existing = tripBuckets.get(key);
+    const tsMs = parseFlexibleDateTimeMs(rec.dateTime) ?? 0;
+    if (existing) {
+      existing.records.push(rec);
+      existing.orderIdx = idx;
+      if (tsMs > existing.tsMs) {
+        existing.tsMs = tsMs;
+        existing.dateTime = rec.dateTime;
+      }
+    } else {
+      tripBuckets.set(key, {
+        demandId: dId,
+        colorCode: (rec.colorCode || '').trim() || 'C-?',
+        dateTime: rec.dateTime,
+        tsMs,
+        orderIdx: idx,
+        records: [rec],
+      });
+    }
+  });
+
+  if (tripBuckets.size === 0) return null;
+
+  const latestTrip = Array.from(tripBuckets.values()).sort((a, b) => {
+    if (b.tsMs !== a.tsMs) return b.tsMs - a.tsMs;
+    return b.orderIdx - a.orderIdx;
+  })[0];
+
+  const orderedTokens: string[] = [];
+  const seenTokenKeys = new Set<string>();
+  const routeCounts = new Map<string, number>();
+
+  for (const r of latestTrip.records) {
+    const rt = (r.route || '').trim().toUpperCase();
+    if (rt && rt !== 'ALL' && rt !== 'MULTI') {
+      routeCounts.set(rt, (routeCounts.get(rt) || 0) + 1);
+    }
+    const ag = extractAgency(r.agNo, r.partyName);
+    const pos = (r.posCode || '').trim().toUpperCase();
+    const dr = (r.drCode || '').trim().toUpperCase();
+    const tok = ag || pos || dr;
+    if (!tok) continue;
+    const tokKey = tok.toUpperCase();
+    if (!seenTokenKeys.has(tokKey)) {
+      seenTokenKeys.add(tokKey);
+      orderedTokens.push(tok);
+    }
+  }
+
+  if (orderedTokens.length === 0) return null;
+
+  const lastRoute =
+    Array.from(routeCounts.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
+
+  const plannedMap = buildPlannedQtyMap(params.archive);
+  const bagKg = params.defaultBagWeightKg || 50;
+  const openRows: Array<{
+    row: CleanedOrderRow;
+    availQty: number;
+    unitKg: number;
+  }> = [];
+
+  for (const row of params.cleanedData) {
+    const rawOpen = Number(row.openQuantity) || 0;
+    if (rawOpen <= 0) continue;
+    const pk = buildOrderPlanKey(
+      row.drCode,
+      row.salesOrder,
+      row.productCode,
+      row.agency,
+      row.posCode || '',
+      row.partyName
+    );
+    const already = pk ? plannedMap.get(pk) || 0 : 0;
+    let avail = 0;
+    if (already >= rawOpen) {
+      if (pk) plannedMap.set(pk, already - rawOpen);
+    } else {
+      avail = rawOpen - already;
+      if (pk) plannedMap.set(pk, 0);
+    }
+    if (avail > 0) {
+      openRows.push({
+        row,
+        availQty: avail,
+        unitKg: parseUnitWeightKg(row.productDescription || row.productCode, bagKg).kg,
+      });
+    }
+  }
+
+  const matchingTokens: string[] = [];
+  const missingTokens: string[] = [];
+  const consumedIds = new Set<string>();
+  let totalMatchQty = 0;
+  let totalMatchKg = 0;
+
+  for (const tok of orderedTokens) {
+    const kRaw = tok.trim().toUpperCase();
+    const kClean = kRaw.replace(/[\s-]+/g, '');
+    const kDigits = kRaw.replace(/\D+/g, '');
+    let matchedQty = 0;
+    let matchedKg = 0;
+
+    for (const item of openRows) {
+      if (consumedIds.has(item.row.id)) continue;
+      const hit = matchesPartyToken(
+        item.row.drCode,
+        item.row.agency,
+        item.row.salesOrder,
+        item.row.partyName,
+        kRaw,
+        kClean,
+        kDigits,
+        item.row.posCode || '',
+        item.row.altDrCode || '',
+        true
+      );
+      if (hit) {
+        consumedIds.add(item.row.id);
+        matchedQty += item.availQty;
+        matchedKg += item.availQty * item.unitKg;
+      }
+    }
+
+    if (matchedQty > 0) {
+      matchingTokens.push(tok);
+      totalMatchQty += matchedQty;
+      totalMatchKg += matchedKg;
+    } else {
+      missingTokens.push(tok);
+    }
+  }
+
+  return {
+    vehicleNo: normVeh,
+    lastDemandId: latestTrip.demandId,
+    lastColorCode: latestTrip.colorCode,
+    lastDateTime: latestTrip.dateTime,
+    lastRoute,
+    totalPrevParties: orderedTokens.length,
+    matchingTokens,
+    missingTokens,
+    totalMatchQty,
+    totalMatchMt: Math.round((totalMatchKg / 1000) * 100) / 100,
+  };
+}
+
+/* =========================================================
+   23. DAILY DEMAND PLANNING VS ACTUAL BILLING + VARIANT SHORT
+   ========================================================= */
+
+export const DAILY_VARIANCE_REASON_PRESETS = [
+  'Matched (Full Billed)',
+  'FG Stock Variant Short',
+  'SAP OBD Pending (Not Punched)',
+  'Truck Capacity Cut / Overload',
+  'Party Cancelled / Order Changed',
+  'Hold for Mill Batch / Production',
+  'Kanta Net Weight Difference',
+  'Credit Block / Payment Hold',
+  'Manual Dispatch Split',
+] as const;
+
+export function buildDailyPlanVsBillingReport(params: {
+  archive: ArchiveRecord[];
+  demandMeta: Record<string, DemandLogisticsMeta>;
+  fgStock?: FgStockItem[];
+  fgDeductionMode?: FgDeductionMode;
+  fgBaselineAt?: string;
+  dateFilter?: string; // 'ALL' or 'YYYY-MM-DD'
+  defaultBagWeightKg?: number;
+}): DailyPlanVsBillingReport {
+  const bagKg = params.defaultBagWeightKg && params.defaultBagWeightKg > 0 ? params.defaultBagWeightKg : 50;
+  const fgStockList = params.fgStock || [];
+  const hasFgStock = fgStockList.length > 0;
+  const liveFgRows = hasFgStock
+    ? buildLiveFgBalanceRows({
+        cleanedData: [],
+        archive: params.archive,
+        openingFgStock: fgStockList,
+        productionReceipts: [],
+        millPipeline: [],
+        fgDeductionMode: params.fgDeductionMode || 'UNPUNCHED',
+        fgBaselineAt: params.fgBaselineAt || '',
+        materialSlocs: {},
+      })
+    : [];
+  const fgReadyBySku = new Map<string, number>();
+  for (const r of liveFgRows) {
+    const k = normalizeSkuKey(r.materialCode);
+    if (k) fgReadyBySku.set(k, r.readyAvailable);
+  }
+
+  const availableDatesSet = new Set<string>();
+  for (const rec of params.archive) {
+    const iso = normalizeDateIso(rec.dateTime) || localDateIso();
+    if (iso) availableDatesSet.add(iso);
+  }
+  const availableDates = Array.from(availableDatesSet).sort((a, b) => b.localeCompare(a));
+  const rawFilter = (params.dateFilter || '').trim();
+  const effectiveFilter =
+    rawFilter === 'ALL'
+      ? 'ALL'
+      : rawFilter && availableDatesSet.has(rawFilter)
+      ? rawFilter
+      : availableDates[0] || 'ALL';
+
+  type DemandBucket = {
+    demandId: string;
+    dateIso: string;
+    dateTime: string;
+    vehicleNo: string;
+    colorCode: string;
+    route: string;
+    sapObdNo: string;
+    statusSet: Set<string>;
+    originalOrderBags: number;
+    originalOrderKg: number;
+    plannedBags: number;
+    plannedKg: number;
+    actualBilledBags: number;
+    actualBilledKg: number;
+    shortageReasons: Set<string>;
+    skuMap: Map<
+      string,
+      {
+        materialCode: string;
+        productDescription: string;
+        originalOrderBags: number;
+        plannedBags: number;
+        actualBilledBags: number;
+      }
+    >;
+  };
+
+  const demandMap = new Map<string, DemandBucket>();
+
+  for (const rec of params.archive) {
+    const did = (rec.demandId || '').trim();
+    if (!did) continue;
+    const dateIso = normalizeDateIso(rec.dateTime) || localDateIso();
+    if (effectiveFilter !== 'ALL' && dateIso !== effectiveFilter) continue;
+
+    const plannedQ = Math.max(0, Number(rec.qty) || 0);
+    const origRaw = Number(rec.originalPendingQty) || 0;
+    const origQ = origRaw > plannedQ ? origRaw : plannedQ;
+    const { kg } = parseUnitWeightKg(rec.productDescription || rec.materialCode, bagKg);
+    const lineStatus = (rec.status || '').trim();
+    const lineHasObd = Boolean((rec.sapObdNo || '').trim());
+    const linePunched =
+      lineHasObd || /SAP\s*PUNCHED|BILLED/i.test(lineStatus);
+    const billedQ = linePunched ? plannedQ : 0;
+
+    let bucket = demandMap.get(did);
+    if (!bucket) {
+      bucket = {
+        demandId: did,
+        dateIso,
+        dateTime: rec.dateTime,
+        vehicleNo: (rec.vehicleNo || '').trim().toUpperCase(),
+        colorCode: (rec.colorCode || '').trim().toUpperCase(),
+        route: (rec.route || '').trim() || 'ALL',
+        sapObdNo: (rec.sapObdNo || '').trim(),
+        statusSet: new Set<string>(),
+        originalOrderBags: 0,
+        originalOrderKg: 0,
+        plannedBags: 0,
+        plannedKg: 0,
+        actualBilledBags: 0,
+        actualBilledKg: 0,
+        shortageReasons: new Set<string>(),
+        skuMap: new Map(),
+      };
+      demandMap.set(did, bucket);
+    }
+
+    if (lineStatus) bucket.statusSet.add(lineStatus);
+    if (rec.sapObdNo && !bucket.sapObdNo) bucket.sapObdNo = rec.sapObdNo.trim();
+    if (rec.route && bucket.route !== 'MULTI' && bucket.route !== rec.route.trim()) {
+      if (bucket.route !== 'ALL') bucket.route = 'MULTI';
+      else bucket.route = rec.route.trim();
+    }
+    if (rec.shortageReason && rec.shortageReason.trim()) {
+      bucket.shortageReasons.add(rec.shortageReason.trim());
+    }
+
+    bucket.originalOrderBags += origQ;
+    bucket.originalOrderKg += origQ * kg;
+    bucket.plannedBags += plannedQ;
+    bucket.plannedKg += plannedQ * kg;
+    bucket.actualBilledBags += billedQ;
+    bucket.actualBilledKg += billedQ * kg;
+
+    const skuKey = normalizeSkuKey(rec.materialCode) || rec.materialCode.trim().toUpperCase();
+    const prevSku = bucket.skuMap.get(skuKey);
+    if (!prevSku) {
+      bucket.skuMap.set(skuKey, {
+        materialCode: rec.materialCode.trim(),
+        productDescription: (rec.productDescription || rec.materialCode).trim(),
+        originalOrderBags: origQ,
+        plannedBags: plannedQ,
+        actualBilledBags: billedQ,
+      });
+    } else {
+      prevSku.originalOrderBags += origQ;
+      prevSku.plannedBags += plannedQ;
+      prevSku.actualBilledBags += billedQ;
+    }
+  }
+
+  const dailySkuAgg = new Map<
+    string,
+    {
+      materialCode: string;
+      productDescription: string;
+      demands: Set<string>;
+      originalOrderBags: number;
+      plannedBags: number;
+      actualBilledBags: number;
+      cutBags: number;
+      fgAvailable: number;
+    }
+  >();
+
+  const rows: DailyPlanVsBillingDemandRow[] = [];
+
+  Array.from(demandMap.values()).forEach((b) => {
+    const meta = getDemandMetaEntry(params.demandMeta, b.demandId);
+    const originalOrderMt = Math.round((b.originalOrderKg / 1000) * 100) / 100;
+    const plannedMt = Math.round((b.plannedKg / 1000) * 100) / 100;
+    const actualBilledMt = Math.round((b.actualBilledKg / 1000) * 100) / 100;
+    const kantaNetMt = Math.max(0, Number(meta?.kantaNetMt) || 0);
+    const isPunched = b.actualBilledBags > 0 || Boolean(b.sapObdNo);
+
+    const variantShortItems: DailyPlanVsBillingVariantShortItem[] = [];
+    b.skuMap.forEach((sku, normKey) => {
+      const fgAvail = hasFgStock ? fgReadyBySku.get(normKey) ?? 0 : 0;
+      const cutShort = Math.max(0, sku.originalOrderBags - sku.plannedBags);
+      const fgDeficit = hasFgStock && fgAvail < 0 ? Math.abs(fgAvail) : 0;
+      const isShort = cutShort > 0 || fgDeficit > 0;
+
+      if (isShort) {
+        const shortBags = cutShort > 0 ? cutShort : Math.min(sku.plannedBags, fgDeficit);
+        variantShortItems.push({
+          materialCode: sku.materialCode,
+          productDescription: sku.productDescription,
+          originalOrderBags: sku.originalOrderBags,
+          plannedBags: sku.plannedBags,
+          shortBags,
+          fgAvailable: fgAvail,
+          source:
+            cutShort > 0 && fgDeficit > 0
+              ? 'BOTH'
+              : cutShort > 0
+              ? 'CUT_IN_DEMAND'
+              : 'FG_SHORTAGE',
+        });
+      }
+
+      let dSku = dailySkuAgg.get(normKey);
+      if (!dSku) {
+        dSku = {
+          materialCode: sku.materialCode,
+          productDescription: sku.productDescription,
+          demands: new Set<string>(),
+          originalOrderBags: 0,
+          plannedBags: 0,
+          actualBilledBags: 0,
+          cutBags: 0,
+          fgAvailable: fgAvail,
+        };
+        dailySkuAgg.set(normKey, dSku);
+      }
+      dSku.demands.add(b.demandId);
+      dSku.originalOrderBags += sku.originalOrderBags;
+      dSku.plannedBags += sku.plannedBags;
+      dSku.actualBilledBags += sku.actualBilledBags;
+      dSku.cutBags += cutShort;
+    });
+
+    const totalVariantShortBags = variantShortItems.reduce((s, it) => s + it.shortBags, 0);
+    const varianceBags = b.actualBilledBags - b.originalOrderBags;
+    const varianceMt = Math.round((actualBilledMt - originalOrderMt) * 100) / 100;
+
+    let inferredReason = 'Matched (Full Billed)';
+    if (b.actualBilledBags === 0 && b.plannedBags > 0) {
+      inferredReason = meta?.holdForMillBatch
+        ? 'Hold for Mill Batch / Production'
+        : 'SAP OBD Pending (Not Punched)';
+    } else if (totalVariantShortBags > 0 && b.plannedBags < b.originalOrderBags) {
+      inferredReason = 'FG Stock Variant Short';
+    } else if (b.plannedBags < b.originalOrderBags) {
+      inferredReason =
+        Array.from(b.shortageReasons)[0] || 'Truck Capacity Cut / Overload';
+    } else if (totalVariantShortBags > 0) {
+      inferredReason = 'FG Stock Variant Short';
+    } else if (b.actualBilledBags < b.plannedBags) {
+      inferredReason = 'Manual Dispatch Split';
+    } else if (kantaNetMt > 0 && Math.abs(kantaNetMt - actualBilledMt) >= 0.15) {
+      inferredReason = 'Kanta Net Weight Difference';
+    }
+
+    const statusLabel =
+      b.actualBilledBags > 0 && b.actualBilledBags >= b.plannedBags
+        ? 'SAP Punched'
+        : b.actualBilledBags > 0
+        ? 'Partial OBD'
+        : b.statusSet.has('DEDUCTED')
+        ? 'DEDUCTED (OBD Pending)'
+        : 'Planned';
+
+    rows.push({
+      demandId: b.demandId,
+      dateIso: b.dateIso,
+      dateTime: b.dateTime,
+      vehicleNo: b.vehicleNo,
+      colorCode: b.colorCode,
+      route: b.route,
+      transporterName: meta?.transporterName || '',
+      freightMode: meta?.freightMode,
+      freightRate: meta?.freightRate,
+      freightAmount: Number(meta?.freightAmount) || 0,
+      sapObdNo: b.sapObdNo,
+      status: statusLabel,
+      isPunched,
+      originalOrderBags: b.originalOrderBags,
+      originalOrderMt,
+      plannedBags: b.plannedBags,
+      plannedMt,
+      actualBilledBags: b.actualBilledBags,
+      actualBilledMt,
+      kantaNetMt,
+      varianceBags,
+      varianceMt,
+      inferredReason,
+      varianceReason: (meta?.varianceReason || '').trim() || inferredReason,
+      varianceNote: (meta?.varianceNote || '').trim(),
+      variantShortItems,
+      totalVariantShortBags,
+    });
+  });
+
+  rows.reverse();
+
+  const skuShorts: DailyPlanVsBillingSkuRow[] = Array.from(dailySkuAgg.values())
+    .map((s) => {
+      const shortVsOrderBags = Math.max(0, s.originalOrderBags - s.plannedBags);
+      const isFgNeg = hasFgStock && s.fgAvailable < 0;
+      const statusLabel =
+        shortVsOrderBags > 0 && isFgNeg
+          ? `Cut -${shortVsOrderBags}b & FG ${s.fgAvailable}b`
+          : shortVsOrderBags > 0
+          ? `Demand Cut -${shortVsOrderBags}b`
+          : isFgNeg
+          ? `FG Short ${s.fgAvailable}b`
+          : 'OK';
+      return {
+        materialCode: s.materialCode,
+        productDescription: s.productDescription,
+        demandsCount: s.demands.size,
+        originalOrderBags: s.originalOrderBags,
+        plannedBags: s.plannedBags,
+        actualBilledBags: s.actualBilledBags,
+        shortVsOrderBags,
+        fgAvailable: s.fgAvailable,
+        statusLabel,
+      };
+    })
+    .sort((a, b) => {
+      const aScore = a.shortVsOrderBags * 1000 + (a.fgAvailable < 0 ? Math.abs(a.fgAvailable) : 0);
+      const bScore = b.shortVsOrderBags * 1000 + (b.fgAvailable < 0 ? Math.abs(b.fgAvailable) : 0);
+      if (bScore !== aScore) return bScore - aScore;
+      return b.plannedBags - a.plannedBags;
+    });
+
+  const totalOriginalOrderBags = rows.reduce((s, r) => s + r.originalOrderBags, 0);
+  const totalOriginalOrderMt = Math.round(rows.reduce((s, r) => s + r.originalOrderMt, 0) * 100) / 100;
+  const totalPlannedBags = rows.reduce((s, r) => s + r.plannedBags, 0);
+  const totalPlannedMt = Math.round(rows.reduce((s, r) => s + r.plannedMt, 0) * 100) / 100;
+  const totalActualBilledBags = rows.reduce((s, r) => s + r.actualBilledBags, 0);
+  const totalActualBilledMt = Math.round(rows.reduce((s, r) => s + r.actualBilledMt, 0) * 100) / 100;
+  const totalKantaNetMt = Math.round(rows.reduce((s, r) => s + r.kantaNetMt, 0) * 100) / 100;
+  const totalVarianceBags = totalActualBilledBags - totalOriginalOrderBags;
+  const totalVarianceMt = Math.round((totalActualBilledMt - totalOriginalOrderMt) * 100) / 100;
+  const totalVariantShortBags = rows.reduce((s, r) => s + r.totalVariantShortBags, 0);
+  const punchedDemands = rows.filter((r) => r.actualBilledBags > 0).length;
+  const billingEfficiencyPct =
+    totalPlannedBags > 0 ? Math.round((totalActualBilledBags / totalPlannedBags) * 100) : 0;
+
+  return {
+    dateFilter: effectiveFilter,
+    availableDates,
+    totalDemands: rows.length,
+    punchedDemands,
+    pendingPunchDemands: Math.max(0, rows.length - punchedDemands),
+    totalOriginalOrderBags,
+    totalOriginalOrderMt,
+    totalPlannedBags,
+    totalPlannedMt,
+    totalActualBilledBags,
+    totalActualBilledMt,
+    totalKantaNetMt,
+    totalVarianceBags,
+    totalVarianceMt,
+    totalVariantShortBags,
+    billingEfficiencyPct,
+    rows,
+    skuShorts,
+  };
+}
+
 
 
 

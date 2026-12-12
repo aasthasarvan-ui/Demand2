@@ -20,6 +20,7 @@ import {
   FileText,
   Focus,
   FolderSync,
+  History,
   IndianRupee,
   Keyboard,
   KeyRound,
@@ -53,16 +54,20 @@ import {
   Table2,
   Trash2,
   Truck,
+  Undo2,
   Upload,
   UserCheck,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
   ArchiveBackupSnapshot,
   ArchiveRecord,
   BillingSkuRateEntry,
+  BulkObdPairMatch,
   CleanedOrderRow,
   CloudWorkspaceInfo,
+  DayCloseRecord,
   DemandLogisticsMeta,
   DemandMatrixData,
   DeskMode,
@@ -74,6 +79,7 @@ import {
   FgStockItem,
   GateQueueEntry,
   ManualDemandEntryPayload,
+  MultiTruckBatchLine,
   MultiTruckPackPlan,
   PartyBillingDetailEntry,
   PartyRouteMasterEntry,
@@ -84,9 +90,12 @@ import {
   RoutePlanLine,
   RowWiseDemandLine,
   SheetTabId,
+  ShortNameAliases,
   ToastNotice,
+  UndoActionSnapshot,
   VariantShortageInfo,
   VehicleDirectoryEntry,
+  VehicleWarningEntry,
   WorkspaceBrandingConfig,
   WorkspaceOpsConfig,
 } from './types/demand';
@@ -154,6 +163,7 @@ import {
   createDemandFromRouteLines,
   createManualDemand,
   deductArchivedFromCleaned,
+  editMatrixProductColumn,
   enrichMatrixOrderMetadata,
   generateDemandInTypedSequence,
   getDemandMetaEntry,
@@ -186,9 +196,37 @@ import {
   createEmptyWorkspaceOpsConfig,
   DEFAULT_WORKSPACE_OPS_CONFIG,
   enrichVariantShortagesWithPipeline,
+  fitAvailableFgFifoToMatrix,
   parseFullWorkspaceJsonPayload,
   reconcileSapBillingAgainstArchive,
 } from './utils/opsEngine';
+import {
+  clearQuickInputAutoDraft,
+  ensureAutoShortNameAliases,
+  expandAliasTokensInInput,
+  isDateLockedByDayClose,
+  isHoldPlaceholderVehicle,
+  loadDayCloseRecords,
+  loadDismissedShortNameKeys,
+  loadQuickInputAutoDraft,
+  loadShortNameAliases,
+  loadUndoSnapshots,
+  loadVehicleWarnings,
+  nextHoldPlaceholderVehicle,
+  normalizeAliasCode,
+  pushUndoSnapshotToList,
+  removeUndoSnapshotFromList,
+  saveDayCloseRecords,
+  saveDismissedShortNameKeys,
+  saveQuickInputAutoDraft,
+  saveShortNameAliases,
+  saveVehicleWarnings,
+} from './utils/dispatchExtras';
+import {
+  exportBatchDemandsPdf,
+  exportBatchThermalSlipsPdf,
+} from './utils/shiftReportsPdf';
+import { normalizeCustomBuilderConfig } from './utils/customBuilderEngine';
 import {
   cleanPendingOrdersManual,
   downloadFgStockTemplate,
@@ -277,6 +315,7 @@ import {
   WhatsAppOrderParserModal,
 } from './components/SmartOpsModals';
 import { MasterSheetView } from './components/MasterSheetView';
+import { SelfBuilderView } from './components/SelfBuilderView';
 import { SkippedOrdersModal } from './components/SkippedOrdersModal';
 import { ThemeSettingsModal } from './components/ThemeSettingsModal';
 import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
@@ -307,6 +346,7 @@ import { SpotlightActionItem, SpotlightCommandModal } from './components/Spotlig
 import { TruckBalancerModal } from './components/TruckBalancerModal';
 import { PartyHistoryDrawer, PartyHistoryTarget } from './components/PartyHistoryDrawer';
 import { FloatingCalculatorWidget } from './components/FloatingCalculatorWidget';
+import { FloatingSapPunchStrip } from './components/FloatingSapPunchStrip';
 import { ThermalTicketModal } from './components/ThermalTicketModal';
 import {
   AdminConsoleModal,
@@ -590,6 +630,87 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
+const DEFAULT_QUICK_FREIGHT_MODE_KEY = 'gd_default_quick_freight_mode';
+const RECENT_QUICK_FREIGHT_PRESETS_KEY = 'gd_recent_quick_freight_presets';
+
+export interface QuickFreightPreset {
+  mode: 'FIXED' | 'PER_BAG' | 'PER_MT';
+  rate: number;
+}
+
+function loadDefaultQuickFreightMode(): '' | 'FIXED' | 'PER_BAG' | 'PER_MT' {
+  try {
+    const raw = (localStorage.getItem(DEFAULT_QUICK_FREIGHT_MODE_KEY) || '').trim().toUpperCase();
+    if (raw === 'PER_BAG' || raw === 'PER_MT' || raw === 'FIXED') return raw;
+    return '';
+  } catch {
+    return '';
+  }
+}
+
+function saveDefaultQuickFreightMode(mode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT'): void {
+  try {
+    if (!mode) {
+      localStorage.removeItem(DEFAULT_QUICK_FREIGHT_MODE_KEY);
+    } else {
+      localStorage.setItem(DEFAULT_QUICK_FREIGHT_MODE_KEY, mode);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function loadRecentQuickFreightPresets(): QuickFreightPreset[] {
+  try {
+    const raw = localStorage.getItem(RECENT_QUICK_FREIGHT_PRESETS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(
+        (item): item is QuickFreightPreset =>
+          Boolean(item) &&
+          (item.mode === 'PER_BAG' || item.mode === 'PER_MT' || item.mode === 'FIXED') &&
+          Number(item.rate) > 0
+      )
+      .slice(0, 4);
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentQuickFreightPreset(
+  prev: QuickFreightPreset[],
+  mode: 'FIXED' | 'PER_BAG' | 'PER_MT',
+  rate: number
+): QuickFreightPreset[] {
+  const cleanRate = Math.round(rate * 100) / 100;
+  if (!(cleanRate > 0)) return prev;
+  const next = [
+    { mode, rate: cleanRate },
+    ...prev.filter((p) => !(p.mode === mode && p.rate === cleanRate)),
+  ].slice(0, 4);
+  try {
+    localStorage.setItem(RECENT_QUICK_FREIGHT_PRESETS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
+function removeRecentQuickFreightPreset(
+  prev: QuickFreightPreset[],
+  idx: number
+): QuickFreightPreset[] {
+  const next = prev.filter((_, i) => i !== idx);
+  try {
+    localStorage.setItem(RECENT_QUICK_FREIGHT_PRESETS_KEY, JSON.stringify(next));
+  } catch {
+    // ignore storage errors
+  }
+  return next;
+}
+
 interface ConfirmPromptState {
   title: string;
   message: string;
@@ -622,6 +743,7 @@ const SHEET_NAV_ITEMS: Array<{
   { id: 'loading_sequence', label: 'Bay Sequence Planner', sheetCode: 'Loading_Sequence', shortcut: 'Ctrl+Alt+J', icon: Layers },
   { id: 'freight_ledger', label: 'Freight & Billing', sheetCode: 'Freight_Settlement', shortcut: 'Alt+0', icon: IndianRupee },
   { id: 'master_sheet', label: 'Master Sheet (Veh/DR)', sheetCode: 'Master_Sheet', shortcut: 'Ctrl+Alt+V', icon: BookMarked },
+  { id: 'self_builder', label: 'Self-Builder Studio', sheetCode: 'Self_Builder_Studio', shortcut: 'Ctrl+Alt+U', icon: Wrench },
   { id: 'demand_archive', label: 'Demand Archive', sheetCode: 'Demand_Archive', shortcut: 'Alt+7', icon: Archive },
   { id: 'daily_summary', label: 'Daily Summary', sheetCode: 'Daily_Vehicle_Summary', shortcut: 'Alt+Y', icon: Truck },
   { id: 'remaining_balance', label: 'Remaining Balance', sheetCode: 'Remaining_Open_Balance', shortcut: 'Alt+R', icon: Scale },
@@ -692,6 +814,8 @@ export function App() {
   const [showThemeModal, setShowThemeModal] = useState(false);
   const [showSizePopover, setShowSizePopover] = useState(false);
   const sizePopoverRef = useRef<HTMLDivElement | null>(null);
+  const [showUndoPopover, setShowUndoPopover] = useState(false);
+  const undoPopoverRef = useRef<HTMLDivElement | null>(null);
 
   // Focus / Clean Workspace Mode & Custom Quick-Pin Bar
   const [focusMode, setFocusMode] = useState(false);
@@ -746,15 +870,18 @@ export function App() {
   }, [appThemeId, tableDensity, displaySize]);
 
   useEffect(() => {
-    if (!showSizePopover) return;
+    if (!showSizePopover && !showUndoPopover) return;
     const onOutside = (ev: MouseEvent) => {
-      if (sizePopoverRef.current && !sizePopoverRef.current.contains(ev.target as Node)) {
+      if (showSizePopover && sizePopoverRef.current && !sizePopoverRef.current.contains(ev.target as Node)) {
         setShowSizePopover(false);
+      }
+      if (showUndoPopover && undoPopoverRef.current && !undoPopoverRef.current.contains(ev.target as Node)) {
+        setShowUndoPopover(false);
       }
     };
     window.addEventListener('mousedown', onOutside);
     return () => window.removeEventListener('mousedown', onOutside);
-  }, [showSizePopover]);
+  }, [showSizePopover, showUndoPopover]);
 
   // Core workbook state persisted in localStorage
   const [cleanedData, setCleanedData] = useState<CleanedOrderRow[]>(() => {
@@ -801,6 +928,7 @@ export function App() {
       ...createEmptyWorkspaceOpsConfig(),
       ...stored,
       branding: stored.branding || mirror || undefined,
+      customBuilder: normalizeCustomBuilderConfig(stored.customBuilder),
     };
   });
   const [pendingDiff, setPendingDiff] = useState<PendingDiffSummary | null>(() =>
@@ -993,7 +1121,84 @@ export function App() {
   const [routeFilter, setRouteFilter] = useState('');
   const [planMode, setPlanMode] = useState<QuickPlanMode>('ALL');
   const [quickPosCode, setQuickPosCode] = useState('');
+  const [selectedOrderDates, setSelectedOrderDates] = useState<string[]>([]);
+  const [defaultQuickFreightMode, setDefaultQuickFreightMode] = useState<
+    '' | 'FIXED' | 'PER_BAG' | 'PER_MT'
+  >(() => loadDefaultQuickFreightMode());
+  const [quickFreightMode, setQuickFreightMode] = useState<'' | 'FIXED' | 'PER_BAG' | 'PER_MT'>(
+    () => loadDefaultQuickFreightMode()
+  );
+  const [quickFreightRate, setQuickFreightRate] = useState('');
+  const [recentQuickFreightPresets, setRecentQuickFreightPresets] = useState<QuickFreightPreset[]>(
+    () => loadRecentQuickFreightPresets()
+  );
   const [lastUnmatchedTokens, setLastUnmatchedTokens] = useState<string[]>([]);
+  const [shortNameAliases, setShortNameAliases] = useState<ShortNameAliases>(() =>
+    loadShortNameAliases()
+  );
+  const dismissedShortNamesRef = useRef(loadDismissedShortNameKeys());
+  const [allIndBatchPdfBusy, setAllIndBatchPdfBusy] = useState(false);
+  const [vehicleWarnings, setVehicleWarnings] = useState<Record<string, VehicleWarningEntry>>(
+    () => loadVehicleWarnings()
+  );
+  const [dayCloseRecords, setDayCloseRecords] = useState<Record<string, DayCloseRecord>>(() =>
+    loadDayCloseRecords()
+  );
+  const dayCloseRecordsRef = useRef<Record<string, DayCloseRecord>>(dayCloseRecords);
+  dayCloseRecordsRef.current = dayCloseRecords;
+  const [undoSnapshots, setUndoSnapshots] = useState<UndoActionSnapshot[]>(() =>
+    loadUndoSnapshots()
+  );
+  const [restoredAutoDraftAt, setRestoredAutoDraftAt] = useState<string | null>(null);
+  const autoDraftHydratedRef = useRef(false);
+
+  // A. Auto-Draft restore on initial load
+  useEffect(() => {
+    if (autoDraftHydratedRef.current) return;
+    autoDraftHydratedRef.current = true;
+    const draft = loadQuickInputAutoDraft();
+    if (!draft) return;
+    if (!vehicleNo && !rawParties && !quickPosCode && !quickFreightRate) {
+      setVehicleNo(draft.vehicleNo || '');
+      setRawParties(draft.rawParties || '');
+      setRouteFilter(draft.routeFilter || '');
+      setPlanMode(draft.planMode || 'ALL');
+      setQuickPosCode(draft.posCode || '');
+      setSelectedOrderDates(Array.isArray(draft.selectedOrderDates) ? draft.selectedOrderDates : []);
+      setQuickFreightMode(draft.quickFreightMode || loadDefaultQuickFreightMode());
+      setQuickFreightRate(draft.quickFreightRate || '');
+      setRestoredAutoDraftAt(draft.savedAtIso);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // A. Debounced Quick Input Auto-Draft save
+  useEffect(() => {
+    if (!autoDraftHydratedRef.current) return;
+    const timer = window.setTimeout(() => {
+      saveQuickInputAutoDraft({
+        vehicleNo,
+        rawParties,
+        routeFilter,
+        planMode,
+        posCode: quickPosCode,
+        selectedOrderDates,
+        quickFreightMode,
+        quickFreightRate,
+        savedAtIso: new Date().toISOString(),
+      });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [
+    vehicleNo,
+    rawParties,
+    routeFilter,
+    planMode,
+    quickPosCode,
+    selectedOrderDates,
+    quickFreightMode,
+    quickFreightRate,
+  ]);
 
   // Active Demand_View matrix & dirty state
   const [currentMatrix, setCurrentMatrix] = useState<DemandMatrixData | null>(() => {
@@ -1112,6 +1317,7 @@ export function App() {
   const [showTruckBalancer, setShowTruckBalancer] = useState(false);
   const [partyHistoryTarget, setPartyHistoryTarget] = useState<PartyHistoryTarget | null>(null);
   const [showCalcWidget, setShowCalcWidget] = useState(false);
+  const [showSapStrip, setShowSapStrip] = useState(false);
   const [showThermalModal, setShowThermalModal] = useState(false);
   const [showBrandStampModal, setShowBrandStampModal] = useState(false);
   const [showDeliveryBillingModal, setShowDeliveryBillingModal] = useState(false);
@@ -1385,23 +1591,47 @@ export function App() {
     [pushToast]
   );
 
-  const isDemandIdLocked = useCallback((demandId: string | undefined | null): boolean => {
-    if (!demandId) return false;
-    const idUp = demandId.trim().toUpperCase();
-    const meta = getDemandMetaEntry(demandMetaRef.current, demandId);
-    if (meta?.isLocked === false) return false;
-    if (meta?.isLocked === true) return true;
-    if (meta?.dockStage === 'OUT') return true;
-    return archiveRef.current.some(
-      (r) =>
-        r.demandId.trim().toUpperCase() === idUp &&
-        (Boolean(r.sapObdNo?.trim()) ||
-          (r.status || '').trim().toUpperCase().startsWith('SAP PUNCHED'))
-    );
-  }, []);
+  const getDemandDayCloseLock = useCallback(
+    (demandId: string | undefined | null): DayCloseRecord | null => {
+      if (!demandId) return null;
+      const idUp = demandId.trim().toUpperCase();
+      const hit = archiveRef.current.find((r) => r.demandId.trim().toUpperCase() === idUp);
+      if (!hit) return null;
+      return isDateLockedByDayClose(hit.dateTime, dayCloseRecordsRef.current);
+    },
+    []
+  );
+
+  const isDemandIdLocked = useCallback(
+    (demandId: string | undefined | null): boolean => {
+      if (!demandId) return false;
+      if (getDemandDayCloseLock(demandId)) return true;
+      const idUp = demandId.trim().toUpperCase();
+      const meta = getDemandMetaEntry(demandMetaRef.current, demandId);
+      if (meta?.isLocked === false) return false;
+      if (meta?.isLocked === true) return true;
+      if (meta?.dockStage === 'OUT') return true;
+      return archiveRef.current.some(
+        (r) =>
+          r.demandId.trim().toUpperCase() === idUp &&
+          (Boolean(r.sapObdNo?.trim()) ||
+            (r.status || '').trim().toUpperCase().startsWith('SAP PUNCHED'))
+      );
+    },
+    [getDemandDayCloseLock]
+  );
 
   const checkLockedDemandGuard = useCallback(
     (demandId: string | undefined | null): boolean => {
+      const dayLock = getDemandDayCloseLock(demandId);
+      if (dayLock) {
+        pushToast(
+          'warning',
+          `Day ${dayLock.dateIso} Closed & Locked`,
+          'Evening Day-Close lock active hai. Edit/Delete karne ke liye "Unlock Day (PIN)" use karein.'
+        );
+        return true;
+      }
       if (!isDemandIdLocked(demandId)) return false;
       pushToast(
         'warning',
@@ -1410,7 +1640,7 @@ export function App() {
       );
       return true;
     },
-    [isDemandIdLocked, pushToast]
+    [getDemandDayCloseLock, isDemandIdLocked, pushToast]
   );
 
   const handleUpdateShortageReason = useCallback(
@@ -1970,6 +2200,9 @@ export function App() {
             ...(mergedBranding ? { branding: mergedBranding } : {}),
             billingSkuRates: mergedRates,
             partyBillingDetails: mergedParties,
+            customBuilder: normalizeCustomBuilderConfig(
+              incomingOps.customBuilder ?? prevOps.customBuilder
+            ),
           };
           if (mergedBranding) {
             saveBrandingLocalMirror(mergedBranding);
@@ -2626,6 +2859,8 @@ export function App() {
             lrChallanNo: '',
             truckCapacityMt: hit.defaultCapacityMt || 0,
             maxBags: hit.maxBags || 0,
+            freightMode: hit.freightMode || 'FIXED',
+            freightRate: hit.freightRate || 0,
             freightAmount,
           },
         };
@@ -2634,32 +2869,56 @@ export function App() {
     [defaultBagWeightKg]
   );
 
-  const recordVehicleNoInDirectory = useCallback((vehNo: string, _preferredRoute?: string) => {
-    void _preferredRoute;
-    const cleanVeh = (vehNo || '').trim().toUpperCase().replace(/\s+/g, '');
-    if (!cleanVeh || cleanVeh.length < 4) return;
-    setOpsConfig((prev) => {
-      const exists = prev.vehicleDirectory.some(
-        (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVeh
-      );
-      if (exists) return prev;
-      const newEntry: VehicleDirectoryEntry = {
-        id: `veh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        vehicleNo: cleanVeh,
-        transporterName: '',
-        driverName: '',
-        driverMobile: '',
-        defaultCapacityMt: 0,
-        maxBags: 0,
-        freightMode: 'FIXED',
-        freightRate: 0,
-      };
-      return {
-        ...prev,
-        vehicleDirectory: [...prev.vehicleDirectory, newEntry],
-      };
-    });
-  }, []);
+  const recordVehicleNoInDirectory = useCallback(
+    (
+      vehNo: string,
+      _preferredRoute?: string,
+      freightOverride?: { freightMode: 'FIXED' | 'PER_MT' | 'PER_BAG'; freightRate: number }
+    ) => {
+      void _preferredRoute;
+      const cleanVeh = (vehNo || '').trim().toUpperCase().replace(/\s+/g, '');
+      if (!cleanVeh || cleanVeh.length < 4) return;
+      setOpsConfig((prev) => {
+        const idx = prev.vehicleDirectory.findIndex(
+          (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVeh
+        );
+        if (idx >= 0) {
+          const cur = prev.vehicleDirectory[idx];
+          if (
+            freightOverride &&
+            freightOverride.freightRate > 0 &&
+            ((cur.freightRate || 0) !== freightOverride.freightRate ||
+              cur.freightMode !== freightOverride.freightMode)
+          ) {
+            const nextDir = [...prev.vehicleDirectory];
+            nextDir[idx] = {
+              ...cur,
+              freightMode: freightOverride.freightMode,
+              freightRate: freightOverride.freightRate,
+            };
+            return { ...prev, vehicleDirectory: nextDir };
+          }
+          return prev;
+        }
+        const newEntry: VehicleDirectoryEntry = {
+          id: `veh_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          vehicleNo: cleanVeh,
+          transporterName: '',
+          driverName: '',
+          driverMobile: '',
+          defaultCapacityMt: 0,
+          maxBags: 0,
+          freightMode: freightOverride?.freightMode || 'FIXED',
+          freightRate: freightOverride?.freightRate || 0,
+        };
+        return {
+          ...prev,
+          vehicleDirectory: [...prev.vehicleDirectory, newEntry],
+        };
+      });
+    },
+    []
+  );
 
   const runWithSupervisorPin = useCallback(
     (actionTitle: string, actionDescription: string, onVerified: () => void) => {
@@ -2693,6 +2952,9 @@ export function App() {
       const mergedMeta: DemandLogisticsMeta = {
         ...prevMeta,
         ...patch,
+        ...(patch.customValues
+          ? { customValues: { ...(prevMeta.customValues || {}), ...patch.customValues } }
+          : {}),
       };
 
       setDemandMeta((prev) => {
@@ -2712,6 +2974,9 @@ export function App() {
         nextMap[canonicalKey] = {
           ...existing,
           ...patch,
+          ...(patch.customValues
+            ? { customValues: { ...(existing.customValues || {}), ...patch.customValues } }
+            : {}),
         };
         return nextMap;
       });
@@ -2823,6 +3088,224 @@ export function App() {
     },
     [isDemandIdLocked, runWithSupervisorPin, applyLogisticsMetaUpdate]
   );
+
+  // #5 1-Click Global Action Undo (last 5 workspace changes)
+  const recordActionUndoSnapshot = useCallback((label: string, detail: string) => {
+    setUndoSnapshots((prev) =>
+      pushUndoSnapshotToList(prev, {
+        label,
+        detail,
+        archive: archiveRef.current,
+        demandMeta: demandMetaRef.current,
+        colorCounter: colorCounterRef.current,
+      })
+    );
+  }, []);
+
+  const handleRestoreUndoSnapshot = useCallback(
+    (snapId: string) => {
+      const target = undoSnapshots.find((s) => s.id === snapId);
+      if (!target) return;
+      archiveRef.current = target.archive;
+      demandMetaRef.current = target.demandMeta;
+      colorCounterRef.current = target.colorCounter;
+      setArchive(target.archive);
+      setDemandMeta(target.demandMeta);
+      setColorCounter(target.colorCounter);
+      setUndoSnapshots((prev) => removeUndoSnapshotFromList(prev, snapId));
+      setShowUndoPopover(false);
+      if (currentMatrix && !currentMatrix.isMultiDemand) {
+        const refreshed = buildDemandMatrixFromArchiveIds(target.archive, [currentMatrix.demandId]);
+        if (refreshed) {
+          const enriched = enrichMatrixOrderMetadata(refreshed, cleanedRef.current, target.archive);
+          setCurrentMatrix(enriched);
+          setBaselineMatrix(enriched);
+        } else {
+          setCurrentMatrix(null);
+          setBaselineMatrix(null);
+        }
+        setUndoStack([]);
+        setHasUnsavedEdits(false);
+      }
+      appendActivityLog('UNDO_ACTION', `Undid: ${target.label}`, target.detail);
+      pushToast('success', `Undo Restored: ${target.label}`, target.detail);
+    },
+    [undoSnapshots, currentMatrix, appendActivityLog, pushToast]
+  );
+
+  // #2 Short-Name / Nickname & Vehicle Warnings Handlers (with Auto Easy & Unique Generation)
+  useEffect(() => {
+    setShortNameAliases((prev) => {
+      const res = ensureAutoShortNameAliases({
+        cleanedData,
+        archive,
+        partyRouteMaster: opsConfig.partyRouteMaster || [],
+        currentAliases: prev,
+        dismissed: dismissedShortNamesRef.current,
+      });
+      if (res.addedMaterials === 0 && res.addedParties === 0) return prev;
+      return saveShortNameAliases(res.nextAliases);
+    });
+  }, [cleanedData, archive, opsConfig.partyRouteMaster]);
+
+  const handleSaveShortNameAliases = useCallback((next: ShortNameAliases) => {
+    const curDismissed = dismissedShortNamesRef.current;
+    const savedMatKeys = new Set(Object.keys(next.materials || {}).map((k) => normalizeAliasCode(k)));
+    const savedPartyKeys = new Set(Object.keys(next.parties || {}).map((k) => normalizeAliasCode(k)));
+    const filteredDismissed = {
+      materials: curDismissed.materials.filter((k) => !savedMatKeys.has(k)),
+      parties: curDismissed.parties.filter((k) => !savedPartyKeys.has(k)),
+    };
+    dismissedShortNamesRef.current = saveDismissedShortNameKeys(filteredDismissed);
+    const clean = saveShortNameAliases(next);
+    setShortNameAliases(clean);
+  }, []);
+
+  const handleDeleteShortNameAlias = useCallback(
+    (kind: 'materials' | 'parties', rawKey: string) => {
+      const normKey = normalizeAliasCode(rawKey);
+      if (!normKey) return;
+      const curDismissed = dismissedShortNamesRef.current;
+      const nextDismissed = {
+        materials:
+          kind === 'materials'
+            ? [...curDismissed.materials, normKey]
+            : curDismissed.materials,
+        parties:
+          kind === 'parties' ? [...curDismissed.parties, normKey] : curDismissed.parties,
+      };
+      dismissedShortNamesRef.current = saveDismissedShortNameKeys(nextDismissed);
+      setShortNameAliases((prev) => {
+        const nextMap = { ...(prev[kind] || {}) };
+        delete nextMap[normKey];
+        delete nextMap[rawKey];
+        return saveShortNameAliases({ ...prev, [kind]: nextMap });
+      });
+    },
+    []
+  );
+
+  const handleAutoGenerateAliases = useCallback(
+    (scope: 'missing' | 'all' | 'materials_all' | 'parties_all') => {
+      const forceMats = scope === 'all' || scope === 'materials_all';
+      const forceParties = scope === 'all' || scope === 'parties_all';
+      const curDismissed = dismissedShortNamesRef.current;
+      const nextDismissed = {
+        materials: scope === 'all' || scope === 'materials_all' || scope === 'missing' ? [] : curDismissed.materials,
+        parties: scope === 'all' || scope === 'parties_all' || scope === 'missing' ? [] : curDismissed.parties,
+      };
+      dismissedShortNamesRef.current = saveDismissedShortNameKeys(nextDismissed);
+      const res = ensureAutoShortNameAliases({
+        cleanedData,
+        archive,
+        partyRouteMaster: opsConfig.partyRouteMaster || [],
+        currentAliases: shortNameAliases,
+        dismissed: nextDismissed,
+        forceRegenerateMaterials: forceMats,
+        forceRegenerateParties: forceParties,
+      });
+      const clean = saveShortNameAliases(res.nextAliases);
+      setShortNameAliases(clean);
+      const matTotal = Object.keys(clean.materials).length;
+      const partyTotal = Object.keys(clean.parties).length;
+      pushToast(
+        'success',
+        'Auto Unique Short Names Updated',
+        `${matTotal} Material short tags aur ${partyTotal} Party nicknames 100% unique & ready hain.`
+      );
+    },
+    [cleanedData, archive, opsConfig.partyRouteMaster, shortNameAliases, pushToast]
+  );
+
+  const handleSaveVehicleWarnings = useCallback(
+    (next: Record<string, VehicleWarningEntry>) => {
+      const clean = saveVehicleWarnings(next);
+      setVehicleWarnings(clean);
+    },
+    []
+  );
+
+  // Carry-Forward Queue list for Quick Input Priority Banner
+  const yesterdayCarryForwardItems = useMemo(() => {
+    const todayIso = localDateIso();
+    const summaries = getDistinctDemandSummaries(archive);
+    const items: Array<{
+      demandId: string;
+      vehicleNo: string;
+      colorCode: string;
+      dateIso: string;
+      bags: number;
+      kind: 'POSTPONED' | 'SHORT_CUT';
+      drTokens: string[];
+      reason?: string;
+    }> = [];
+    for (const s of summaries) {
+      const isPunched =
+        Boolean(s.sapObdNo?.trim()) ||
+        (s.status || '').trim().toUpperCase().startsWith('SAP PUNCHED');
+      if (isPunched) continue;
+      const meta = getDemandMetaEntry(demandMeta, s.demandId);
+      if (meta?.carryForwardStatus === 'CLEARED_NEXT_DAY') continue;
+      const dIso = normalizeDateIso(s.dateTime) || todayIso;
+      const isPostponed =
+        meta?.carryForwardStatus === 'POSTPONED_HOLD' || isHoldPlaceholderVehicle(s.vehicleNo);
+      const isEarlierPending = dIso < todayIso;
+      if (!isPostponed && !isEarlierPending) continue;
+      const lines = archive.filter((r) => r.demandId === s.demandId);
+      const drTokens = uniqueNonEmpty(
+        lines.map((r) => (r.drCode || r.agNo || r.salesOrder || '').trim().toUpperCase())
+      );
+      items.push({
+        demandId: s.demandId,
+        vehicleNo: s.vehicleNo,
+        colorCode: s.colorCode,
+        dateIso: meta?.postponedFromDate || dIso,
+        bags: s.totalQty,
+        kind: isPostponed ? 'POSTPONED' : 'SHORT_CUT',
+        drTokens,
+        reason: meta?.carryForwardReason || (isHoldPlaceholderVehicle(s.vehicleNo) ? 'Truck Pending (Hold)' : undefined),
+      });
+    }
+    return items.sort((a, b) => b.dateIso.localeCompare(a.dateIso));
+  }, [archive, demandMeta]);
+
+  const markDemandsClearedIfCarryForward = useCallback((demandIds: string[]) => {
+    const todayIso = localDateIso();
+    const idSet = new Set(demandIds.map((id) => id.trim().toUpperCase()).filter(Boolean));
+    if (idSet.size === 0) return;
+    const archList = archiveRef.current;
+    setDemandMeta((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const idUp of idSet) {
+        const existing = getDemandMetaEntry(next, idUp);
+        const lines = archList.filter((r) => r.demandId.trim().toUpperCase() === idUp);
+        const origDate = normalizeDateIso(lines[0]?.dateTime);
+        const wasHoldOrEarlier =
+          existing?.carryForwardStatus === 'POSTPONED_HOLD' ||
+          isHoldPlaceholderVehicle(lines[0]?.vehicleNo) ||
+          (Boolean(origDate) && origDate < todayIso);
+        if (wasHoldOrEarlier && existing?.carryForwardStatus !== 'CLEARED_NEXT_DAY') {
+          const canonicalKey = normalizeDemandMetaKey(idUp) || idUp;
+          next[canonicalKey] = {
+            driverName: existing?.driverName || '',
+            driverMobile: existing?.driverMobile || '',
+            transporterName: existing?.transporterName || '',
+            lrChallanNo: existing?.lrChallanNo || '',
+            truckCapacityMt: existing?.truckCapacityMt || 0,
+            ...(existing || {}),
+            postponedFromDate: existing?.postponedFromDate || origDate || todayIso,
+            carryForwardStatus: 'CLEARED_NEXT_DAY',
+            clearedDateIso: todayIso,
+          };
+          changed = true;
+        }
+      }
+      if (!changed) return prev;
+      demandMetaRef.current = next;
+      return next;
+    });
+  }, []);
 
   // Lightweight single-pass counts for Sidebar badges (prevents eager matrix/tally builds)
   const navCounts = useMemo(() => {
@@ -3290,8 +3773,24 @@ export function App() {
       return;
     }
 
+    const enteredQuickRate = Math.max(0, Number(quickFreightRate) || 0);
+    if (enteredQuickRate > 0 && !quickFreightMode) {
+      pushToast(
+        'warning',
+        'Select Freight Rate Unit',
+        'Rate darj kiya hai — kripya ₹/Bag, ₹/MT ya Fixed ₹ select karein.'
+      );
+      window.dispatchEvent(
+        new CustomEvent('gd-quickinput-action', { detail: { action: 'focus-rate' } })
+      );
+      return;
+    }
+
+    const expandedRawParties = expandAliasTokensInInput(rawParties, shortNameAliases);
+    const effectiveExpandedInput = expandedRawParties.trim() || quickPosCode.trim();
+
     if (cleanedData.length === 0) {
-      const tokens = tokenizeInSequence(effectiveInput);
+      const tokens = tokenizeInSequence(effectiveExpandedInput);
       setLastUnmatchedTokens(tokens);
       pushToast(
         'warning',
@@ -3303,13 +3802,14 @@ export function App() {
 
     const result = generateDemandInTypedSequence({
       vehicleNo: cleanVeh,
-      rawParties,
+      rawParties: expandedRawParties,
       routeFilter,
       cleanedData,
       archive,
       colorCounter,
       planMode,
       posCodeInput: quickPosCode,
+      orderDateFilter: selectedOrderDates,
     });
 
     if (!result) {
@@ -3333,17 +3833,95 @@ export function App() {
           ? `${unmatched.join(', ')} not found in Pending Orders — agar nayi file mein Column AA (DR/POS) hai to dobara Import karein ya "Manual / Missing Order Entry" se add karein.`
           : `No unplanned pending quantity remains for vehicle ${cleanVeh}${
               routeFilter ? ` on Route ${routeFilter}` : ''
-            }. Matching orders may already be planned in Archive.`
+            }${selectedOrderDates.length > 0 ? ' for selected Order Date(s)' : ''}. Matching orders may already be planned in Archive.`
       );
       return;
     }
 
+    recordActionUndoSnapshot(
+      `Create ${result.matrix.vehicleNo} (${result.matrix.colorCode})`,
+      `${result.matrix.demandId} · ${result.matrix.rows.length} stops`
+    );
+
     const taggedRecords = tagArchiveRecordsWithBatch(result.archiveRecords);
+    const enteredRate = Math.max(0, Number(quickFreightRate) || 0);
+    const activeFreightMode = quickFreightMode || '';
     setLastUnmatchedTokens(result.unmatchedTokens);
     setArchive((prev) => [...prev, ...taggedRecords]);
     setColorCounter(result.nextColorCounter);
     seedDemandMetaFromVehicle(result.matrix.demandId, result.matrix.vehicleNo, taggedRecords);
-    recordVehicleNoInDirectory(result.matrix.vehicleNo, result.matrix.route);
+    if (enteredRate > 0 && activeFreightMode) {
+      const canonicalKey =
+        normalizeDemandMetaKey(result.matrix.demandId) || result.matrix.demandId.trim();
+      const totalKg = taggedRecords.reduce(
+        (sum, r) =>
+          sum +
+          (Number(r.qty) || 0) *
+            parseUnitWeightKg(r.productDescription, defaultBagWeightKg || 50).kg,
+        0
+      );
+      const totalMt = totalKg / 1000;
+      const computedFreightAmount =
+        activeFreightMode === 'PER_MT'
+          ? Math.round(enteredRate * totalMt)
+          : activeFreightMode === 'PER_BAG'
+          ? Math.round(enteredRate * 20 * totalMt)
+          : Math.round(enteredRate);
+      const cleanVehNoSpace = result.matrix.vehicleNo.trim().toUpperCase().replace(/\s+/g, '');
+      const dirHit = opsConfigRef.current.vehicleDirectory.find(
+        (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVehNoSpace
+      );
+      setDemandMeta((prev) => {
+        const existing = getDemandMetaEntry(prev, canonicalKey);
+        return {
+          ...prev,
+          [canonicalKey]: {
+            driverName: existing?.driverName || dirHit?.driverName || '',
+            driverMobile: existing?.driverMobile || dirHit?.driverMobile || '',
+            transporterName: existing?.transporterName || dirHit?.transporterName || '',
+            lrChallanNo: existing?.lrChallanNo || '',
+            truckCapacityMt: existing?.truckCapacityMt || dirHit?.defaultCapacityMt || 0,
+            maxBags: existing?.maxBags || dirHit?.maxBags || 0,
+            ...(existing || {}),
+            freightMode: activeFreightMode,
+            freightRate: enteredRate,
+            freightAmount: computedFreightAmount,
+          },
+        };
+      });
+      setRecentQuickFreightPresets((prev) =>
+        saveRecentQuickFreightPreset(prev, activeFreightMode, enteredRate)
+      );
+    }
+    if (isHoldPlaceholderVehicle(result.matrix.vehicleNo)) {
+      const canonicalKey =
+        normalizeDemandMetaKey(result.matrix.demandId) || result.matrix.demandId.trim();
+      setDemandMeta((prev) => {
+        const existing = getDemandMetaEntry(prev, canonicalKey);
+        return {
+          ...prev,
+          [canonicalKey]: {
+            driverName: existing?.driverName || '',
+            driverMobile: existing?.driverMobile || '',
+            transporterName: existing?.transporterName || '',
+            lrChallanNo: existing?.lrChallanNo || '',
+            truckCapacityMt: existing?.truckCapacityMt || 0,
+            ...(existing || {}),
+            carryForwardReason: existing?.carryForwardReason || 'Truck Pending (Hold)',
+          },
+        };
+      });
+    } else {
+      recordVehicleNoInDirectory(
+        result.matrix.vehicleNo,
+        result.matrix.route,
+        enteredRate > 0 && activeFreightMode
+          ? { freightMode: activeFreightMode, freightRate: enteredRate }
+          : undefined
+      );
+    }
+    clearQuickInputAutoDraft();
+    setRestoredAutoDraftAt(null);
     setCurrentMatrix(result.matrix);
     setBaselineMatrix(result.matrix);
     setUndoStack([]);
@@ -3683,6 +4261,36 @@ export function App() {
     setHasUnsavedEdits(true);
   };
 
+  const handleBatchQuantityUpdates = (
+    updates: Array<{ rowIndex: number; prodKey: string; newQty: number }>
+  ) => {
+    if (!currentMatrix || currentMatrix.isMultiDemand || updates.length === 0) return;
+    if (checkLockedDemandGuard(currentMatrix.demandId)) return;
+    pushUndoSnapshot(currentMatrix);
+    setCurrentMatrix((prev) => {
+      if (!prev || prev.isMultiDemand) return prev;
+      const byRow = new Map<number, Array<{ prodKey: string; newQty: number }>>();
+      for (const u of updates) {
+        if (u.rowIndex < 0 || u.rowIndex >= prev.rows.length) continue;
+        const list = byRow.get(u.rowIndex) || [];
+        list.push({ prodKey: u.prodKey, newQty: Math.max(0, Math.round(Number(u.newQty) || 0)) });
+        byRow.set(u.rowIndex, list);
+      }
+      if (byRow.size === 0) return prev;
+      const nextRows = prev.rows.map((r, idx) => {
+        const rowUpdates = byRow.get(idx);
+        if (!rowUpdates) return r;
+        const nextQuantities = { ...r.quantities };
+        for (const item of rowUpdates) {
+          nextQuantities[item.prodKey] = item.newQty;
+        }
+        return { ...r, quantities: nextQuantities };
+      });
+      return { ...prev, rows: nextRows };
+    });
+    setHasUnsavedEdits(true);
+  };
+
   const handleMatrixSalesOrderChange = (rowIndex: number, newSo: string) => {
     const cleanSo = newSo.trim().toUpperCase();
     if (!cleanSo || !currentMatrix || currentMatrix.isMultiDemand) return;
@@ -3733,7 +4341,7 @@ export function App() {
             : '';
         return {
           ...r,
-          vehicleNo: cleanVeh || r.vehicleNo,
+          vehicleNo: hasVeh ? cleanVeh : r.vehicleNo,
           route: hasRoute ? cleanRoute : r.route,
           agNo: patch.agNo !== undefined ? patch.agNo.trim().toUpperCase() : r.agNo,
           drCode: patch.drCode !== undefined ? patch.drCode.trim().toUpperCase() : r.drCode,
@@ -3744,7 +4352,7 @@ export function App() {
               ? normalizeDateIso(patch.orderDate) || patch.orderDate.trim() || undefined
               : r.orderDate,
           partyName:
-            patch.partyName !== undefined ? patch.partyName.trim() || r.partyName : r.partyName,
+            patch.partyName !== undefined ? patch.partyName.trim() : r.partyName,
           channel: nextChannel,
           posCode: nextPosCode,
           distributionChannel:
@@ -3797,7 +4405,7 @@ export function App() {
 
     setHasUnsavedEdits(true);
     const editedLabel = hasVeh
-      ? `Vehicle No -> ${cleanVeh || currentMatrix.vehicleNo}`
+      ? `Vehicle No -> ${cleanVeh || 'Cleared'}`
       : hasRoute
       ? `Route -> ${cleanRoute || '—'}`
       : patch.salesOrder !== undefined
@@ -3813,7 +4421,7 @@ export function App() {
       : patch.plantCode !== undefined
       ? `Plant Code -> ${normalizePlantCode(patch.plantCode) || '—'}`
       : patch.partyName !== undefined
-      ? `Party Name -> ${patch.partyName.trim()}`
+      ? `Party Name -> ${patch.partyName.trim() || 'Cleared'}`
       : 'Channel / POS';
 
     pushToast(
@@ -3822,6 +4430,85 @@ export function App() {
       autoSaveEnabled
         ? `${editedLabel} — auto-saving under ${currentMatrix.colorCode}.`
         : `${editedLabel} updated. Click "2. Save Edited Demand" to persist.`
+    );
+  };
+
+  const handleFillRowFieldDown = (startRowIndex: number, patch: InlineMatrixRowPatch) => {
+    if (!currentMatrix || currentMatrix.isMultiDemand) return;
+    if (checkLockedDemandGuard(currentMatrix.demandId)) return;
+    if (startRowIndex < 0 || startRowIndex >= currentMatrix.rows.length) return;
+    pushUndoSnapshot(currentMatrix);
+
+    const hasVeh = patch.vehicleNo !== undefined;
+    const cleanVeh = hasVeh ? (patch.vehicleNo || '').trim().toUpperCase() : '';
+    const hasRoute = patch.route !== undefined;
+    const cleanRoute = hasRoute ? (patch.route || '').trim().toUpperCase() : '';
+
+    setCurrentMatrix((prev) => {
+      if (!prev || prev.isMultiDemand) return prev;
+      const nextRows = prev.rows.map((r, idx) => {
+        if (idx < startRowIndex) {
+          return hasVeh && cleanVeh ? { ...r, vehicleNo: cleanVeh } : r;
+        }
+        return {
+          ...r,
+          ...(hasVeh ? { vehicleNo: cleanVeh } : {}),
+          ...(hasRoute ? { route: cleanRoute } : {}),
+          ...(patch.orderDate !== undefined
+            ? {
+                orderDate:
+                  normalizeDateIso(patch.orderDate) || patch.orderDate.trim() || undefined,
+              }
+            : {}),
+          ...(patch.distributionChannel !== undefined
+            ? { distributionChannel: patch.distributionChannel.trim().toUpperCase() }
+            : {}),
+          ...(patch.plantCode !== undefined
+            ? (() => {
+                const cleanPlant = normalizePlantCode(patch.plantCode);
+                if (!cleanPlant) {
+                  return { plantCode: undefined, plantCodes: undefined };
+                }
+                const nextPlants: Record<string, string> = {};
+                prev.products.forEach((prod) => {
+                  if ((Number(r.quantities[prod.key]) || 0) > 0) {
+                    nextPlants[prod.key] = cleanPlant;
+                  }
+                });
+                return {
+                  plantCode: cleanPlant,
+                  plantCodes: Object.keys(nextPlants).length > 0 ? nextPlants : undefined,
+                };
+              })()
+            : {}),
+        };
+      });
+
+      const uniqueRoutes = Array.from(
+        new Set(nextRows.map((r) => (r.route || '').trim().toUpperCase()).filter(Boolean))
+      );
+      const nextMatrixRoute =
+        hasRoute && uniqueRoutes.length === 1
+          ? uniqueRoutes[0]
+          : hasRoute && uniqueRoutes.length > 1
+          ? 'MULTI'
+          : prev.route;
+
+      return {
+        ...prev,
+        vehicleNo: cleanVeh || prev.vehicleNo,
+        route: nextMatrixRoute,
+        rows: nextRows,
+      };
+    });
+    if (cleanVeh) {
+      recordVehicleNoInDirectory(cleanVeh, cleanRoute || currentMatrix.route);
+    }
+    setHasUnsavedEdits(true);
+    pushToast(
+      'success',
+      'Ctrl+D Filled Down',
+      `Applied value from Row #${startRowIndex + 1} to Row #${currentMatrix.rows.length}.`
     );
   };
 
@@ -4290,10 +4977,69 @@ export function App() {
     );
   };
 
+  const handleEditMatrixColumn = (
+    prodKey: string,
+    nextMaterialCode: string,
+    nextProductDescription: string
+  ) => {
+    if (!currentMatrix || currentMatrix.isMultiDemand) return;
+    if (checkLockedDemandGuard(currentMatrix.demandId)) return;
+    const previewRes = editMatrixProductColumn(
+      currentMatrix,
+      prodKey,
+      nextMaterialCode,
+      nextProductDescription
+    );
+    if (!previewRes.updated) return;
+    pushUndoSnapshot(currentMatrix);
+    setCurrentMatrix((prev) => {
+      if (!prev || prev.isMultiDemand) return prev;
+      return editMatrixProductColumn(prev, prodKey, nextMaterialCode, nextProductDescription).matrix;
+    });
+    setHasUnsavedEdits(true);
+    pushToast(
+      'success',
+      previewRes.merged ? 'Material Columns Merged' : 'Material Column Updated',
+      previewRes.merged
+        ? `Merged into ${previewRes.materialCode} (${previewRes.productDescription}).`
+        : `${previewRes.materialCode} — ${previewRes.productDescription}`
+    );
+  };
+
+  const handleClearZeroQtyRows = () => {
+    if (!currentMatrix || currentMatrix.isMultiDemand) return;
+    if (checkLockedDemandGuard(currentMatrix.demandId)) return;
+    const positiveRows = currentMatrix.rows.filter((r) =>
+      currentMatrix.products.some((p) => (Number(r.quantities[p.key]) || 0) > 0)
+    );
+    const removedCount = currentMatrix.rows.length - positiveRows.length;
+    if (removedCount <= 0 || positiveRows.length === 0) return;
+    pushUndoSnapshot(currentMatrix);
+    setCurrentMatrix((prev) => {
+      if (!prev || prev.isMultiDemand) return prev;
+      const kept = prev.rows.filter((r) =>
+        prev.products.some((p) => (Number(r.quantities[p.key]) || 0) > 0)
+      );
+      if (kept.length === 0) return prev;
+      const { rows: annotated } = annotateMultiSalesOrders(kept);
+      return { ...prev, rows: annotated };
+    });
+    setHasUnsavedEdits(true);
+    pushToast(
+      'info',
+      `Removed ${removedCount} Empty Row${removedCount === 1 ? '' : 's'}`,
+      '0-qty rows cleared from Demand View. Use Undo if needed.'
+    );
+  };
+
   const handleRenameVehicleNo = (newVehNo: string) => {
     const cleanVeh = newVehNo.trim().toUpperCase();
     if (!cleanVeh || !currentMatrix || currentMatrix.isMultiDemand) return;
     if (checkLockedDemandGuard(currentMatrix.demandId)) return;
+    recordActionUndoSnapshot(
+      `Rename Gaadi (${currentMatrix.vehicleNo} -> ${cleanVeh})`,
+      currentMatrix.demandId
+    );
     pushUndoSnapshot(currentMatrix);
     setCurrentMatrix((prev) => {
       if (!prev || prev.isMultiDemand) return prev;
@@ -4304,11 +5050,442 @@ export function App() {
       };
     });
     setHasUnsavedEdits(true);
-    recordVehicleNoInDirectory(cleanVeh, currentMatrix.route);
+    if (!isHoldPlaceholderVehicle(cleanVeh)) {
+      recordVehicleNoInDirectory(cleanVeh, currentMatrix.route);
+    }
     pushToast(
       'success',
       'Vehicle Number Updated',
       `Gaadi No changed to ${cleanVeh} across Demand View, Archive, Row-Wise & Daily Summary.`
+    );
+  };
+
+  // Easy 1: Batch Multi-Truck Hard-Copy Entry Generator
+  const handleBatchMultiTruckGenerate = (
+    lines: MultiTruckBatchLine[]
+  ): { createdCount: number; failedTokens: string[] } => {
+    if (lines.length === 0) return { createdCount: 0, failedTokens: [] };
+    recordActionUndoSnapshot(
+      `Multi-Truck Batch (${lines.length} trucks)`,
+      lines.map((l) => l.vehicleNo).join(', ')
+    );
+
+    let runningArchive = [...archiveRef.current];
+    let runningColorCounter = colorCounterRef.current;
+    let lastMatrix: DemandMatrixData | null = null;
+    const allFailed: string[] = [];
+    let createdCount = 0;
+
+    for (const ln of lines) {
+      const targetVeh = ln.isHoldPlaceholder
+        ? ln.vehicleNo && ln.vehicleNo !== 'HOLD'
+          ? ln.vehicleNo
+          : nextHoldPlaceholderVehicle(runningArchive)
+        : ln.vehicleNo.trim().toUpperCase();
+      const expandedParties = expandAliasTokensInInput(ln.partiesText, shortNameAliases);
+      const res = generateDemandInTypedSequence({
+        vehicleNo: targetVeh,
+        rawParties: expandedParties,
+        routeFilter: ln.routeFilter || routeFilter,
+        cleanedData: cleanedRef.current,
+        archive: runningArchive,
+        colorCounter: runningColorCounter,
+        planMode,
+        posCodeInput: quickPosCode,
+        orderDateFilter: selectedOrderDates,
+      });
+
+      if (!res) {
+        allFailed.push(`${targetVeh} (${ln.partiesText})`);
+        continue;
+      }
+
+      const tagged = tagArchiveRecordsWithBatch(res.archiveRecords);
+      runningArchive = [...runningArchive, ...tagged];
+      runningColorCounter = res.nextColorCounter;
+      lastMatrix = res.matrix;
+      createdCount += 1;
+      if (res.unmatchedTokens.length > 0) {
+        allFailed.push(...res.unmatchedTokens);
+      }
+
+      seedDemandMetaFromVehicle(res.matrix.demandId, res.matrix.vehicleNo, tagged);
+      if (ln.freightRate > 0 && ln.freightMode) {
+        const canonicalKey = normalizeDemandMetaKey(res.matrix.demandId) || res.matrix.demandId;
+        const totalBags = tagged.reduce((sum, r) => sum + (Number(r.qty) || 0), 0);
+        const totalKg = tagged.reduce(
+          (sum, r) =>
+            sum +
+            (Number(r.qty) || 0) *
+              parseUnitWeightKg(r.productDescription, defaultBagWeightKg || 50).kg,
+          0
+        );
+        const totalMt = totalKg / 1000;
+        const computedFreightAmount =
+          ln.freightMode === 'PER_MT'
+            ? Math.round(ln.freightRate * totalMt)
+            : ln.freightMode === 'PER_BAG'
+            ? Math.round(ln.freightRate * totalBags)
+            : Math.round(ln.freightRate);
+        setDemandMeta((prev) => {
+          const existing = getDemandMetaEntry(prev, canonicalKey);
+          return {
+            ...prev,
+            [canonicalKey]: {
+              driverName: existing?.driverName || '',
+              driverMobile: existing?.driverMobile || '',
+              transporterName: existing?.transporterName || '',
+              lrChallanNo: existing?.lrChallanNo || '',
+              truckCapacityMt: existing?.truckCapacityMt || 0,
+              ...(existing || {}),
+              freightMode: ln.freightMode as 'FIXED' | 'PER_BAG' | 'PER_MT',
+              freightRate: ln.freightRate,
+              freightAmount: computedFreightAmount,
+              ...(ln.isHoldPlaceholder ? { carryForwardReason: 'Truck Pending (Hold)' } : {}),
+            },
+          };
+        });
+      } else if (ln.isHoldPlaceholder) {
+        const canonicalKey = normalizeDemandMetaKey(res.matrix.demandId) || res.matrix.demandId;
+        setDemandMeta((prev) => {
+          const existing = getDemandMetaEntry(prev, canonicalKey);
+          return {
+            ...prev,
+            [canonicalKey]: {
+              driverName: existing?.driverName || '',
+              driverMobile: existing?.driverMobile || '',
+              transporterName: existing?.transporterName || '',
+              lrChallanNo: existing?.lrChallanNo || '',
+              truckCapacityMt: existing?.truckCapacityMt || 0,
+              ...(existing || {}),
+              carryForwardReason: existing?.carryForwardReason || 'Truck Pending (Hold)',
+            },
+          };
+        });
+      }
+
+      if (!ln.isHoldPlaceholder) {
+        recordVehicleNoInDirectory(
+          res.matrix.vehicleNo,
+          res.matrix.route,
+          ln.freightRate > 0 && ln.freightMode
+            ? { freightMode: ln.freightMode as 'FIXED' | 'PER_MT' | 'PER_BAG', freightRate: ln.freightRate }
+            : undefined
+        );
+      }
+    }
+
+    if (createdCount > 0 && lastMatrix) {
+      archiveRef.current = runningArchive;
+      colorCounterRef.current = runningColorCounter;
+      setArchive(runningArchive);
+      setColorCounter(runningColorCounter);
+      setCurrentMatrix(lastMatrix);
+      setBaselineMatrix(lastMatrix);
+      setUndoStack([]);
+      setHasUnsavedEdits(false);
+      clearQuickInputAutoDraft();
+      setRestoredAutoDraftAt(null);
+      appendActivityLog(
+        'BATCH_MULTI_TRUCK',
+        `Multi-Truck Batch: ${createdCount} demands`,
+        lines.map((l) => l.vehicleNo).join(', ')
+      );
+      pushToast(
+        'success',
+        `${createdCount} Truck Demand(s) Generated`,
+        `Archive me sabhi ${createdCount} demands save ho gayin.${
+          allFailed.length > 0 ? ` Unmatched: ${allFailed.slice(0, 4).join(', ')}` : ''
+        }`
+      );
+    }
+
+    return { createdCount, failedTokens: allFailed };
+  };
+
+  // Easy 2 & 3: Reassign Real Gaadi No on Hold/Archived Demand + Toggle Postpone Carry-Forward
+  const handleReassignHoldVehicle = (demandId: string, newVehicleNo: string) => {
+    const cleanVeh = newVehicleNo.trim().toUpperCase().replace(/\s+/g, '');
+    if (!cleanVeh || !demandId) return;
+    if (checkLockedDemandGuard(demandId)) return;
+    recordActionUndoSnapshot(`Assign Gaadi -> ${cleanVeh}`, demandId);
+    const idUp = demandId.trim().toUpperCase();
+    const nextArchive = archiveRef.current.map((rec) =>
+      rec.demandId.trim().toUpperCase() === idUp ? { ...rec, vehicleNo: cleanVeh } : rec
+    );
+    archiveRef.current = nextArchive;
+    setArchive(nextArchive);
+
+    if (currentMatrix && !currentMatrix.isMultiDemand && currentMatrix.demandId.trim().toUpperCase() === idUp) {
+      setCurrentMatrix((prev) =>
+        prev
+          ? {
+              ...prev,
+              vehicleNo: cleanVeh,
+              rows: prev.rows.map((r) => ({ ...r, vehicleNo: cleanVeh })),
+            }
+          : prev
+      );
+      setHasUnsavedEdits(false);
+    }
+
+    const cleanVehNoSpace = cleanVeh.replace(/\s+/g, '');
+    const dirHit = opsConfigRef.current.vehicleDirectory.find(
+      (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVehNoSpace
+    );
+    const canonicalKey = normalizeDemandMetaKey(demandId) || demandId.trim();
+    setDemandMeta((prev) => {
+      const existing = getDemandMetaEntry(prev, canonicalKey);
+      return {
+        ...prev,
+        [canonicalKey]: {
+          driverName: existing?.driverName || dirHit?.driverName || '',
+          driverMobile: existing?.driverMobile || dirHit?.driverMobile || '',
+          transporterName: existing?.transporterName || dirHit?.transporterName || '',
+          lrChallanNo: existing?.lrChallanNo || '',
+          truckCapacityMt: existing?.truckCapacityMt || dirHit?.defaultCapacityMt || 0,
+          maxBags: existing?.maxBags || dirHit?.maxBags || 0,
+          ...(existing || {}),
+          ...(existing?.carryForwardStatus === 'POSTPONED_HOLD'
+            ? { carryForwardStatus: 'ACTIVE' as const }
+            : {}),
+        },
+      };
+    });
+
+    if (!isHoldPlaceholderVehicle(cleanVeh)) {
+      recordVehicleNoInDirectory(cleanVeh);
+    }
+    pushToast(
+      'success',
+      `Gaadi No Assigned: ${cleanVeh}`,
+      `${demandId} par real Gaadi No ${cleanVeh} update ho gaya.`
+    );
+  };
+
+  const handleTogglePostponeDemand = (
+    demandId: string,
+    nextStatus: 'POSTPONED_HOLD' | 'ACTIVE',
+    reason?: string
+  ) => {
+    if (!demandId) return;
+    if (getDemandDayCloseLock(demandId)) {
+      checkLockedDemandGuard(demandId);
+      return;
+    }
+    const lines = archiveRef.current.filter(
+      (r) => r.demandId.trim().toUpperCase() === demandId.trim().toUpperCase()
+    );
+    const origDate = normalizeDateIso(lines[0]?.dateTime) || localDateIso();
+    recordActionUndoSnapshot(
+      nextStatus === 'POSTPONED_HOLD' ? `Postpone ${demandId}` : `Resume ${demandId}`,
+      reason || origDate
+    );
+    const canonicalKey = normalizeDemandMetaKey(demandId) || demandId.trim();
+    setDemandMeta((prev) => {
+      const existing = getDemandMetaEntry(prev, canonicalKey);
+      return {
+        ...prev,
+        [canonicalKey]: {
+          driverName: existing?.driverName || '',
+          driverMobile: existing?.driverMobile || '',
+          transporterName: existing?.transporterName || '',
+          lrChallanNo: existing?.lrChallanNo || '',
+          truckCapacityMt: existing?.truckCapacityMt || 0,
+          ...(existing || {}),
+          carryForwardStatus: nextStatus,
+          postponedFromDate: existing?.postponedFromDate || origDate,
+          carryForwardReason:
+            nextStatus === 'POSTPONED_HOLD'
+              ? reason || existing?.carryForwardReason || 'Postponed / Carry-Forward to Next Day'
+              : existing?.carryForwardReason,
+        },
+      };
+    });
+    pushToast(
+      nextStatus === 'POSTPONED_HOLD' ? 'warning' : 'success',
+      nextStatus === 'POSTPONED_HOLD' ? 'Marked Carry-Forward / Hold' : 'Resumed Active Demand',
+      nextStatus === 'POSTPONED_HOLD'
+        ? `${demandId} ko Next-Day Carry-Forward queue me move kiya gaya.`
+        : `${demandId} ab active dispatch ke liye ready hai.`
+    );
+  };
+
+  // E. Multi-Demand Alag-Alag OBD Bulk Paste Handler
+  const handleBulkApplyObdPairs = (pairs: BulkObdPairMatch[]) => {
+    const valid = pairs.filter((p) => p.status === 'MATCHED' && p.matchedDemandId && p.obdNo.trim());
+    if (valid.length === 0) return;
+    recordActionUndoSnapshot(
+      `Bulk OBD Paste (${valid.length} demands)`,
+      valid.slice(0, 4).map((p) => `${p.matchedVehicleNo || p.matchedDemandId}:${p.obdNo}`).join(', ')
+    );
+    const obdByDemand = new Map<string, string>();
+    for (const p of valid) {
+      if (p.matchedDemandId) {
+        obdByDemand.set(p.matchedDemandId.trim().toUpperCase(), p.obdNo.trim());
+      }
+    }
+    let hitLines = 0;
+    setArchive((prev) =>
+      prev.map((rec) => {
+        const obd = obdByDemand.get(rec.demandId.trim().toUpperCase());
+        if (!obd) return rec;
+        hitLines += 1;
+        return {
+          ...rec,
+          status: isArchiveDeducted(rec) ? 'SAP Punched (Deducted)' : 'SAP Punched',
+          sapObdNo: obd,
+        };
+      })
+    );
+    markDemandsClearedIfCarryForward(Array.from(obdByDemand.keys()));
+    pushToast(
+      'success',
+      `${obdByDemand.size} Demands SAP Punched`,
+      `${hitLines} lines par alag-alag OBD Number update ho gaye (Undo available).`
+    );
+  };
+
+  // Day Close Target Save, Close & Lock Rollover, PIN Unlock
+  const handleSaveDayCloseTarget = (dateIso: string, targetBags: number, targetTrucks: number) => {
+    if (!dateIso) return;
+    setDayCloseRecords((prev) => {
+      const existing = prev[dateIso];
+      const next: Record<string, DayCloseRecord> = {
+        ...prev,
+        [dateIso]: {
+          dateIso,
+          locked: Boolean(existing?.locked),
+          hardCopyTargetBags: Math.max(0, targetBags),
+          hardCopyTargetTrucks: Math.max(0, targetTrucks),
+          enteredPlanBags: existing?.enteredPlanBags || 0,
+          actualBilledBags: existing?.actualBilledBags || 0,
+          postponedHoldBags: existing?.postponedHoldBags || 0,
+          billingCutBags: existing?.billingCutBags || 0,
+          totalCarryForwardBags: existing?.totalCarryForwardBags || 0,
+          carriedDemandIds: existing?.carriedDemandIds || [],
+          note: existing?.note || '',
+          closedAtIso: existing?.closedAtIso || '',
+        },
+      };
+      return saveDayCloseRecords(next);
+    });
+    pushToast(
+      'success',
+      `Target Saved (${dateIso})`,
+      `Hard-copy target set: ${targetBags.toLocaleString()} bags · ${targetTrucks} trucks.`
+    );
+  };
+
+  const handleCloseDayAndRollover = (payload: {
+    dateIso: string;
+    targetBags: number;
+    targetTrucks: number;
+    autoPostponeIds: string[];
+    notes: string;
+  }) => {
+    recordActionUndoSnapshot(
+      `Day Close & Rollover (${payload.dateIso})`,
+      `${payload.autoPostponeIds.length} hold/unpunched carry-forward`
+    );
+    if (payload.autoPostponeIds.length > 0) {
+      setDemandMeta((prev) => {
+        const next = { ...prev };
+        for (const id of payload.autoPostponeIds) {
+          const canonicalKey = normalizeDemandMetaKey(id) || id.trim();
+          const existing = getDemandMetaEntry(next, canonicalKey);
+          next[canonicalKey] = {
+            driverName: existing?.driverName || '',
+            driverMobile: existing?.driverMobile || '',
+            transporterName: existing?.transporterName || '',
+            lrChallanNo: existing?.lrChallanNo || '',
+            truckCapacityMt: existing?.truckCapacityMt || 0,
+            ...(existing || {}),
+            carryForwardStatus: 'POSTPONED_HOLD',
+            postponedFromDate: existing?.postponedFromDate || payload.dateIso,
+            carryForwardReason:
+              existing?.carryForwardReason || 'Evening Day Close Auto Carry-Forward',
+          };
+        }
+        demandMetaRef.current = next;
+        return next;
+      });
+    }
+
+    const dayRows = archiveRef.current.filter(
+      (r) => (normalizeDateIso(r.dateTime) || localDateIso()) === payload.dateIso
+    );
+    const enteredPlanBags = dayRows.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+    const actualBilledBags = dayRows
+      .filter(
+        (r) =>
+          Boolean(r.sapObdNo?.trim()) ||
+          (r.status || '').trim().toUpperCase().startsWith('SAP PUNCHED')
+      )
+      .reduce((s, r) => s + (Number(r.qty) || 0), 0);
+    const postponedHoldBags = dayRows
+      .filter(
+        (r) =>
+          !Boolean(r.sapObdNo?.trim()) &&
+          !(r.status || '').trim().toUpperCase().startsWith('SAP PUNCHED')
+      )
+      .reduce((s, r) => s + (Number(r.qty) || 0), 0);
+    const targetB = Math.max(0, payload.targetBags);
+    const billingCutBags = Math.max(0, enteredPlanBags - actualBilledBags);
+    const totalCarryForwardBags =
+      targetB > 0 ? Math.max(0, targetB - actualBilledBags) : billingCutBags;
+
+    setDayCloseRecords((prev) => {
+      const next: Record<string, DayCloseRecord> = {
+        ...prev,
+        [payload.dateIso]: {
+          dateIso: payload.dateIso,
+          locked: true,
+          hardCopyTargetBags: targetB,
+          hardCopyTargetTrucks: Math.max(0, payload.targetTrucks),
+          enteredPlanBags,
+          actualBilledBags,
+          postponedHoldBags,
+          billingCutBags,
+          totalCarryForwardBags,
+          carriedDemandIds: payload.autoPostponeIds,
+          note: payload.notes || '',
+          closedAtIso: new Date().toISOString(),
+        },
+      };
+      return saveDayCloseRecords(next);
+    });
+    appendActivityLog(
+      'DAY_CLOSE_LOCKED',
+      `Closed Day ${payload.dateIso}`,
+      `Billed ${actualBilledBags}b · Carry-Forward ${payload.autoPostponeIds.length} demands`
+    );
+    pushToast(
+      'success',
+      `Day Closed & Locked (${payload.dateIso})`,
+      `${payload.autoPostponeIds.length} unpunched demand(s) Next-Day Carry-Forward me rollover ho gayin.`
+    );
+  };
+
+  const handleUnlockDayClose = (dateIso: string) => {
+    runWithSupervisorPin(
+      `Unlock Closed Day ${dateIso}`,
+      `${dateIso} ka Day-Close Lock hatane ke liye Supervisor PIN darj karein.`,
+      () => {
+        setDayCloseRecords((prev) => {
+          const existing = prev[dateIso];
+          if (!existing) return prev;
+          const next = {
+            ...prev,
+            [dateIso]: {
+              ...existing,
+              locked: false,
+            },
+          };
+          return saveDayCloseRecords(next);
+        });
+        pushToast('info', `Unlocked Day ${dateIso}`, 'Ab is date ke demands edit kiye ja sakte hain.');
+      }
     );
   };
 
@@ -4324,14 +5501,14 @@ export function App() {
       return {
         ...prev,
         vehicleNo: cleanVeh,
-        route: cleanRoute || prev.route,
+        route: cleanRoute || 'ALL',
         dateTime: payload.dateTime || prev.dateTime,
         planChannel: payload.planChannel,
         posCode: cleanPos,
         rows: prev.rows.map((r) => ({
           ...r,
           vehicleNo: cleanVeh,
-          route: payload.applyRouteToRows && cleanRoute ? cleanRoute : r.route,
+          route: payload.applyRouteToRows ? cleanRoute : r.route,
           channel: payload.planChannel,
           posCode: cleanPos,
         })),
@@ -4352,6 +5529,18 @@ export function App() {
     const cleanVeh = entry.vehicleNo.trim().toUpperCase();
     if (!cleanVeh) return;
     setVehicleNo(cleanVeh);
+    setSelectedOrderDates([]);
+    const cleanVehNoSpace = cleanVeh.replace(/\s+/g, '');
+    const dirHit = opsConfigRef.current.vehicleDirectory.find(
+      (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVehNoSpace
+    );
+    if (dirHit && (dirHit.freightRate || 0) > 0) {
+      setQuickFreightMode(dirHit.freightMode || defaultQuickFreightMode);
+      setQuickFreightRate(String(dirHit.freightRate));
+    } else {
+      setQuickFreightMode(defaultQuickFreightMode);
+      setQuickFreightRate('');
+    }
     if (entry.preferredRoute?.trim()) {
       setRouteFilter(entry.preferredRoute.trim().toUpperCase());
     }
@@ -4694,6 +5883,43 @@ export function App() {
         'Export Failed',
         err instanceof Error ? err.message : 'Unable to generate Excel workbook.'
       );
+    }
+  };
+
+  const handleDownloadAllBatchThermalSlips = async () => {
+    const matrices = buildAllIndividualMatrices(archiveRef.current);
+    if (matrices.length === 0) {
+      pushToast(
+        'warning',
+        'No Demands in Archive',
+        'Pehle Quick Input me demand banayein tabhi 80mm Batch Slips download hongi.'
+      );
+      return;
+    }
+    if (allIndBatchPdfBusy) return;
+    setAllIndBatchPdfBusy(true);
+    try {
+      await exportBatchThermalSlipsPdf({
+        matrices,
+        archive: archiveRef.current,
+        demandMeta,
+        defaultBagWeightKg,
+        branding: activeBranding,
+        shortNameAliases,
+      });
+      pushToast(
+        'success',
+        'Batch 80mm Slips Downloaded',
+        `${matrices.length} truck gate slips PDF ready.`
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'Batch 80mm Export Failed',
+        err instanceof Error ? err.message : 'PDF error'
+      );
+    } finally {
+      setAllIndBatchPdfBusy(false);
     }
   };
 
@@ -5270,6 +6496,13 @@ export function App() {
                 ...withoutTarget.slice(beforeCount),
               ];
             })();
+      if (!options?.silent) {
+        recordActionUndoSnapshot(
+          `Save Edit ${matrix.demandId} (${preservedColor})`,
+          `${newLines.length} lines`
+        );
+      }
+
       archiveRef.current = nextArchive;
       setArchive(nextArchive);
 
@@ -5295,7 +6528,7 @@ export function App() {
       }
       return true;
     },
-    [pushToast]
+    [pushToast, recordActionUndoSnapshot]
   );
 
   // Debounced Auto-Save & Sync whenever Demand_View is edited with Auto-Save ON
@@ -5584,6 +6817,10 @@ export function App() {
     const removedRows = curArchive.filter(
       (r) => r.demandId.trim().toUpperCase() === targetUp
     );
+    recordActionUndoSnapshot(
+      `Delete Demand ${targetId}`,
+      `${removedRows[0]?.vehicleNo || targetId} (${removedRows.length} lines)`
+    );
     const nextArchive = curArchive.filter(
       (r) => r.demandId.trim().toUpperCase() !== targetUp
     );
@@ -5634,12 +6871,38 @@ export function App() {
   };
 
   // 8. DAILY SUMMARY & OPTIONAL CLEAR QUICK_INPUT
+  const handleChangeDefaultQuickFreightMode = (mode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT') => {
+    setDefaultQuickFreightMode(mode);
+    saveDefaultQuickFreightMode(mode);
+    setQuickFreightMode(mode);
+    const lbl =
+      mode === 'PER_BAG'
+        ? '₹/Bag'
+        : mode === 'PER_MT'
+        ? '₹/MT'
+        : mode === 'FIXED'
+        ? 'Fixed ₹'
+        : 'Ask Every Time';
+    pushToast(
+      'info',
+      `Default Freight Unit: ${lbl}`,
+      mode
+        ? `Clear dabane par bhi ${lbl} default set rahega.`
+        : 'Har gadi par freight unit manually select hoga.'
+    );
+  };
+
   const handleClearQuickInput = () => {
+    clearQuickInputAutoDraft();
+    setRestoredAutoDraftAt(null);
     setVehicleNo('');
     setRawParties('');
     setRouteFilter('');
     setPlanMode('ALL');
     setQuickPosCode('');
+    setSelectedOrderDates([]);
+    setQuickFreightMode(defaultQuickFreightMode);
+    setQuickFreightRate('');
     setLastUnmatchedTokens([]);
     pushToast('info', 'Quick Input Cleared', 'Ready for the next vehicle sequence.');
     if (typeof window !== 'undefined') {
@@ -5658,6 +6921,12 @@ export function App() {
 
   // 9. MARK SAP OBD / PUNCHED
   const handleConfirmMarkObd = (targetId: string, obdNo: string) => {
+    const matchedExists = archiveRef.current.some(
+      (r) => r.demandId.trim().toUpperCase() === targetId.trim().toUpperCase()
+    );
+    if (matchedExists) {
+      recordActionUndoSnapshot(`SAP OBD Punch ${targetId}`, `OBD ${obdNo || '—'}`);
+    }
     let hits = 0;
     setArchive((prev) =>
       prev.map((rec) => {
@@ -5676,6 +6945,7 @@ export function App() {
     if (hits === 0) {
       pushToast('warning', 'Not Found', `Demand ID "${targetId}" was not found in Archive.`);
     } else {
+      markDemandsClearedIfCarryForward([targetId]);
       pushToast(
         'success',
         'Marked SAP Punched',
@@ -5687,6 +6957,10 @@ export function App() {
   const handleBulkMarkObd = (demandIds: string[], obdNo: string) => {
     const idSet = new Set(demandIds.map((id) => id.trim().toUpperCase()));
     if (idSet.size === 0) return;
+    recordActionUndoSnapshot(
+      `Bulk OBD Punch (${idSet.size} demands)`,
+      `OBD ${obdNo || '—'}`
+    );
     let hits = 0;
     setArchive((prev) =>
       prev.map((rec) => {
@@ -5701,6 +6975,7 @@ export function App() {
         return rec;
       })
     );
+    markDemandsClearedIfCarryForward(demandIds);
     pushToast(
       'success',
       `Batch Marked ${idSet.size} Demand(s)`,
@@ -7034,6 +8309,31 @@ export function App() {
     );
   };
 
+  const handleFitAvailableFgFifo = (shortages: VariantShortageInfo[]) => {
+    if (!currentMatrix || currentMatrix.isMultiDemand) return;
+    if (checkLockedDemandGuard(currentMatrix.demandId)) return;
+    const res = fitAvailableFgFifoToMatrix({
+      matrix: currentMatrix,
+      shortages,
+    });
+    if (!res) {
+      pushToast(
+        'info',
+        'Already Fits Ready FG',
+        'Current Demand quantities already fit within Ready FG Availability.'
+      );
+      return;
+    }
+    pushUndoSnapshot(currentMatrix);
+    setCurrentMatrix(res.updatedMatrix);
+    setHasUnsavedEdits(true);
+    pushToast(
+      'success',
+      'Fitted to Available FG (FIFO)',
+      `Allocated ready FG stock in Row 1 → ${currentMatrix.rows.length} loading order across ${res.adjustedSkus} SKU(s) (−${res.totalReducedBags} overflow bags).`
+    );
+  };
+
   const handleApplyResizeAndSplit = (
     movedRowIndices: number[],
     newCapMt: number,
@@ -7477,7 +8777,21 @@ export function App() {
     posCode?: string;
   }) => {
     setRawParties(draft.tokensText);
-    if (draft.vehicleNo) setVehicleNo(draft.vehicleNo);
+    setSelectedOrderDates([]);
+    if (draft.vehicleNo) {
+      setVehicleNo(draft.vehicleNo);
+      const cleanVehNoSpace = draft.vehicleNo.trim().toUpperCase().replace(/\s+/g, '');
+      const dirHit = opsConfigRef.current.vehicleDirectory.find(
+        (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVehNoSpace
+      );
+      if (dirHit && (dirHit.freightRate || 0) > 0) {
+        setQuickFreightMode(dirHit.freightMode || defaultQuickFreightMode);
+        setQuickFreightRate(String(dirHit.freightRate));
+      } else {
+        setQuickFreightMode(defaultQuickFreightMode);
+        setQuickFreightRate('');
+      }
+    }
     if (draft.routeFilter) setRouteFilter(draft.routeFilter);
     if (draft.planMode) setPlanMode(draft.planMode);
     if (draft.posCode) setQuickPosCode(draft.posCode);
@@ -7654,7 +8968,9 @@ export function App() {
       else if (showDemandQrModal) setShowDemandQrModal(false);
       else if (showQrScannerModal) setShowQrScannerModal(false);
       else if (showThemeModal) setShowThemeModal(false);
+      else if (showUndoPopover) setShowUndoPopover(false);
       else if (showSizePopover) setShowSizePopover(false);
+      else if (showSapStrip) setShowSapStrip(false);
       else if (showCalcWidget) setShowCalcWidget(false);
       else if (focusMode) setFocusMode(false);
       else if (qrScannedDemand) {
@@ -7743,6 +9059,13 @@ export function App() {
         case '0':
           e.preventDefault();
           handleResetActualSize();
+          break;
+        case 'a':
+          e.preventDefault();
+          setActiveTab('quick_input');
+          setTimeout(() => {
+            window.dispatchEvent(new CustomEvent('gd-quickinput-action', { detail: { action: 'focus-rate' } }));
+          }, 60);
           break;
         case 'b':
           e.preventDefault();
@@ -7914,6 +9237,10 @@ export function App() {
           e.preventDefault();
           void handleCreateBackup();
           break;
+        case 'u':
+          e.preventDefault();
+          setActiveTab('self_builder');
+          break;
         case 'v':
           e.preventDefault();
           setActiveTab('master_sheet');
@@ -7928,6 +9255,13 @@ export function App() {
         case 'y':
           e.preventDefault();
           setActiveTab('freight_ledger');
+          break;
+        case 'z':
+          e.preventDefault();
+          setActiveTab('quick_input');
+          setTimeout(() => {
+            window.dispatchEvent(new CustomEvent('gd-quickinput-action', { detail: { action: 'focus-parties' } }));
+          }, 60);
           break;
         default:
           break;
@@ -8147,6 +9481,7 @@ export function App() {
               matrix: currentMatrix,
               meta: getDemandMetaEntry(demandMeta, currentMatrix.demandId),
               defaultBagWeightKg,
+              customFields: opsConfig.customBuilder?.customFields || [],
             });
             void copyTextToClipboard(slip, 'WhatsApp Dispatch Slip');
           }
@@ -8494,6 +9829,15 @@ export function App() {
         const totalMasters =
           opsConfig.vehicleDirectory.length + (opsConfig.partyRouteMaster?.length || 0);
         return totalMasters > 0 ? String(totalMasters) : null;
+      }
+      case 'self_builder': {
+        const cb = opsConfig.customBuilder;
+        const count =
+          (cb?.customFields.length || 0) +
+          (cb?.customRules.length || 0) +
+          (cb?.customTemplates.length || 0) +
+          (cb?.customReports.length || 0);
+        return count > 0 ? String(count) : null;
       }
       case 'sap_punch':
         return navCounts.sapLineCount > 0 ? String(navCounts.sapLineCount) : null;
@@ -9590,6 +10934,77 @@ export function App() {
                   F1
                 </kbd>
               </button>
+              {undoSnapshots.length > 0 && (
+                <div ref={undoPopoverRef} className="relative shrink-0">
+                  <div className="inline-flex items-center">
+                    <button
+                      type="button"
+                      onClick={() => handleRestoreUndoSnapshot(undoSnapshots[0].id)}
+                      title={`1-Click Undo: ${undoSnapshots[0].label} (${undoSnapshots[0].detail})`}
+                      className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-amber-950 bg-amber-100 border border-amber-400 hover:bg-amber-200 rounded-l-md transition-colors whitespace-nowrap"
+                    >
+                      <Undo2 className="w-3.5 h-3.5 text-amber-800" />
+                      <span className="hidden sm:inline">Undo</span>
+                      <span className="font-mono-num text-[10px] px-1 bg-white/80 rounded border border-amber-300">
+                        {undoSnapshots.length}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowUndoPopover((v) => !v)}
+                      title="Recent 5 Undo History Snapshots"
+                      className="inline-flex items-center px-1.5 py-1.5 text-xs font-semibold text-amber-950 bg-amber-100 border border-l-0 border-amber-400 hover:bg-amber-200 rounded-r-md transition-colors"
+                    >
+                      <History className="w-3.5 h-3.5 text-amber-800" />
+                    </button>
+                  </div>
+
+                  {showUndoPopover && (
+                    <div className="absolute right-0 mt-1.5 w-80 max-w-[92vw] bg-white border border-slate-200 rounded-lg shadow-2xl p-3 z-50 text-xs space-y-2">
+                      <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                        <span className="font-bold text-slate-900 flex items-center gap-1.5">
+                          <History className="w-3.5 h-3.5 text-amber-700" />
+                          Recent Safety Snapshots ({undoSnapshots.length}/5)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setShowUndoPopover(false)}
+                          className="p-0.5 text-slate-400 hover:text-slate-700"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                      <div className="space-y-1.5 max-h-60 overflow-y-auto">
+                        {undoSnapshots.map((snap) => (
+                          <div
+                            key={snap.id}
+                            className="p-2 rounded border border-slate-200 bg-slate-50 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-900 truncate">{snap.label}</div>
+                              <div className="text-[10px] text-slate-500 truncate">{snap.detail}</div>
+                              <div className="text-[9px] text-slate-400 font-mono-num">
+                                {new Date(snap.createdAtIso).toLocaleTimeString('en-IN', {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                  second: '2-digit',
+                                })}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => handleRestoreUndoSnapshot(snap.id)}
+                              className="shrink-0 px-2 py-1 text-[11px] font-semibold text-amber-950 bg-amber-200 hover:bg-amber-300 border border-amber-400 rounded"
+                            >
+                              Undo
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               <div ref={sizePopoverRef} className="relative shrink-0">
                 <button
                   type="button"
@@ -9842,6 +11257,19 @@ export function App() {
               </button>
               <button
                 type="button"
+                onClick={() => setShowSapStrip((v) => !v)}
+                title="Mini Floating SAP Quick-Punch Strip (Next SO + VL01N Items + Mark OBD)"
+                className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  showSapStrip
+                    ? 'text-sky-950 bg-sky-100 border-sky-400'
+                    : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <ClipboardList className="w-3.5 h-3.5 text-sky-700" />
+                <span className="hidden xl:inline">SAP Strip</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setShowCalcWidget((v) => !v)}
                 title="Mini Floating Bags ↔ MT ↔ Freight Calculator"
                 className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${
@@ -9936,6 +11364,11 @@ export function App() {
               routeFilter={routeFilter}
               planMode={planMode}
               posCode={quickPosCode}
+              selectedOrderDates={selectedOrderDates}
+              quickFreightMode={quickFreightMode}
+              quickFreightRate={quickFreightRate}
+              defaultQuickFreightMode={defaultQuickFreightMode}
+              recentFreightPresets={recentQuickFreightPresets}
               lastUnmatchedTokens={lastUnmatchedTokens}
               onChangeVehicleNo={setVehicleNo}
               onChangeRawParties={(val) => {
@@ -9945,6 +11378,13 @@ export function App() {
               onChangeRouteFilter={setRouteFilter}
               onChangePlanMode={setPlanMode}
               onChangePosCode={setQuickPosCode}
+              onChangeSelectedOrderDates={setSelectedOrderDates}
+              onChangeQuickFreightMode={setQuickFreightMode}
+              onChangeQuickFreightRate={setQuickFreightRate}
+              onChangeDefaultQuickFreightMode={handleChangeDefaultQuickFreightMode}
+              onRemoveRecentFreightPreset={(idx) =>
+                setRecentQuickFreightPresets((prev) => removeRecentQuickFreightPreset(prev, idx))
+              }
               onOpenManualDemand={(prefillDr) =>
                 setManualModalState({ open: true, mode: 'create', prefillDr })
               }
@@ -10012,6 +11452,13 @@ export function App() {
               onOpenSapSummary={(tab) => setSapSummaryModalTab(tab)}
               isDemoData={isDemoData}
               onRemoveDemoData={handleRemoveDemoOrResetData}
+              shortNameAliases={shortNameAliases}
+              vehicleWarnings={vehicleWarnings}
+              restoredAutoDraftAt={restoredAutoDraftAt}
+              onDismissAutoDraftBanner={() => setRestoredAutoDraftAt(null)}
+              onBatchMultiTruckGenerate={handleBatchMultiTruckGenerate}
+              yesterdayCarryForwardItems={yesterdayCarryForwardItems}
+              onLoadCarryForwardDemand={handleLoadSingleDemand}
             />
           )}
 
@@ -10112,13 +11559,22 @@ export function App() {
               }}
               onUndo={handleUndoMatrixEdit}
               onQuantityChange={handleMatrixQuantityChange}
+              onBatchQuantityUpdates={handleBatchQuantityUpdates}
               onSalesOrderChange={handleMatrixSalesOrderChange}
               onInlineRowFieldChange={handleMatrixInlineRowFieldChange}
+              onFillRowFieldDown={handleFillRowFieldDown}
               onEditRow={handleEditMatrixRow}
               onMoveRow={handleMoveMatrixRow}
               onReorderRow={handleReorderMatrixRow}
               onDeleteRow={handleDeleteMatrixRow}
               onDeleteColumn={handleDeleteMatrixColumn}
+              onEditColumn={handleEditMatrixColumn}
+              onClearEmptyRows={handleClearZeroQtyRows}
+              onDeleteDemand={
+                currentMatrix && !currentMatrix.isMultiDemand
+                  ? () => setDeleteDefaultId(currentMatrix.demandId)
+                  : undefined
+              }
               onRenameVehicleNo={handleRenameVehicleNo}
               onUpdateDemandHeader={handleUpdateDemandHeader}
               headerEditOpen={showDemandHeaderEdit}
@@ -10145,6 +11601,9 @@ export function App() {
               onOpenA5Challan={() => setShowA5ChallanModal(true)}
               onOpenBatchChallan={() => setShowBatchChallanModal(true)}
               onOpenThermalSlip={() => setShowThermalModal(true)}
+              onOpenBatchThermalSlips={
+                distinctDemandCount > 0 ? () => void handleDownloadAllBatchThermalSlips() : undefined
+              }
               onOpenTruckBalancer={() => setShowTruckBalancer(true)}
               onOpenQrDownload={() => {
                 setQrModalMatrix(null);
@@ -10156,6 +11615,9 @@ export function App() {
               onOpenDowngradeModal={() => setShowDowngradeModal(true)}
               onOpenBorrowStockModal={() => setShowBorrowModal(true)}
               onApplyFairRationing={handleApplyFairRationing}
+              onFitAvailableFgFifo={handleFitAvailableFgFifo}
+              sapStripOpen={showSapStrip}
+              onToggleSapStrip={() => setShowSapStrip((v) => !v)}
               onSaveMilkRunTemplate={handleSaveMilkRunTemplate}
               partyRouteMaster={opsConfig.partyRouteMaster || []}
               onOpenSkippedDrawer={() => setShowSkippedOrdersModal(true)}
@@ -10165,6 +11627,19 @@ export function App() {
               branding={activeBranding}
               onOpenBillingChallan={() => setShowDeliveryBillingModal(true)}
               onOpenBrandStudio={() => setShowBrandStampModal(true)}
+              customFields={opsConfig.customBuilder?.customFields || []}
+              customRules={opsConfig.customBuilder?.customRules || []}
+              customTemplates={opsConfig.customBuilder?.customTemplates || []}
+              onOpenSelfBuilder={() => setActiveTab('self_builder')}
+              shortNameAliases={shortNameAliases}
+              dayCloseLocked={
+                currentMatrix && !currentMatrix.isMultiDemand
+                  ? getDemandDayCloseLock(currentMatrix.demandId)
+                  : null
+              }
+              onTogglePostponeDemand={handleTogglePostponeDemand}
+              onQuickReassignHoldVehicle={handleReassignHoldVehicle}
+              onUnlockDayClose={handleUnlockDayClose}
             />
           )}
 
@@ -10248,6 +11723,22 @@ export function App() {
                       <kbd className="px-1 text-[10px] font-mono-num bg-slate-100 border border-slate-300 rounded">
                         Ctrl+Alt+E
                       </kbd>
+                    </button>
+                  )}
+                  {distinctDemandCount > 0 && (
+                    <button
+                      type="button"
+                      disabled={allIndBatchPdfBusy}
+                      onClick={() => void handleDownloadAllBatchThermalSlips()}
+                      title="Sabhi Archived demands ke ek saath 80mm Thermal Gate Slips PDF download karein"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-950 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md whitespace-nowrap disabled:opacity-50"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-amber-700" />
+                      <span>
+                        {allIndBatchPdfBusy
+                          ? 'Building 80mm...'
+                          : `Batch 80mm Slips (${distinctDemandCount})`}
+                      </span>
                     </button>
                   )}
                   <button
@@ -10358,6 +11849,59 @@ export function App() {
                       Alt+⇧+3
                     </kbd>
                   </button>
+                  {individualMatrices.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={allIndBatchPdfBusy}
+                        onClick={() => void handleDownloadAllBatchThermalSlips()}
+                        title="Sabhi Individual demands ke ek saath 80mm Gate Slips PDF download karein"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md whitespace-nowrap disabled:opacity-50"
+                      >
+                        <Printer className="w-3.5 h-3.5 text-amber-700" />
+                        <span>
+                          {allIndBatchPdfBusy
+                            ? 'Building 80mm...'
+                            : `Batch 80mm Slips (${individualMatrices.length})`}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={allIndBatchPdfBusy}
+                        onClick={async () => {
+                          if (allIndBatchPdfBusy || individualMatrices.length === 0) return;
+                          setAllIndBatchPdfBusy(true);
+                          try {
+                            await exportBatchDemandsPdf({
+                              matrices: individualMatrices,
+                              archive,
+                              demandMeta,
+                              defaultBagWeightKg,
+                              branding: activeBranding,
+                            });
+                            pushToast(
+                              'success',
+                              'Batch A4 PDF Downloaded',
+                              `${individualMatrices.length} truck demand sheets combined PDF ready.`
+                            );
+                          } catch (err) {
+                            pushToast(
+                              'error',
+                              'Batch A4 Export Failed',
+                              err instanceof Error ? err.message : 'PDF error'
+                            );
+                          } finally {
+                            setAllIndBatchPdfBusy(false);
+                          }
+                        }}
+                        title="Sabhi Individual demands ki ek combined A4 PDF download karein"
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-900 bg-rose-50 border border-rose-300 hover:bg-rose-100 rounded-md whitespace-nowrap disabled:opacity-50"
+                      >
+                        <FileText className="w-3.5 h-3.5" />
+                        <span>Batch A4 PDF ({individualMatrices.length})</span>
+                      </button>
+                    </>
+                  )}
                   <button
                     type="button"
                     onClick={() => window.print()}
@@ -10417,6 +11961,7 @@ export function App() {
                         defaultBagWeightKg={defaultBagWeightKg}
                         compact
                         showUniqueQr={showQrOnDemands}
+                        shortNameAliases={shortNameAliases}
                         onLoadDemand={handleLoadSingleDemand}
                         onOpenQrDownload={() => {
                           setQrModalMatrix(blk);
@@ -10533,23 +12078,46 @@ export function App() {
           {activeTab === 'demand_archive' && (
             <DemandArchiveView
               archive={archive}
+              cleanedData={cleanedData}
+              demandMeta={demandMeta}
+              branding={activeBranding}
+              shortNameAliases={shortNameAliases}
               pendingBatches={pendingBatches}
               defaultBagWeightKg={defaultBagWeightKg}
               onLoadDemand={handleLoadSingleDemand}
               onMarkObdForId={(id) => setMarkObdDefaultId(id)}
               onBulkMarkObd={handleBulkMarkObd}
+              onBulkApplyObdPairs={handleBulkApplyObdPairs}
+              onReassignHoldVehicle={handleReassignHoldVehicle}
               onDeleteDemandId={(id) => setDeleteDefaultId(id)}
               onOpenBackupModal={() => setShowBackupModal(true)}
               onOpenBulkObdModal={() => setShowBulkObdModal(true)}
               onOpenSapBillingReconciler={() => setShowSapBillingModal(true)}
               onOpenBatchChallan={() => setShowBatchChallanModal(true)}
               onGoToQuickInput={() => setActiveTab('quick_input')}
+              onToast={(tone, title, msg) => pushToast(tone, title, msg)}
             />
           )}
 
           {activeTab === 'daily_summary' && (
             <DailySummaryView
               rows={dailySummaryRows}
+              archive={archive}
+              cleanedData={cleanedData}
+              fgStock={effectiveFgStock}
+              fgDeductionMode={fgDeductionMode}
+              fgBaselineAt={opsConfig.fgBaselineAt}
+              demandMeta={demandMeta}
+              defaultBagWeightKg={defaultBagWeightKg}
+              branding={activeBranding}
+              dayCloseRecords={dayCloseRecords}
+              onSaveDayCloseTarget={handleSaveDayCloseTarget}
+              onCloseDayAndRollover={handleCloseDayAndRollover}
+              onUnlockDayClose={handleUnlockDayClose}
+              onReassignHoldVehicle={handleReassignHoldVehicle}
+              onTogglePostponeDemand={handleTogglePostponeDemand}
+              onUpdateLogisticsMeta={handleUpdateLogisticsMeta}
+              onLoadDemand={handleLoadSingleDemand}
               onClearQuickInputAndGo={() => {
                 handleClearQuickInput();
                 setActiveTab('quick_input');
@@ -10566,6 +12134,12 @@ export function App() {
               archive={archive}
               agencyRules={opsConfig.agencyRules}
               demandMeta={demandMeta}
+              shortNameAliases={shortNameAliases}
+              vehicleWarnings={vehicleWarnings}
+              onSaveShortNameAliases={handleSaveShortNameAliases}
+              onAutoGenerateAliases={handleAutoGenerateAliases}
+              onDeleteShortNameAlias={handleDeleteShortNameAlias}
+              onSaveVehicleWarnings={handleSaveVehicleWarnings}
               onSaveVehicleDirectory={(entries) =>
                 setOpsConfig((prev) => ({ ...prev, vehicleDirectory: entries }))
               }
@@ -10577,6 +12151,27 @@ export function App() {
                 if (veh) setVehicleNo(veh);
                 setActiveTab('quick_input');
                 pushToast('info', 'Loaded from Master Sheet', `${tokens}${veh ? ` -> ${veh}` : ''}`);
+              }}
+              onToast={(tone, title, msg) => pushToast(tone, title, msg)}
+            />
+          )}
+
+          {activeTab === 'self_builder' && (
+            <SelfBuilderView
+              config={normalizeCustomBuilderConfig(opsConfig.customBuilder)}
+              archive={archive}
+              cleanedData={cleanedData}
+              fgStock={fgStock}
+              demandMeta={demandMeta}
+              defaultBagWeightKg={defaultBagWeightKg}
+              onChangeConfig={(nextBuilder) =>
+                setOpsConfig((prev) => ({
+                  ...prev,
+                  customBuilder: nextBuilder,
+                }))
+              }
+              onOpenDemand={(did) => {
+                handleLoadSingleDemand(did);
               }}
               onToast={(tone, title, msg) => pushToast(tone, title, msg)}
             />
@@ -11506,11 +13101,38 @@ export function App() {
             },
             {
               id: 'open_thermal',
-              label: '80mm Thermal Gate Token / Bag-Bundle Tags',
-              hint: 'Print 80mm POS receipt slip or bag bundle tags',
-              keywords: 'thermal 80mm slip gate token receipt print tag',
+              label:
+                currentMatrix && !currentMatrix.isMultiDemand
+                  ? '80mm Thermal Gate Token / Bag-Bundle Tags'
+                  : `Batch 80mm Thermal Slips PDF (${distinctDemandCount} Trucks)`,
+              hint:
+                currentMatrix && !currentMatrix.isMultiDemand
+                  ? 'Print or download 80mm POS receipt slip / bag bundle tags'
+                  : 'Download combined 80mm thermal gate token slips PDF for all archived demands',
+              keywords: 'thermal 80mm slip gate token receipt print tag batch',
               icon: 'thermal',
-              run: () => setShowThermalModal(true),
+              run: () => {
+                if (currentMatrix && !currentMatrix.isMultiDemand) {
+                  setShowThermalModal(true);
+                } else if (distinctDemandCount > 0) {
+                  void handleDownloadAllBatchThermalSlips();
+                } else {
+                  pushToast(
+                    'warning',
+                    'No Demand Ready',
+                    'Pehle Quick Input me ek demand banayein ya Archive me saved demands check karein.'
+                  );
+                  setActiveTab('quick_input');
+                }
+              },
+            },
+            {
+              id: 'toggle_sap_strip',
+              label: showSapStrip ? 'Hide Mini SAP Quick-Punch Strip' : 'Open Mini SAP Quick-Punch Strip',
+              hint: 'Floating Next SO + VL01N Items + Mark OBD strip across tabs',
+              keywords: 'sap punch vl01n strip copy next so obd',
+              icon: 'billing',
+              run: () => setShowSapStrip((v) => !v),
             },
             {
               id: 'toggle_calc',
@@ -11630,6 +13252,20 @@ export function App() {
         vehicleDirectory={opsConfig.vehicleDirectory}
       />
 
+      <FloatingSapPunchStrip
+        open={showSapStrip}
+        onClose={() => setShowSapStrip(false)}
+        matrix={currentMatrix}
+        materialSlocs={opsConfig.materialSlocs}
+        onOpenMarkObd={() =>
+          setMarkObdDefaultId(
+            currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : ''
+          )
+        }
+        onOpenDemandView={() => setActiveTab('demand_view')}
+        onOpenSapPunchSheet={handleExportSapPunch}
+      />
+
       <ThermalTicketModal
         open={showThermalModal}
         onClose={() => setShowThermalModal(false)}
@@ -11638,6 +13274,8 @@ export function App() {
         logisticsMeta={currentMatrix ? getDemandMetaEntry(demandMeta, currentMatrix.demandId) : undefined}
         defaultBagWeightKg={defaultBagWeightKg}
         branding={activeBranding}
+        shortNameAliases={shortNameAliases}
+        onToast={(tone, title, detail) => pushToast(tone, title, detail || '')}
       />
 
       <BrandStampSignatureModal

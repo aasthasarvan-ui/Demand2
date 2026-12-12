@@ -22,6 +22,7 @@ import {
   List,
   Lock,
   MessageSquareText,
+  PanelLeftOpen,
   PanelTop,
   Pencil,
   Plus,
@@ -31,6 +32,7 @@ import {
   Save,
   Scale,
   ScanLine,
+  Search,
   Send,
   ShieldAlert,
   SlidersHorizontal,
@@ -39,6 +41,7 @@ import {
   Truck,
   Undo2,
   Unlock,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -47,6 +50,10 @@ import {
   AgencyRule,
   ArchiveRecord,
   CleanedOrderRow,
+  CustomDemandFieldDef,
+  CustomDispatchRule,
+  CustomMessageTemplate,
+  DayCloseRecord,
   DemandLogisticsMeta,
   DemandMatrixData,
   DockStageId,
@@ -56,19 +63,33 @@ import {
   MillPipelineBatch,
   OverQtyInfo,
   PartyRouteMasterEntry,
+  ShortNameAliases,
   VariantShortageInfo,
   VehicleDirectoryEntry,
   WorkspaceBrandingConfig,
 } from '../types/demand';
+import {
+  getMaterialShortLabel,
+  getPartyShortLabel,
+  isHoldPlaceholderVehicle,
+} from '../utils/dispatchExtras';
 import { getDisplayBrandName } from '../utils/documentBranding';
 import { copyTextToClipboard, uniqueNonEmpty } from '../utils/clipboard';
-import { getDemandColorTheme } from '../utils/colorEngine';
+import {
+  buildDemandDistChannelStyleMap,
+  buildDemandPlantStyleMap,
+  getDemandColorTheme,
+  normalizeBadgePlantCode,
+  normalizeDistChannelCode,
+  splitRowPlantCodes,
+} from '../utils/colorEngine';
 import {
   buildOrderPlanKey,
   buildPartyTransporterDispatchSummary,
   buildPlannedQtyMap,
   buildSapVl01nGridText,
   buildSapVl01nVbsScript,
+  computeMatrixCellOpenAvailMap,
   computeMatrixVariantShortages,
   computeMatrixWeightSummary,
   computeOverOpenQtyMap,
@@ -80,6 +101,7 @@ import {
   normalizeDateIso,
   normalizePlantCode,
   normalizeSkuKey,
+  parseClipboardQuantityGrid,
   parseUnitWeightKg,
   routeMatches,
   summarizeRowPlants,
@@ -93,6 +115,10 @@ import {
   enrichVariantShortagesWithPipeline,
   suggestUnderLoadTopupParties,
 } from '../utils/opsEngine';
+import {
+  evaluateCustomRulesForMatrix,
+  renderCustomTemplate,
+} from '../utils/customBuilderEngine';
 import {
   computeDemandQrFingerprint,
   generateDemandDownloadQr,
@@ -167,14 +193,17 @@ interface DemandMatrixTableProps {
   defaultBagWeightKg?: number;
   editable?: boolean;
   onQuantityChange?: (rowIndex: number, prodKey: string, newQty: number) => void;
+  onBatchQuantityUpdates?: (updates: Array<{ rowIndex: number; prodKey: string; newQty: number }>) => void;
   onSalesOrderChange?: (rowIndex: number, newSo: string) => void;
   onInlineRowFieldChange?: (rowIndex: number, patch: InlineMatrixRowPatch) => void;
+  onFillRowFieldDown?: (startRowIndex: number, patch: InlineMatrixRowPatch) => void;
   onEditRow?: (rowIndex: number, payload: MatrixRowEditPayload) => void;
   onLoadDemand?: (demandId: string) => void;
   onMoveRow?: (rowIndex: number, direction: -1 | 1) => void;
   onReorderRow?: (fromIdx: number, toIdx: number) => void;
   onDeleteRow?: (rowIndex: number) => void;
   onDeleteColumn?: (prodKey: string) => void;
+  onEditColumn?: (prodKey: string, nextMaterialCode: string, nextProductDescription: string) => void;
   selectedRows?: Set<number>;
   onToggleRowSelect?: (rowIndex: number) => void;
   compact?: boolean;
@@ -186,7 +215,10 @@ interface DemandMatrixTableProps {
   partyRouteMaster?: PartyRouteMasterEntry[];
   onOpenQrDownload?: () => void;
   onOpenEditHeader?: () => void;
+  onDeleteDemand?: () => void;
   branding?: WorkspaceBrandingConfig;
+  customFields?: CustomDemandFieldDef[];
+  shortNameAliases?: ShortNameAliases;
 }
 
 type InlineEditField = 'veh' | 'route' | 'ag' | 'dr' | 'so' | 'soDate' | 'distCh' | 'plant' | 'party' | 'remark';
@@ -202,14 +234,17 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
   defaultBagWeightKg = 50,
   editable = false,
   onQuantityChange,
+  onBatchQuantityUpdates,
   onSalesOrderChange,
   onInlineRowFieldChange,
+  onFillRowFieldDown,
   onEditRow,
   onLoadDemand,
   onMoveRow,
   onReorderRow,
   onDeleteRow,
   onDeleteColumn,
+  onEditColumn,
   selectedRows,
   onToggleRowSelect,
   compact = false,
@@ -221,7 +256,10 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
   partyRouteMaster = [],
   onOpenQrDownload,
   onOpenEditHeader,
+  onDeleteDemand,
   branding,
+  customFields = [],
+  shortNameAliases,
 }) => {
   const matrix = useMemo(
     () => enrichMatrixOrderMetadata(rawMatrix, cleanedData, archive),
@@ -232,6 +270,9 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
     field: InlineEditField;
   } | null>(null);
   const [cellDraft, setCellDraft] = useState('');
+  const [editingColKey, setEditingColKey] = useState<string | null>(null);
+  const [colMatDraft, setColMatDraft] = useState('');
+  const [colDescDraft, setColDescDraft] = useState('');
   const [channelDraft, setChannelDraft] = useState<DispatchChannel>('STANDARD');
   const [posDraft, setPosDraft] = useState('');
   const [editingModalRowIdx, setEditingModalRowIdx] = useState<number | null>(null);
@@ -239,14 +280,21 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
   const [inlineQrError, setInlineQrError] = useState(false);
   const [dragRowIdx, setDragRowIdx] = useState<number | null>(null);
   const [dragOverIdx, setDragOverIdx] = useState<number | null>(null);
+  const [focusPlantCode, setFocusPlantCode] = useState<string | null>(null);
+  const [focusDistCh, setFocusDistCh] = useState<string | null>(null);
   const { copiedSos, markCopied, markManyCopied, resetCopied } = useCopiedSalesOrders();
 
   useEffect(() => {
     setEditingCell(null);
     setCellDraft('');
+    setEditingColKey(null);
+    setColMatDraft('');
+    setColDescDraft('');
     setEditingModalRowIdx(null);
     setDragRowIdx(null);
     setDragOverIdx(null);
+    setFocusPlantCode(null);
+    setFocusDistCh(null);
   }, [matrix.demandId]);
 
   const canInlineEditField = editable && Boolean(onInlineRowFieldChange || onSalesOrderChange);
@@ -352,6 +400,11 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
     [matrix, cleanedData, archive]
   );
 
+  const cellOpenAvailMap = useMemo(
+    () => (editable ? computeMatrixCellOpenAvailMap(matrix, cleanedData, archive) : new Map<string, number>()),
+    [editable, matrix, cleanedData, archive]
+  );
+
   const variantShortages = useMemo(
     () =>
       computeMatrixVariantShortages({
@@ -392,12 +445,24 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
     [matrix, defaultBagWeightKg, logisticsMeta?.truckCapacityMt]
   );
 
+  const activeHeaderCustomFields = useMemo(
+    () =>
+      customFields.filter(
+        (cf) =>
+          cf.enabled &&
+          cf.showOnDemandHeader &&
+          Boolean((logisticsMeta?.customValues?.[cf.id] || '').trim())
+      ),
+    [customFields, logisticsMeta?.customValues]
+  );
+
   const hasGatePassInfo = Boolean(
     logisticsMeta &&
       (logisticsMeta.driverName.trim() ||
         logisticsMeta.driverMobile.trim() ||
         logisticsMeta.transporterName.trim() ||
-        logisticsMeta.lrChallanNo.trim())
+        logisticsMeta.lrChallanNo.trim() ||
+        activeHeaderCustomFields.length > 0)
   );
 
   const { rowTotals, colTotals, grandTotal, multiSoCount } = useMemo(() => {
@@ -446,6 +511,44 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
     () => uniqueNonEmpty(matrix.rows.map((r) => r.drCode)),
     [matrix.rows]
   );
+
+  const plantStyleMap = useMemo(() => buildDemandPlantStyleMap(matrix.rows), [matrix.rows]);
+  const distStyleMap = useMemo(() => buildDemandDistChannelStyleMap(matrix.rows), [matrix.rows]);
+
+  const { plantLegendTotals, distLegendTotals } = useMemo(() => {
+    const pTotals = new Map<string, number>();
+    const dTotals = new Map<string, number>();
+    matrix.rows.forEach((row) => {
+      const distKey = normalizeDistChannelCode(row.distributionChannel);
+      let rowSum = 0;
+      matrix.products.forEach((prod) => {
+        const q = Number(row.quantities[prod.key]) || 0;
+        if (q <= 0) return;
+        rowSum += q;
+        const cellPlant = normalizeBadgePlantCode(row.plantCodes?.[prod.key] || row.plantCode);
+        if (cellPlant && !cellPlant.includes('/')) {
+          pTotals.set(cellPlant, (pTotals.get(cellPlant) || 0) + q);
+        } else {
+          const rowPlants = splitRowPlantCodes(row.plantCode);
+          if (rowPlants.length === 1) {
+            pTotals.set(rowPlants[0], (pTotals.get(rowPlants[0]) || 0) + q);
+          }
+        }
+      });
+      if (distKey && rowSum > 0) {
+        dTotals.set(distKey, (dTotals.get(distKey) || 0) + rowSum);
+      }
+    });
+    const plantLegendTotals = Array.from(plantStyleMap.values()).map((st) => ({
+      style: st,
+      qty: pTotals.get(st.code) || 0,
+    }));
+    const distLegendTotals = Array.from(distStyleMap.values()).map((st) => ({
+      style: st,
+      qty: dTotals.get(st.code) || 0,
+    }));
+    return { plantLegendTotals, distLegendTotals };
+  }, [matrix.rows, matrix.products, plantStyleMap, distStyleMap]);
 
   const creditAlertLookup = useMemo(() => buildCreditAlertLookup(cleanedData), [cleanedData]);
 
@@ -647,6 +750,17 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
               Edit Header
             </button>
           )}
+          {!matrix.isMultiDemand && onDeleteDemand && (
+            <button
+              type="button"
+              onClick={onDeleteDemand}
+              title="Delete this entire Demand and restore open quantities"
+              className="no-print inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-800 bg-white/95 hover:bg-red-50 border border-red-300 rounded shadow-2xs transition-colors"
+            >
+              <Trash2 className="w-3 h-3 text-red-700" />
+              Delete Header
+            </button>
+          )}
           {showUniqueQr && !matrix.isMultiDemand && (inlineQrUrl || inlineQrError) && (
             <button
               type="button"
@@ -724,6 +838,15 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
               />
             </span>
           )}
+          {activeHeaderCustomFields.map((cf) => {
+            const val = (logisticsMeta.customValues?.[cf.id] || '').trim();
+            if (!val) return null;
+            return (
+              <span key={cf.id}>
+                {cf.label}: <strong className="font-semibold">{val}</strong>
+              </span>
+            );
+          })}
         </div>
       )}
 
@@ -846,6 +969,98 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
         </div>
       )}
 
+      {/* Plant Code & Distribution Channel Color Legend / Quick Focus Bar */}
+      {(plantLegendTotals.length > 0 || distLegendTotals.length > 0) && (
+        <div className="no-print px-4 py-2 bg-slate-50/90 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+            {plantLegendTotals.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-slate-600 uppercase tracking-wide text-[10px]">
+                  Plants ({plantLegendTotals.length}):
+                </span>
+                {plantLegendTotals.map(({ style, qty }) => {
+                  const isActive = focusPlantCode === style.code;
+                  return (
+                    <button
+                      key={`leg_p_${style.code}`}
+                      type="button"
+                      onClick={() =>
+                        setFocusPlantCode((prev) => (prev === style.code ? null : style.code))
+                      }
+                      title={`Plant ${style.code} (Code: ${style.shortCode}) · ${qty} units — Click to highlight`}
+                      style={{
+                        backgroundColor: style.bgCss,
+                        color: style.textCss,
+                        borderColor: isActive ? style.dotCss : style.borderCss,
+                      }}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono-num font-bold transition-all ${
+                        isActive ? 'ring-2 ring-offset-1 ring-slate-900' : 'hover:opacity-90'
+                      }`}
+                    >
+                      <span
+                        className="inline-block w-2 h-2 rounded-xs shrink-0"
+                        style={{ backgroundColor: style.dotCss }}
+                      />
+                      <span>{style.shortCode}</span>
+                      <span className="opacity-70">·</span>
+                      <span>{style.code}</span>
+                      {qty > 0 && <span className="opacity-80 font-semibold">({qty})</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {distLegendTotals.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="font-semibold text-slate-600 uppercase tracking-wide text-[10px]">
+                  Dist. Chl ({distLegendTotals.length}):
+                </span>
+                {distLegendTotals.map(({ style, qty }) => {
+                  const isActive = focusDistCh === style.code;
+                  return (
+                    <button
+                      key={`leg_d_${style.code}`}
+                      type="button"
+                      onClick={() =>
+                        setFocusDistCh((prev) => (prev === style.code ? null : style.code))
+                      }
+                      title={`Distribution Channel ${style.code} · ${qty} units — Click to highlight`}
+                      style={{
+                        backgroundColor: style.bgCss,
+                        color: style.textCss,
+                        borderColor: isActive ? style.dotCss : style.borderCss,
+                      }}
+                      className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono-num font-bold transition-all ${
+                        isActive ? 'ring-2 ring-offset-1 ring-slate-900' : 'hover:opacity-90'
+                      }`}
+                    >
+                      <span
+                        className="inline-block w-2 h-2 rounded-xs shrink-0"
+                        style={{ backgroundColor: style.dotCss }}
+                      />
+                      <span>DC {style.code}</span>
+                      {qty > 0 && <span className="opacity-80 font-semibold">({qty})</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          {(focusPlantCode || focusDistCh) && (
+            <button
+              type="button"
+              onClick={() => {
+                setFocusPlantCode(null);
+                setFocusDistCh(null);
+              }}
+              className="px-2 py-0.5 text-[10px] font-semibold bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 rounded"
+            >
+              Show All
+            </button>
+          )}
+        </div>
+      )}
+
       {/* High-Density Pivot Table */}
       <div className={freezePanes && !compact ? 'gd-freeze-panes' : 'overflow-x-auto'}>
         <table className="w-full border-collapse text-xs">
@@ -869,24 +1084,104 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                   key={`mc_${prod.key}`}
                   className="gd-col-sku-code px-2 py-1.5 text-center font-mono-num font-semibold border-b border-r border-slate-300/80 whitespace-nowrap"
                 >
-                  <div className="inline-flex items-center justify-center gap-1">
-                    <CopyableValue
-                      value={prod.materialCode}
-                      label="Material Code"
-                      className="font-mono-num font-semibold"
-                    />
-                    {editable && onDeleteColumn && (
-                      <button
-                        type="button"
-                        onClick={() => onDeleteColumn(prod.key)}
-                        title={`Delete column ${prod.materialCode} (${prod.productDescription})`}
-                        aria-label={`Delete column ${prod.materialCode}`}
-                        className="no-print p-0.5 rounded hover:bg-red-200/90 text-red-800 transition-colors"
-                      >
-                        <X className="w-3 h-3" />
-                      </button>
-                    )}
-                  </div>
+                  {editable && onEditColumn && editingColKey === prod.key ? (
+                    <form
+                      className="no-print flex flex-col gap-1 items-stretch text-left min-w-[132px]"
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        onEditColumn(prod.key, colMatDraft, colDescDraft);
+                        setEditingColKey(null);
+                      }}
+                    >
+                      <input
+                        type="text"
+                        autoFocus
+                        value={colMatDraft}
+                        onChange={(e) => setColMatDraft(e.target.value.toUpperCase())}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation();
+                            setEditingColKey(null);
+                          }
+                        }}
+                        placeholder="Material Code"
+                        className="w-full px-1.5 py-0.5 text-[11px] font-mono-num uppercase bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
+                      />
+                      <input
+                        type="text"
+                        value={colDescDraft}
+                        onChange={(e) => setColDescDraft(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Escape') {
+                            e.stopPropagation();
+                            setEditingColKey(null);
+                          }
+                        }}
+                        placeholder="Product Name"
+                        className="w-full px-1.5 py-0.5 text-[10px] font-sans bg-white text-slate-900 border border-blue-400 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
+                      />
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          type="submit"
+                          title="Save Material Code & Name"
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-semibold rounded bg-blue-700 text-white hover:bg-blue-800"
+                        >
+                          <Check className="w-3 h-3" />
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingColKey(null)}
+                          title="Cancel"
+                          className="p-0.5 rounded text-slate-600 hover:bg-black/10"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </form>
+                  ) : (
+                    <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                      <CopyableValue
+                        value={prod.materialCode}
+                        label="Material Code"
+                        className="font-mono-num font-semibold"
+                      />
+                      {(() => {
+                        const shortMat = getMaterialShortLabel(prod.materialCode, shortNameAliases);
+                        return shortMat ? (
+                          <span className="no-print px-1 py-0.2 rounded bg-violet-100 border border-violet-300 text-violet-900 font-mono-num text-[9px] font-bold">
+                            {shortMat}
+                          </span>
+                        ) : null;
+                      })()}
+                      {editable && onEditColumn && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingColKey(prod.key);
+                            setColMatDraft(prod.materialCode || '');
+                            setColDescDraft(prod.productDescription || '');
+                          }}
+                          title={`Edit Material Code & Name (${prod.materialCode})`}
+                          aria-label={`Edit column ${prod.materialCode}`}
+                          className="no-print p-0.5 rounded hover:bg-white/80 text-slate-600 hover:text-blue-800 transition-colors"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      )}
+                      {editable && onDeleteColumn && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteColumn(prod.key)}
+                          title={`Delete column ${prod.materialCode} (${prod.productDescription})`}
+                          aria-label={`Delete column ${prod.materialCode}`}
+                          className="no-print p-0.5 rounded hover:bg-red-200/90 text-red-800 transition-colors"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </th>
               ))}
               <th className="gd-col-total px-2.5 py-1.5 border-b border-r border-slate-300/80" />
@@ -967,9 +1262,38 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
               {matrix.products.map((prod) => (
                 <th
                   key={`pd_${prod.key}`}
+                  onDoubleClick={() => {
+                    if (editable && onEditColumn) {
+                      setEditingColKey(prod.key);
+                      setColMatDraft(prod.materialCode || '');
+                      setColDescDraft(prod.productDescription || '');
+                    }
+                  }}
+                  title={
+                    editable && onEditColumn
+                      ? `${prod.productDescription} (Double-click to edit Material Code / Name)`
+                      : prod.productDescription
+                  }
                   className="gd-col-sku-desc px-2 py-2 text-center font-semibold border-b border-r border-white/20 min-w-[82px] leading-snug whitespace-normal"
                 >
-                  {prod.productDescription}
+                  <div className="inline-flex items-center justify-center gap-1">
+                    <span>{prod.productDescription}</span>
+                    {editable && onEditColumn && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingColKey(prod.key);
+                          setColMatDraft(prod.materialCode || '');
+                          setColDescDraft(prod.productDescription || '');
+                        }}
+                        title={`Edit ${prod.materialCode} name or code`}
+                        aria-label={`Edit product ${prod.productDescription}`}
+                        className="no-print p-0.5 rounded opacity-65 hover:opacity-100 hover:bg-white/20 transition-opacity shrink-0"
+                      >
+                        <Pencil className="w-2.5 h-2.5" />
+                      </button>
+                    )}
+                  </div>
                 </th>
               ))}
               <th className="gd-col-total px-2 py-2 text-right font-semibold border-b border-r border-white/20 min-w-[66px] whitespace-nowrap">
@@ -1003,6 +1327,16 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                 ? 'next'
                 : null;
 
+              const rowDistCode = normalizeDistChannelCode(row.distributionChannel);
+              const rowPlantsList = splitRowPlantCodes(
+                summarizeRowPlants(row.plantCodes, row.quantities, row.plantCode)
+              );
+              const matchesFocusPlant =
+                !focusPlantCode || rowPlantsList.includes(focusPlantCode);
+              const matchesFocusDist =
+                !focusDistCh || rowDistCode === focusDistCh;
+              const isRowDimmedByFocus = !(matchesFocusPlant && matchesFocusDist);
+
               return (
                 <tr
                   key={`${row.orderKey}_${rIdx}`}
@@ -1023,13 +1357,13 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                     setDragRowIdx(null);
                     setDragOverIdx(null);
                   }}
-                  className={`border-b border-slate-300/70 ${
+                  className={`border-b border-slate-300/70 transition-opacity ${
                     soStatus === 'next' ? 'ring-1 ring-inset ring-amber-500/80' : ''
                   } ${
                     dragOverIdx === rIdx && dragRowIdx !== null && dragRowIdx !== rIdx
                       ? 'ring-2 ring-inset ring-blue-600'
                       : ''
-                  } ${dragRowIdx === rIdx ? 'opacity-65' : ''}`}
+                  } ${dragRowIdx === rIdx ? 'opacity-65' : isRowDimmedByFocus ? 'opacity-35' : ''}`}
                 >
                   <td
                     className={`gd-col-sr px-2 ${
@@ -1147,9 +1481,19 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                             if (e.key === 'Escape') {
                               e.stopPropagation();
                               setEditingCell(null);
+                            } else if (
+                              (e.ctrlKey || e.metaKey) &&
+                              !e.altKey &&
+                              e.key.toLowerCase() === 'd' &&
+                              onFillRowFieldDown
+                            ) {
+                              e.preventDefault();
+                              onFillRowFieldDown(rIdx, { vehicleNo: cellDraft });
+                              setEditingCell(null);
                             }
                           }}
                           placeholder="Vehicle No"
+                          title="Enter to save · Ctrl+D to fill down"
                           className="w-24 px-1.5 py-0.5 text-xs font-mono-num uppercase bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
                         />
                         <button
@@ -1159,6 +1503,19 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                         >
                           <Check className="w-3 h-3" />
                         </button>
+                        {onFillRowFieldDown && matrix.rows.length > 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onFillRowFieldDown(rIdx, { vehicleNo: cellDraft });
+                              setEditingCell(null);
+                            }}
+                            title="Fill Down to rows below [Ctrl+D]"
+                            className="p-0.5 rounded bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setEditingCell(null)}
@@ -1170,17 +1527,35 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                       </form>
                     ) : (
                       <div className="inline-flex items-center gap-1">
-                        <CopyableValue value={row.vehicleNo} label="Vehicle No" />
+                        {row.vehicleNo ? (
+                          <CopyableValue value={row.vehicleNo} label="Vehicle No" />
+                        ) : (
+                          <span className="opacity-45">—</span>
+                        )}
                         {canInlineEditField && onInlineRowFieldChange && (
-                          <button
-                            type="button"
-                            onClick={() => startInlineEdit(rIdx, 'veh', row)}
-                            title="Quick-edit Vehicle No"
-                            aria-label={`Edit Vehicle No for row ${rIdx + 1}`}
-                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startInlineEdit(rIdx, 'veh', row)}
+                              title="Quick-edit Vehicle No"
+                              aria-label={`Edit Vehicle No for row ${rIdx + 1}`}
+                              className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            {row.vehicleNo && (
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() => onInlineRowFieldChange(rIdx, { vehicleNo: '' })}
+                                title="Clear Vehicle No"
+                                aria-label={`Clear Vehicle No for row ${rIdx + 1}`}
+                                className="no-print p-0.5 rounded text-slate-400 hover:text-red-700 hover:bg-red-100/80 transition-colors"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     )}
@@ -1206,9 +1581,19 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                             if (e.key === 'Escape') {
                               e.stopPropagation();
                               setEditingCell(null);
+                            } else if (
+                              (e.ctrlKey || e.metaKey) &&
+                              !e.altKey &&
+                              e.key.toLowerCase() === 'd' &&
+                              onFillRowFieldDown
+                            ) {
+                              e.preventDefault();
+                              onFillRowFieldDown(rIdx, { route: cellDraft });
+                              setEditingCell(null);
                             }
                           }}
                           placeholder="Route"
+                          title="Enter to save · Ctrl+D to fill down"
                           className="w-16 px-1.5 py-0.5 text-xs font-mono-num uppercase bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
                         />
                         <button
@@ -1218,6 +1603,19 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                         >
                           <Check className="w-3 h-3" />
                         </button>
+                        {onFillRowFieldDown && rIdx < matrix.rows.length - 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onFillRowFieldDown(rIdx, { route: cellDraft });
+                              setEditingCell(null);
+                            }}
+                            title="Fill Route Down [Ctrl+D]"
+                            className="p-0.5 rounded bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setEditingCell(null)}
@@ -1231,15 +1629,29 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                       <div className="inline-flex items-center justify-center gap-1">
                         <span>{row.route || '—'}</span>
                         {canInlineEditField && onInlineRowFieldChange && (
-                          <button
-                            type="button"
-                            onClick={() => startInlineEdit(rIdx, 'route', row)}
-                            title="Quick-edit Route"
-                            aria-label={`Edit Route for ${row.partyName}`}
-                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startInlineEdit(rIdx, 'route', row)}
+                              title="Quick-edit Route"
+                              aria-label={`Edit Route for ${row.partyName}`}
+                              className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            {row.route && (
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() => onInlineRowFieldChange(rIdx, { route: '' })}
+                                title="Clear Route"
+                                aria-label={`Clear Route for ${row.partyName}`}
+                                className="no-print p-0.5 rounded text-slate-400 hover:text-red-700 hover:bg-red-100/80 transition-colors"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     )}
@@ -1288,17 +1700,35 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                       </form>
                     ) : (
                       <div className="inline-flex items-center justify-center gap-1">
-                        <CopyableValue value={row.agNo} label="AG No" />
+                        {row.agNo ? (
+                          <CopyableValue value={row.agNo} label="AG No" />
+                        ) : (
+                          <span className="opacity-45">—</span>
+                        )}
                         {canInlineEditField && onInlineRowFieldChange && (
-                          <button
-                            type="button"
-                            onClick={() => startInlineEdit(rIdx, 'ag', row)}
-                            title="Quick-edit AG No"
-                            aria-label={`Edit AG No for ${row.partyName}`}
-                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startInlineEdit(rIdx, 'ag', row)}
+                              title="Quick-edit AG No"
+                              aria-label={`Edit AG No for ${row.partyName}`}
+                              className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            {row.agNo && (
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() => onInlineRowFieldChange(rIdx, { agNo: '' })}
+                                title="Clear AG No"
+                                aria-label={`Clear AG No for ${row.partyName}`}
+                                className="no-print p-0.5 rounded text-slate-400 hover:text-red-700 hover:bg-red-100/80 transition-colors"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     )}
@@ -1347,17 +1777,35 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                       </form>
                     ) : (
                       <div className="inline-flex items-center gap-1">
-                        <CopyableValue value={row.drCode} label="DR Code" />
+                        {row.drCode ? (
+                          <CopyableValue value={row.drCode} label="DR Code" />
+                        ) : (
+                          <span className="opacity-45">—</span>
+                        )}
                         {canInlineEditField && onInlineRowFieldChange && (
-                          <button
-                            type="button"
-                            onClick={() => startInlineEdit(rIdx, 'dr', row)}
-                            title="Quick-edit DR Code"
-                            aria-label={`Edit DR Code for ${row.partyName}`}
-                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startInlineEdit(rIdx, 'dr', row)}
+                              title="Quick-edit DR Code"
+                              aria-label={`Edit DR Code for ${row.partyName}`}
+                              className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            {row.drCode && (
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() => onInlineRowFieldChange(rIdx, { drCode: '' })}
+                                title="Clear DR Code"
+                                aria-label={`Clear DR Code for ${row.partyName}`}
+                                className="no-print p-0.5 rounded text-slate-400 hover:text-red-700 hover:bg-red-100/80 transition-colors"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     )}
@@ -1413,28 +1861,50 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                       </form>
                     ) : (
                       <div className="inline-flex items-center gap-1.5">
-                        <CopyableValue
-                          value={row.salesOrder}
-                          label="Sales Order"
-                          iconAlwaysVisible
-                          soStatus={soStatus}
-                          className="font-mono-num font-semibold"
-                          title={
-                            isMultiSo
-                              ? `Click to copy SO ${row.salesOrder} (Party has ${row.multiSoCount} SOs: ${row.multiSoList.join(', ')})`
-                              : `Click to copy Sales Order: ${row.salesOrder}`
-                          }
-                        />
+                        {row.salesOrder ? (
+                          <CopyableValue
+                            value={row.salesOrder}
+                            label="Sales Order"
+                            iconAlwaysVisible
+                            soStatus={soStatus}
+                            className="font-mono-num font-semibold"
+                            title={
+                              isMultiSo
+                                ? `Click to copy SO ${row.salesOrder} (Party has ${row.multiSoCount} SOs: ${row.multiSoList.join(', ')})`
+                                : `Click to copy Sales Order: ${row.salesOrder}`
+                            }
+                          />
+                        ) : (
+                          <span className="opacity-45">—</span>
+                        )}
                         {canInlineEditField && (
-                          <button
-                            type="button"
-                            onClick={() => startInlineEdit(rIdx, 'so', row)}
-                            title="Quick-edit Sales Order No"
-                            aria-label={`Edit Sales Order for ${row.partyName}`}
-                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startInlineEdit(rIdx, 'so', row)}
+                              title="Quick-edit Sales Order No"
+                              aria-label={`Edit Sales Order for ${row.partyName}`}
+                              className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            {row.salesOrder && (
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() =>
+                                  onInlineRowFieldChange
+                                    ? onInlineRowFieldChange(rIdx, { salesOrder: '' })
+                                    : onSalesOrderChange?.(rIdx, '')
+                                }
+                                title="Clear Sales Order"
+                                aria-label={`Clear Sales Order for ${row.partyName}`}
+                                className="no-print p-0.5 rounded text-slate-400 hover:text-red-700 hover:bg-red-100/80 transition-colors"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     )}
@@ -1460,8 +1930,18 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                             if (e.key === 'Escape') {
                               e.stopPropagation();
                               setEditingCell(null);
+                            } else if (
+                              (e.ctrlKey || e.metaKey) &&
+                              !e.altKey &&
+                              e.key.toLowerCase() === 'd' &&
+                              onFillRowFieldDown
+                            ) {
+                              e.preventDefault();
+                              onFillRowFieldDown(rIdx, { orderDate: cellDraft });
+                              setEditingCell(null);
                             }
                           }}
+                          title="Ctrl+D to fill down"
                           className="w-[116px] px-1 py-0.5 text-[11px] font-mono-num bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
                         />
                         <button
@@ -1471,6 +1951,19 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                         >
                           <Check className="w-3 h-3" />
                         </button>
+                        {onFillRowFieldDown && rIdx < matrix.rows.length - 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onFillRowFieldDown(rIdx, { orderDate: cellDraft });
+                              setEditingCell(null);
+                            }}
+                            title="Fill SO Date Down [Ctrl+D]"
+                            className="p-0.5 rounded bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setEditingCell(null)}
@@ -1486,20 +1979,36 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                           {row.orderDate ? formatDisplayDate(row.orderDate) : '—'}
                         </span>
                         {canInlineEditField && onInlineRowFieldChange && (
-                          <button
-                            type="button"
-                            onClick={() => startInlineEdit(rIdx, 'soDate', row)}
-                            title="Quick-edit Sales Order Date"
-                            aria-label={`Edit SO Date for ${row.partyName}`}
-                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startInlineEdit(rIdx, 'soDate', row)}
+                              title="Quick-edit Sales Order Date"
+                              aria-label={`Edit SO Date for ${row.partyName}`}
+                              className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            {row.orderDate && (
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() => onInlineRowFieldChange(rIdx, { orderDate: '' })}
+                                title="Clear SO Date"
+                                aria-label={`Clear SO Date for ${row.partyName}`}
+                                className="no-print p-0.5 rounded text-slate-400 hover:text-red-700 hover:bg-red-100/80 transition-colors"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     )}
                   </td>
-                  <td className="gd-col-dist-ch px-2 py-1.5 text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap">
+                  <td
+                    className="gd-col-dist-ch px-2 py-1.5 text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap"
+                  >
                     {canInlineEditField &&
                     onInlineRowFieldChange &&
                     editingCell?.rowIndex === rIdx &&
@@ -1520,9 +2029,19 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                             if (e.key === 'Escape') {
                               e.stopPropagation();
                               setEditingCell(null);
+                            } else if (
+                              (e.ctrlKey || e.metaKey) &&
+                              !e.altKey &&
+                              e.key.toLowerCase() === 'd' &&
+                              onFillRowFieldDown
+                            ) {
+                              e.preventDefault();
+                              onFillRowFieldDown(rIdx, { distributionChannel: cellDraft });
+                              setEditingCell(null);
                             }
                           }}
                           placeholder="10 / 20"
+                          title="Ctrl+D to fill down"
                           className="w-16 px-1.5 py-0.5 text-xs font-mono-num uppercase bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
                         />
                         <button
@@ -1532,6 +2051,19 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                         >
                           <Check className="w-3 h-3" />
                         </button>
+                        {onFillRowFieldDown && rIdx < matrix.rows.length - 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onFillRowFieldDown(rIdx, { distributionChannel: cellDraft });
+                              setEditingCell(null);
+                            }}
+                            title="Fill Dist. Chl Down [Ctrl+D]"
+                            className="p-0.5 rounded bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setEditingCell(null)}
@@ -1542,22 +2074,60 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                         </button>
                       </form>
                     ) : (
-                      <div className="inline-flex items-center justify-center gap-1">
-                        <span className={row.distributionChannel ? 'font-semibold' : 'opacity-50'}>
-                          {row.distributionChannel || '—'}
-                        </span>
-                        {canInlineEditField && onInlineRowFieldChange && (
-                          <button
-                            type="button"
-                            onClick={() => startInlineEdit(rIdx, 'distCh', row)}
-                            title="Quick-edit Distribution Channel"
-                            aria-label={`Edit Distribution Channel for ${row.partyName}`}
-                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
-                        )}
-                      </div>
+                      (() => {
+                        const distKey = normalizeDistChannelCode(row.distributionChannel);
+                        const distStyle = distKey ? distStyleMap.get(distKey) : undefined;
+                        return (
+                          <div className="inline-flex items-center justify-center gap-1">
+                            {row.distributionChannel && distStyle ? (
+                              <span
+                                style={{
+                                  backgroundColor: distStyle.bgCss,
+                                  color: distStyle.textCss,
+                                  borderColor: distStyle.borderCss,
+                                }}
+                                title={`Distribution Channel: ${row.distributionChannel}`}
+                                className="gd-dist-badge inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[11px] font-bold leading-none"
+                              >
+                                <span
+                                  className="no-print inline-block w-1.5 h-1.5 rounded-xs shrink-0"
+                                  style={{ backgroundColor: distStyle.dotCss }}
+                                />
+                                <span>{row.distributionChannel}</span>
+                              </span>
+                            ) : (
+                              <span className={row.distributionChannel ? 'font-semibold' : 'opacity-50'}>
+                                {row.distributionChannel || '—'}
+                              </span>
+                            )}
+                            {canInlineEditField && onInlineRowFieldChange && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => startInlineEdit(rIdx, 'distCh', row)}
+                                  title="Quick-edit Distribution Channel"
+                                  aria-label={`Edit Distribution Channel for ${row.partyName}`}
+                                  className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                                {row.distributionChannel && (
+                                  <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    onClick={() => onInlineRowFieldChange(rIdx, { distributionChannel: '' })}
+                                    title="Clear Distribution Channel"
+                                    aria-label={`Clear Distribution Channel for ${row.partyName}`}
+                                    className="no-print p-0.5 rounded text-slate-400 hover:text-red-700 hover:bg-red-100/80 transition-colors"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </>
+                            )}
+                          </div>
+                        );
+                      })()
                     )}
                   </td>
                   <td className="gd-col-plant px-2 py-1.5 text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap">
@@ -1581,9 +2151,19 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                             if (e.key === 'Escape') {
                               e.stopPropagation();
                               setEditingCell(null);
+                            } else if (
+                              (e.ctrlKey || e.metaKey) &&
+                              !e.altKey &&
+                              e.key.toLowerCase() === 'd' &&
+                              onFillRowFieldDown
+                            ) {
+                              e.preventDefault();
+                              onFillRowFieldDown(rIdx, { plantCode: cellDraft });
+                              setEditingCell(null);
                             }
                           }}
                           placeholder="1001"
+                          title="Ctrl+D to fill down"
                           className="w-16 px-1.5 py-0.5 text-xs font-mono-num uppercase bg-white text-slate-900 border border-blue-500 rounded focus:outline-none focus:ring-1 focus:ring-blue-600"
                         />
                         <button
@@ -1593,6 +2173,19 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                         >
                           <Check className="w-3 h-3" />
                         </button>
+                        {onFillRowFieldDown && rIdx < matrix.rows.length - 1 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onFillRowFieldDown(rIdx, { plantCode: cellDraft });
+                              setEditingCell(null);
+                            }}
+                            title="Fill Plant Code Down [Ctrl+D]"
+                            className="p-0.5 rounded bg-slate-100 text-slate-700 hover:bg-slate-200 border border-slate-300"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setEditingCell(null)}
@@ -1609,21 +2202,59 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                           row.quantities,
                           row.plantCode
                         );
+                        const rowPlantCodes = splitRowPlantCodes(rowPlantLabel);
                         return (
-                          <div className="inline-flex items-center justify-center gap-1">
-                            <span className={rowPlantLabel ? 'font-semibold' : 'opacity-50'}>
-                              {rowPlantLabel || '—'}
-                            </span>
+                          <div className="inline-flex flex-wrap items-center justify-center gap-1">
+                            {rowPlantCodes.length > 0 ? (
+                              rowPlantCodes.map((pCode) => {
+                                const pStyle = plantStyleMap.get(pCode);
+                                return pStyle ? (
+                                  <span
+                                    key={pCode}
+                                    style={{
+                                      backgroundColor: pStyle.bgCss,
+                                      color: pStyle.textCss,
+                                      borderColor: pStyle.borderCss,
+                                    }}
+                                    title={`Plant ${pCode} · Short Code ${pStyle.shortCode}`}
+                                    className="gd-plant-badge inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10.5px] font-bold leading-none"
+                                  >
+                                    <span className="opacity-85">{pStyle.shortCode}:</span>
+                                    <span>{pCode}</span>
+                                  </span>
+                                ) : (
+                                  <span key={pCode} className="font-semibold">
+                                    {pCode}
+                                  </span>
+                                );
+                              })
+                            ) : (
+                              <span className="opacity-50">—</span>
+                            )}
                             {canInlineEditField && onInlineRowFieldChange && (
-                              <button
-                                type="button"
-                                onClick={() => startInlineEdit(rIdx, 'plant', row)}
-                                title="Quick-edit Plant Code"
-                                aria-label={`Edit Plant Code for ${row.partyName}`}
-                                className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
-                              >
-                                <Pencil className="w-3 h-3" />
-                              </button>
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => startInlineEdit(rIdx, 'plant', row)}
+                                  title="Quick-edit Plant Code"
+                                  aria-label={`Edit Plant Code for ${row.partyName}`}
+                                  className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                                >
+                                  <Pencil className="w-3 h-3" />
+                                </button>
+                                {rowPlantLabel && (
+                                  <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    onClick={() => onInlineRowFieldChange(rIdx, { plantCode: '' })}
+                                    title="Clear Plant Code"
+                                    aria-label={`Clear Plant Code for ${row.partyName}`}
+                                    className="no-print p-0.5 rounded text-slate-400 hover:text-red-700 hover:bg-red-100/80 transition-colors"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                              </>
                             )}
                           </div>
                         );
@@ -1674,7 +2305,23 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                       </form>
                     ) : (
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <CopyableValue value={row.partyName} label="Party Name" />
+                        {row.partyName ? (
+                          <CopyableValue value={row.partyName} label="Party Name" />
+                        ) : (
+                          <span className="opacity-45">—</span>
+                        )}
+                        {(() => {
+                          const shortParty = getPartyShortLabel(
+                            row.drCode || '',
+                            row.agNo || '',
+                            shortNameAliases
+                          );
+                          return shortParty ? (
+                            <span className="no-print px-1.5 py-0.2 rounded bg-violet-100 border border-violet-300 text-violet-900 text-[9px] font-bold">
+                              {shortParty}
+                            </span>
+                          ) : null;
+                        })()}
                         {onOpenPartyHistory && (
                           <button
                             type="button"
@@ -1693,15 +2340,29 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                           </button>
                         )}
                         {canInlineEditField && onInlineRowFieldChange && (
-                          <button
-                            type="button"
-                            onClick={() => startInlineEdit(rIdx, 'party', row)}
-                            title="Quick-edit Farmer / Party Name"
-                            aria-label={`Edit Party Name for row ${rIdx + 1}`}
-                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startInlineEdit(rIdx, 'party', row)}
+                              title="Quick-edit Farmer / Party Name"
+                              aria-label={`Edit Party Name for row ${rIdx + 1}`}
+                              className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            {row.partyName && (
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() => onInlineRowFieldChange(rIdx, { partyName: '' })}
+                                title="Clear Party Name"
+                                aria-label={`Clear Party Name for row ${rIdx + 1}`}
+                                className="no-print p-0.5 rounded text-slate-400 hover:text-red-700 hover:bg-red-100/80 transition-colors"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </>
                         )}
                         {rowCreditAlerts.map.get(rIdx) && (
                           <span
@@ -1719,43 +2380,56 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                     )}
                   </td>
 
-                  {matrix.products.map((prod) => {
+                  {matrix.products.map((prod, pIdx) => {
                     const qty = Number(row.quantities[prod.key]) || 0;
                     const baseRow = baselineRowByIndex ? baselineRowByIndex[rIdx] : null;
                     const baseCellQty = baseRow ? Number(baseRow.quantities[prod.key]) || 0 : 0;
                     const cellDelta = baselineRowByIndex ? qty - baseCellQty : 0;
                     const itemNo = (row.lineItemNos?.[prod.key] || '').trim();
-                    const itemPlant = normalizePlantCode(row.plantCodes?.[prod.key] || row.plantCode);
+                    const rawCellPlant = row.plantCodes?.[prod.key] || row.plantCode;
+                    const itemPlant = normalizeBadgePlantCode(normalizePlantCode(rawCellPlant));
+                    const itemPlantStyle =
+                      itemPlant && !itemPlant.includes('/') ? plantStyleMap.get(itemPlant) : undefined;
                     const overInfo = overQtyMap.get(`${rIdx}::${prod.key}`);
+                    const cellOpenAvail = cellOpenAvailMap.get(`${rIdx}::${prod.key}`) || 0;
                     const metaTipParts = [
                       itemNo ? `SAP Item #${itemNo}` : '',
-                      itemPlant ? `Plant ${itemPlant}` : '',
+                      itemPlant
+                        ? `Plant ${itemPlant}${itemPlantStyle ? ` (${itemPlantStyle.shortCode})` : ''}`
+                        : '',
                     ].filter(Boolean);
+                    const cellStyle = overInfo
+                      ? {
+                          backgroundColor: 'rgb(255, 199, 206)',
+                          color: 'rgb(156, 0, 6)',
+                        }
+                      : qty > 0 && plantStyleMap.size > 1 && itemPlantStyle
+                      ? {
+                          boxShadow: `inset 3px 0 0 ${itemPlantStyle.dotCss}`,
+                        }
+                      : undefined;
 
                     return (
                       <td
                         key={`${rIdx}_${prod.key}`}
                         className="gd-col-sku-cell p-0 border-r border-slate-300/70 text-right align-middle"
-                        style={
-                          overInfo
-                            ? {
-                                backgroundColor: 'rgb(255, 199, 206)',
-                                color: 'rgb(156, 0, 6)',
-                              }
-                            : undefined
-                        }
+                        style={cellStyle}
                         title={
                           overInfo
                             ? `OVER OPEN QTY! Demand: ${overInfo.demandQty} | Cleaned Data Open Qty: ${overInfo.openAvail}${
                                 metaTipParts.length > 0 ? ` · ${metaTipParts.join(' · ')}` : ''
                               }`
+                            : cellOpenAvail > 0 && qty === 0
+                            ? `Open Pending Qty: ${cellOpenAvail} (Click +${cellOpenAvail} to quick-fill · Ctrl+D Fill Down · Ctrl+V Paste Grid)${
+                                metaTipParts.length > 0 ? ` · ${metaTipParts.join(' · ')}` : ''
+                              }`
                             : metaTipParts.length > 0
-                            ? metaTipParts.join(' · ')
-                            : undefined
+                            ? `${metaTipParts.join(' · ')} · Ctrl+D Fill Down · Ctrl+V Paste Grid`
+                            : 'Ctrl+D Fill Down · Ctrl+V Excel Multi-Cell Paste'
                         }
                       >
                         {editable && onQuantityChange ? (
-                          <>
+                          <div className="relative group">
                             <input
                               type="number"
                               min={0}
@@ -1768,10 +2442,113 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                                   e.target.value === '' ? 0 : Math.max(0, Number(e.target.value));
                                 onQuantityChange(rIdx, prod.key, Number.isNaN(parsed) ? 0 : parsed);
                               }}
-                              className={`gd-screen-only-input w-full h-full px-2 py-1 text-right font-mono-num bg-transparent focus:bg-white focus:text-slate-900 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-600 ${
+                              onKeyDown={(e) => {
+                                if (
+                                  (e.ctrlKey || e.metaKey) &&
+                                  !e.altKey &&
+                                  e.key.toLowerCase() === 'd'
+                                ) {
+                                  e.preventDefault();
+                                  if (qty > 0 && rIdx < matrix.rows.length - 1) {
+                                    const updates: Array<{
+                                      rowIndex: number;
+                                      prodKey: string;
+                                      newQty: number;
+                                    }> = [];
+                                    for (let rr = rIdx + 1; rr < matrix.rows.length; rr += 1) {
+                                      updates.push({
+                                        rowIndex: rr,
+                                        prodKey: prod.key,
+                                        newQty: Math.round(qty),
+                                      });
+                                    }
+                                    if (updates.length > 0) {
+                                      if (onBatchQuantityUpdates) {
+                                        onBatchQuantityUpdates(updates);
+                                      } else {
+                                        updates.forEach((u) =>
+                                          onQuantityChange(u.rowIndex, u.prodKey, u.newQty)
+                                        );
+                                      }
+                                      playSoundFx('scanner_beep');
+                                    }
+                                  } else if (qty === 0 && rIdx > 0) {
+                                    const aboveQty = Math.max(
+                                      0,
+                                      Math.round(
+                                        Number(matrix.rows[rIdx - 1]?.quantities[prod.key]) || 0
+                                      )
+                                    );
+                                    onQuantityChange(rIdx, prod.key, aboveQty);
+                                    playSoundFx('scanner_beep');
+                                  }
+                                }
+                              }}
+                              onPaste={(e) => {
+                                const clip = e.clipboardData?.getData('text') || '';
+                                const grid = parseClipboardQuantityGrid(clip);
+                                const isMultiCell =
+                                  grid.length > 1 || (grid[0] && grid[0].length > 1);
+                                if (!isMultiCell) return;
+                                e.preventDefault();
+                                const updates: Array<{
+                                  rowIndex: number;
+                                  prodKey: string;
+                                  newQty: number;
+                                }> = [];
+                                grid.forEach((lineVals, dr) => {
+                                  const targetRow = rIdx + dr;
+                                  if (targetRow >= matrix.rows.length) return;
+                                  lineVals.forEach((val, dc) => {
+                                    if (val === null) return;
+                                    const targetCol = pIdx + dc;
+                                    if (targetCol >= matrix.products.length) return;
+                                    updates.push({
+                                      rowIndex: targetRow,
+                                      prodKey: matrix.products[targetCol].key,
+                                      newQty: val,
+                                    });
+                                  });
+                                });
+                                if (updates.length > 0) {
+                                  if (onBatchQuantityUpdates) {
+                                    onBatchQuantityUpdates(updates);
+                                  } else {
+                                    updates.forEach((u) =>
+                                      onQuantityChange(u.rowIndex, u.prodKey, u.newQty)
+                                    );
+                                  }
+                                  playSoundFx('scanner_beep');
+                                }
+                              }}
+                              className={`gd-screen-only-input w-full h-full pl-5 pr-2 py-1 text-right font-mono-num bg-transparent focus:bg-white focus:text-slate-900 focus:outline-none focus:ring-2 focus:ring-inset focus:ring-blue-600 ${
                                 overInfo ? 'font-bold text-red-900' : ''
                               }`}
                             />
+                            {qty > 0 && (
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() => onQuantityChange(rIdx, prod.key, 0)}
+                                title={`Clear ${prod.productDescription} qty (set 0)`}
+                                aria-label={`Clear qty for ${row.partyName} ${prod.productDescription}`}
+                                className="no-print absolute left-0.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-red-700 hover:bg-red-100 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                            {qty === 0 && cellOpenAvail > 0 && (
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() => onQuantityChange(rIdx, prod.key, cellOpenAvail)}
+                                title={`1-Click Fill Open Qty (+${cellOpenAvail})`}
+                                aria-label={`Fill open qty ${cellOpenAvail} for ${row.partyName} ${prod.productDescription}`}
+                                className="no-print absolute left-0.5 top-1/2 -translate-y-1/2 px-1 py-0.2 rounded text-[9px] font-mono-num font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-600 hover:text-white opacity-70 group-hover:opacity-100 group-focus-within:opacity-100 transition-all"
+                              >
+                                +{cellOpenAvail}
+                              </button>
+                            )}
                             {cellDelta !== 0 && (
                               <div
                                 title={`Before edit: ${baseCellQty}`}
@@ -1792,10 +2569,25 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                             {qty > 0 && (itemNo || itemPlant) && (
                               <div className="gd-sku-subtags flex flex-wrap items-center justify-end gap-1 px-1.5">
                                 {itemNo && <span className="gd-line-item-tag">#{itemNo}</span>}
-                                {itemPlant && <span className="gd-plant-tag">P:{itemPlant}</span>}
+                                {itemPlant && (
+                                  <span
+                                    className="gd-plant-tag rounded px-1 border"
+                                    style={
+                                      itemPlantStyle
+                                        ? {
+                                            backgroundColor: itemPlantStyle.bgCss,
+                                            color: itemPlantStyle.textCss,
+                                            borderColor: itemPlantStyle.borderCss,
+                                          }
+                                        : undefined
+                                    }
+                                  >
+                                    {itemPlantStyle ? `${itemPlantStyle.shortCode}:${itemPlant}` : `P:${itemPlant}`}
+                                  </span>
+                                )}
                               </div>
                             )}
-                          </>
+                          </div>
                         ) : (
                           <div
                             className={`px-2 py-1.5 font-mono-num ${
@@ -1816,7 +2608,22 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                             {qty > 0 && (itemNo || itemPlant) && (
                               <div className="gd-sku-subtags flex flex-wrap items-center justify-center gap-1">
                                 {itemNo && <span className="gd-line-item-tag">#{itemNo}</span>}
-                                {itemPlant && <span className="gd-plant-tag">P:{itemPlant}</span>}
+                                {itemPlant && (
+                                  <span
+                                    className="gd-plant-tag rounded px-1 border"
+                                    style={
+                                      itemPlantStyle
+                                        ? {
+                                            backgroundColor: itemPlantStyle.bgCss,
+                                            color: itemPlantStyle.textCss,
+                                            borderColor: itemPlantStyle.borderCss,
+                                          }
+                                        : undefined
+                                    }
+                                  >
+                                    {itemPlantStyle ? `${itemPlantStyle.shortCode}:${itemPlant}` : `P:${itemPlant}`}
+                                  </span>
+                                )}
                               </div>
                             )}
                           </div>
@@ -1941,15 +2748,31 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                           </span>
                         )}
                         {canInlineEditField && onInlineRowFieldChange && (
-                          <button
-                            type="button"
-                            onClick={() => startInlineEdit(rIdx, 'remark', row)}
-                            title="Quick-edit Channel / POS Counter"
-                            aria-label={`Edit Channel or POS for ${row.partyName}`}
-                            className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
-                          >
-                            <Pencil className="w-3 h-3" />
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => startInlineEdit(rIdx, 'remark', row)}
+                              title="Quick-edit Channel / POS Counter"
+                              aria-label={`Edit Channel or POS for ${row.partyName}`}
+                              className="no-print p-0.5 rounded text-slate-500 hover:text-blue-800 hover:bg-white/70 transition-colors"
+                            >
+                              <Pencil className="w-3 h-3" />
+                            </button>
+                            {((row.channel && row.channel !== 'STANDARD') || row.posCode) && (
+                              <button
+                                type="button"
+                                tabIndex={-1}
+                                onClick={() =>
+                                  onInlineRowFieldChange(rIdx, { channel: 'STANDARD', posCode: '' })
+                                }
+                                title="Clear Channel / POS Remark"
+                                aria-label={`Clear Channel or POS for ${row.partyName}`}
+                                className="no-print p-0.5 rounded text-slate-400 hover:text-red-700 hover:bg-red-100/80 transition-colors"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            )}
+                          </>
                         )}
                       </div>
                     )}
@@ -2102,13 +2925,18 @@ interface DemandViewPageProps {
   onToggleAutoSave: () => void;
   onUndo: () => void;
   onQuantityChange: (rowIndex: number, prodKey: string, newQty: number) => void;
+  onBatchQuantityUpdates?: (updates: Array<{ rowIndex: number; prodKey: string; newQty: number }>) => void;
   onSalesOrderChange: (rowIndex: number, newSo: string) => void;
   onInlineRowFieldChange?: (rowIndex: number, patch: InlineMatrixRowPatch) => void;
+  onFillRowFieldDown?: (startRowIndex: number, patch: InlineMatrixRowPatch) => void;
   onEditRow?: (rowIndex: number, payload: MatrixRowEditPayload) => void;
   onMoveRow: (rowIndex: number, direction: -1 | 1) => void;
   onReorderRow?: (fromIdx: number, toIdx: number) => void;
   onDeleteRow: (rowIndex: number) => void;
   onDeleteColumn: (prodKey: string) => void;
+  onEditColumn?: (prodKey: string, nextMaterialCode: string, nextProductDescription: string) => void;
+  onClearEmptyRows?: () => void;
+  onDeleteDemand?: () => void;
   onRenameVehicleNo: (newVehicleNo: string) => void;
   onUpdateDemandHeader?: (payload: DemandHeaderEditPayload) => void;
   headerEditOpen?: boolean;
@@ -2129,6 +2957,7 @@ interface DemandViewPageProps {
   onOpenA5Challan?: () => void;
   onOpenBatchChallan?: () => void;
   onOpenThermalSlip?: () => void;
+  onOpenBatchThermalSlips?: () => void;
   onOpenTruckBalancer?: () => void;
   onOpenQrDownload?: () => void;
   onOpenQrScanner?: () => void;
@@ -2137,6 +2966,9 @@ interface DemandViewPageProps {
   onOpenDowngradeModal?: () => void;
   onOpenBorrowStockModal?: () => void;
   onApplyFairRationing?: (shortages: VariantShortageInfo[]) => void;
+  onFitAvailableFgFifo?: (shortages: VariantShortageInfo[]) => void;
+  sapStripOpen?: boolean;
+  onToggleSapStrip?: () => void;
   onSaveMilkRunTemplate?: (name: string) => void;
   partyRouteMaster?: PartyRouteMasterEntry[];
   onOpenSkippedDrawer?: () => void;
@@ -2146,6 +2978,19 @@ interface DemandViewPageProps {
   branding?: WorkspaceBrandingConfig;
   onOpenBillingChallan?: () => void;
   onOpenBrandStudio?: () => void;
+  customFields?: CustomDemandFieldDef[];
+  customRules?: CustomDispatchRule[];
+  customTemplates?: CustomMessageTemplate[];
+  onOpenSelfBuilder?: () => void;
+  shortNameAliases?: ShortNameAliases;
+  dayCloseLocked?: DayCloseRecord | null;
+  onTogglePostponeDemand?: (
+    demandId: string,
+    nextStatus: 'POSTPONED_HOLD' | 'ACTIVE',
+    reason?: string
+  ) => void;
+  onQuickReassignHoldVehicle?: (demandId: string, newVehicleNo: string) => void;
+  onUnlockDayClose?: (dateIso: string) => void;
 }
 
 export const DemandViewPage: React.FC<DemandViewPageProps> = ({
@@ -2172,13 +3017,18 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   onToggleAutoSave,
   onUndo,
   onQuantityChange,
+  onBatchQuantityUpdates,
   onSalesOrderChange,
   onInlineRowFieldChange,
+  onFillRowFieldDown,
   onEditRow,
   onMoveRow,
   onReorderRow,
   onDeleteRow,
   onDeleteColumn,
+  onEditColumn,
+  onClearEmptyRows,
+  onDeleteDemand,
   onRenameVehicleNo,
   onUpdateDemandHeader,
   headerEditOpen,
@@ -2199,6 +3049,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   onOpenA5Challan,
   onOpenBatchChallan,
   onOpenThermalSlip,
+  onOpenBatchThermalSlips,
   onOpenTruckBalancer,
   onOpenQrDownload,
   onOpenQrScanner,
@@ -2207,6 +3058,9 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   onOpenDowngradeModal,
   onOpenBorrowStockModal,
   onApplyFairRationing,
+  onFitAvailableFgFifo,
+  sapStripOpen = false,
+  onToggleSapStrip,
   onSaveMilkRunTemplate,
   partyRouteMaster = [],
   onOpenSkippedDrawer,
@@ -2216,8 +3070,22 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   branding,
   onOpenBillingChallan,
   onOpenBrandStudio,
+  customFields = [],
+  customRules = [],
+  customTemplates = [],
+  onOpenSelfBuilder,
+  shortNameAliases,
+  dayCloseLocked = null,
+  onTogglePostponeDemand,
+  onQuickReassignHoldVehicle,
+  onUnlockDayClose,
 }) => {
+  const [holdAssignVehDraft, setHoldAssignVehDraft] = useState('');
+  const [postponeReasonDraft, setPostponeReasonDraft] = useState('Truck Pending / Evening Hold');
   const [showAddPartyBar, setShowAddPartyBar] = useState(false);
+  const [splitScreenMode, setSplitScreenMode] = useState(false);
+  const [selectedCustomTplId, setSelectedCustomTplId] = useState('');
+  const [copiedCustomTpl, setCopiedCustomTpl] = useState(false);
   const [skippedPartySearch, setSkippedPartySearch] = useState('');
   const [skippedRouteOnly, setSkippedRouteOnly] = useState(false);
   const [showGatePassBar, setShowGatePassBar] = useState(false);
@@ -2467,11 +3335,19 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
 
   const isAutoLockTriggered =
     demandArchiveMeta.isPunched || logisticsMeta?.dockStage === 'OUT';
+  const isDayClosedLocked = Boolean(!matrix?.isMultiDemand && dayCloseLocked);
   const isDemandLocked = Boolean(
     matrix &&
       !matrix.isMultiDemand &&
-      (logisticsMeta?.isLocked === true ||
+      (isDayClosedLocked ||
+        logisticsMeta?.isLocked === true ||
         (logisticsMeta?.isLocked !== false && isAutoLockTriggered))
+  );
+  const isHoldOrPostponed = Boolean(
+    matrix &&
+      !matrix.isMultiDemand &&
+      (isHoldPlaceholderVehicle(matrix.vehicleNo) ||
+        logisticsMeta?.carryForwardStatus === 'POSTPONED_HOLD')
   );
 
   const weightSummary = useMemo(
@@ -2754,7 +3630,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   };
 
   const quickUnplannedParties = useMemo(() => {
-    if (!showAddPartyBar || !matrix) return [];
+    if ((!showAddPartyBar && !splitScreenMode) || !matrix) return [];
     const targetIdUp = matrix.demandId.trim().toUpperCase();
     const isDeducted = archive.some(
       (r) => r.demandId.trim().toUpperCase() === targetIdUp && isArchiveDeducted(r)
@@ -2789,8 +3665,10 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
         partyName: string;
         route: string;
         availQty: number;
+        availKg: number;
       }
     >();
+    const bagKg = defaultBagWeightKg || 50;
     for (const row of cleanedData) {
       if (row.openQuantity <= 0) continue;
       if (
@@ -2815,12 +3693,15 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
         if (planKey) plannedMap.set(planKey, 0);
       }
       if (avail <= 0) continue;
+      const unitKg = parseUnitWeightKg(row.productDescription || row.productCode, bagKg).kg;
       const ag = extractAgency(row.agency, row.partyName);
       const token = ag || row.posCode || dr || so;
       const key = `${token}||${dr}||${so}`;
       const prev = map.get(key);
-      if (prev) prev.availQty += avail;
-      else {
+      if (prev) {
+        prev.availQty += avail;
+        prev.availKg += avail * unitKg;
+      } else {
         map.set(key, {
           token,
           agNo: ag,
@@ -2829,11 +3710,15 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
           partyName: row.partyName,
           route: row.route,
           availQty: avail,
+          availKg: avail * unitKg,
         });
       }
     }
     const q = skippedPartySearch.trim().toLowerCase();
-    const list = Array.from(map.values());
+    const list = Array.from(map.values()).map((p) => ({
+      ...p,
+      availMt: Math.round((p.availKg / 1000) * 100) / 100,
+    }));
     if (!q) return list;
     return list.filter(
       (p) =>
@@ -2844,7 +3729,16 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
         p.partyName.toLowerCase().includes(q) ||
         p.route.toLowerCase().includes(q)
     );
-  }, [showAddPartyBar, matrix, cleanedData, archive, skippedPartySearch, skippedRouteOnly]);
+  }, [
+    showAddPartyBar,
+    splitScreenMode,
+    matrix,
+    cleanedData,
+    archive,
+    skippedPartySearch,
+    skippedRouteOnly,
+    defaultBagWeightKg,
+  ]);
 
   const uniqueSalesOrders = useMemo(
     () => (matrix ? uniqueNonEmpty(matrix.rows.map((r) => r.salesOrder)) : []),
@@ -2936,6 +3830,55 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
     agencyRules,
   ]);
 
+  const customRuleMatches = useMemo(() => {
+    if (!matrix || customRules.length === 0) return [];
+    return evaluateCustomRulesForMatrix({
+      rules: customRules,
+      matrix,
+      meta: logisticsMeta,
+      obdNo: demandArchiveMeta.obdNo,
+      defaultBagWeightKg,
+    });
+  }, [customRules, matrix, logisticsMeta, demandArchiveMeta.obdNo, defaultBagWeightKg]);
+
+  const activeCustomFields = useMemo(
+    () => customFields.filter((f) => f.enabled),
+    [customFields]
+  );
+
+  const zeroQtyRowCount = useMemo(() => {
+    if (!matrix || matrix.isMultiDemand || matrix.rows.length <= 1) return 0;
+    const zeros = matrix.rows.filter(
+      (r) => !matrix.products.some((p) => (Number(r.quantities[p.key]) || 0) > 0)
+    ).length;
+    return zeros < matrix.rows.length ? zeros : 0;
+  }, [matrix]);
+
+  const activeCustomTemplates = useMemo(
+    () => customTemplates.filter((t) => t.enabled),
+    [customTemplates]
+  );
+
+  const selectedCustomTemplate = useMemo(() => {
+    if (activeCustomTemplates.length === 0) return null;
+    return (
+      activeCustomTemplates.find((t) => t.id === selectedCustomTplId) ||
+      activeCustomTemplates[0]
+    );
+  }, [activeCustomTemplates, selectedCustomTplId]);
+
+  const customTemplatePreviewText = useMemo(() => {
+    if (!matrix || !selectedCustomTemplate) return '';
+    return renderCustomTemplate({
+      template: selectedCustomTemplate,
+      matrix,
+      meta: logisticsMeta,
+      obdNo: demandArchiveMeta.obdNo,
+      customFields,
+      defaultBagWeightKg,
+    });
+  }, [matrix, selectedCustomTemplate, logisticsMeta, demandArchiveMeta.obdNo, customFields, defaultBagWeightKg]);
+
   const whatsAppDispatchUrl = useMemo(() => {
     if (!matrix) return '';
     const archStatus =
@@ -2946,9 +3889,10 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
       meta: logisticsMeta,
       defaultBagWeightKg,
       statusLabel: archStatus,
+      customFields,
     });
     return buildWhatsAppShareUrl(logisticsMeta?.driverMobile || '', text);
-  }, [matrix, archive, logisticsMeta, defaultBagWeightKg]);
+  }, [matrix, archive, logisticsMeta, defaultBagWeightKg, customFields]);
 
   const handleCopySlip = async () => {
     if (!matrix) return;
@@ -2961,6 +3905,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
         meta: logisticsMeta,
         defaultBagWeightKg,
         statusLabel: archStatus,
+        customFields,
       }),
       'WhatsApp Dispatch Slip'
     );
@@ -3190,6 +4135,21 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               <span>Freeze: {freezePanes ? 'ON' : 'OFF'}</span>
             </button>
             {!matrix.isMultiDemand && (
+              <button
+                type="button"
+                onClick={() => setSplitScreenMode((v) => !v)}
+                title="Split Screen: Left Pending Parties + Right Active Truck Demand (1-Click / Double-click Add)"
+                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border transition-colors whitespace-nowrap ${
+                  splitScreenMode
+                    ? 'bg-indigo-700 text-white border-indigo-700'
+                    : 'bg-indigo-50 text-indigo-900 border-indigo-200 hover:bg-indigo-100'
+                }`}
+              >
+                <PanelLeftOpen className="w-3 h-3" />
+                <span>Split View</span>
+              </button>
+            )}
+            {!matrix.isMultiDemand && (
               <>
                 <button
                   type="button"
@@ -3204,12 +4164,15 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                         : undefined,
                     })
                   }
+                  disabled={isDayClosedLocked}
                   title={
-                    isDemandLocked
+                    isDayClosedLocked
+                      ? `Day ${dayCloseLocked?.dateIso} closed & locked`
+                      : isDemandLocked
                       ? 'Demand locked against edits — click to Unlock [Alt+Shift+U]'
                       : 'Lock this demand against accidental edits [Alt+Shift+U]'
                   }
-                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border transition-colors whitespace-nowrap ${
+                  className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border transition-colors whitespace-nowrap disabled:opacity-55 ${
                     isDemandLocked
                       ? 'bg-amber-100 text-amber-950 border-amber-400 hover:bg-amber-200'
                       : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
@@ -3220,7 +4183,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                   ) : (
                     <Unlock className="w-3 h-3 text-slate-500" />
                   )}
-                  <span>{isDemandLocked ? 'Unlock to Edit' : 'Lock'}</span>
+                  <span>{isDayClosedLocked ? 'Day Closed' : isDemandLocked ? 'Unlock to Edit' : 'Lock'}</span>
                   <kbd className="hidden 2xl:inline px-1 text-[9px] font-mono-num opacity-70 bg-black/5 rounded">
                     Alt+⇧+U
                   </kbd>
@@ -3257,6 +4220,17 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 </kbd>
               </button>
             )}
+            {!matrix.isMultiDemand && !isDemandLocked && onClearEmptyRows && zeroQtyRowCount > 0 && (
+              <button
+                type="button"
+                onClick={onClearEmptyRows}
+                title="Remove all 0-qty rows from this Demand"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded whitespace-nowrap"
+              >
+                <Trash2 className="w-3 h-3 text-amber-700" />
+                <span>Clear {zeroQtyRowCount} Empty Row{zeroQtyRowCount === 1 ? '' : 's'}</span>
+              </button>
+            )}
             {!matrix.isMultiDemand && (
               <button
                 type="button"
@@ -3276,6 +4250,17 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 </kbd>
               </button>
             )}
+            {!matrix.isMultiDemand && onDeleteDemand && (
+              <button
+                type="button"
+                onClick={onDeleteDemand}
+                title="Delete this entire Demand and restore open quantities"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-red-700 bg-red-50 border border-red-300 hover:bg-red-100 rounded whitespace-nowrap"
+              >
+                <Trash2 className="w-3 h-3 text-red-600" />
+                <span>Delete</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onExportSapPunch}
@@ -3288,6 +4273,21 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 Alt+L
               </kbd>
             </button>
+            {onToggleSapStrip && (
+              <button
+                type="button"
+                onClick={onToggleSapStrip}
+                title="Floating Mini SAP Quick-Punch Strip (Copy Next SO + VL01N Lines)"
+                className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border whitespace-nowrap ${
+                  sapStripOpen
+                    ? 'bg-sky-700 text-white border-sky-700'
+                    : 'bg-sky-50 text-sky-900 border-sky-300 hover:bg-sky-100'
+                }`}
+              >
+                <ClipboardList className="w-3 h-3" />
+                <span>SAP Strip</span>
+              </button>
+            )}
             {!matrix.isMultiDemand && (
               <button
                 type="button"
@@ -4282,11 +5282,22 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 <button
                   type="button"
                   onClick={onOpenThermalSlip}
-                  title="80mm Thermal Gate Token & Bag-Bundle Tag Print"
+                  title="80mm Thermal Gate Token & Bag-Bundle Tag Print / PDF"
                   className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded whitespace-nowrap"
                 >
                   <Receipt className="w-3 h-3 text-emerald-700" />
                   80mm Slip
+                </button>
+              )}
+              {onOpenBatchThermalSlips && (
+                <button
+                  type="button"
+                  onClick={onOpenBatchThermalSlips}
+                  title="Download Batch 80mm Thermal Gate Slips PDF (sabhi demands ek saath)"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-amber-950 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded whitespace-nowrap"
+                >
+                  <Printer className="w-3 h-3 text-amber-700" />
+                  {matrix.isMultiDemand ? 'Batch 80mm Slips' : 'Batch 80mm'}
                 </button>
               )}
               {!matrix.isMultiDemand && onOpenBillingChallan && (
@@ -4370,6 +5381,50 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 )}
                 {copiedPartyUpdate ? 'Party Update Copied' : 'Party Update'}
               </button>
+              {activeCustomTemplates.length > 0 && (
+                <div className="inline-flex items-center border border-cyan-300 rounded overflow-hidden bg-cyan-50">
+                  <select
+                    value={selectedCustomTemplate?.id || ''}
+                    onChange={(e) => setSelectedCustomTplId(e.target.value)}
+                    className="px-1.5 py-1 text-[11px] font-medium text-cyan-950 bg-transparent focus:outline-none max-w-[140px]"
+                    title="Select Custom Self-Builder Message Template"
+                  >
+                    {activeCustomTemplates.map((tpl) => (
+                      <option key={tpl.id} value={tpl.id}>
+                        {tpl.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      if (!customTemplatePreviewText) return;
+                      const ok = await copyTextToClipboard(
+                        customTemplatePreviewText,
+                        selectedCustomTemplate?.name || 'Custom Template'
+                      );
+                      if (ok) {
+                        setCopiedCustomTpl(true);
+                        setTimeout(() => setCopiedCustomTpl(false), 1600);
+                      }
+                    }}
+                    className="px-2 py-1 text-[11px] font-semibold text-cyan-900 border-l border-cyan-300 hover:bg-cyan-100 whitespace-nowrap"
+                  >
+                    {copiedCustomTpl ? 'Copied!' : 'Copy'}
+                  </button>
+                </div>
+              )}
+              {onOpenSelfBuilder && (
+                <button
+                  type="button"
+                  onClick={onOpenSelfBuilder}
+                  title="Open Self-Builder Studio (Fields, Rules, Templates, Reports)"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-cyan-900 bg-cyan-50 border border-cyan-200 hover:bg-cyan-100 rounded whitespace-nowrap"
+                >
+                  <Wrench className="w-3 h-3 text-cyan-700" />
+                  <span>Builder</span>
+                </button>
+              )}
             </div>
         {!matrix.isMultiDemand && !toolsCollapsed && (
           <div className="pt-1 border-t border-slate-100">
@@ -4423,6 +5478,18 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               </span>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
+              {onFitAvailableFgFifo && (
+                <button
+                  type="button"
+                  disabled={isDemandLocked}
+                  onClick={() => onFitAvailableFgFifo(shortVariantsOnly)}
+                  title="Allocate available FG stock strictly in Row 1 → Last loading order (trim overflow rows cleanly)"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-emerald-950 bg-emerald-100 hover:bg-emerald-200 border border-emerald-400 rounded whitespace-nowrap disabled:opacity-45"
+                >
+                  <CheckCircle2 className="w-3 h-3 text-emerald-700" />
+                  Fit Available FG (FIFO)
+                </button>
+              )}
               {onApplyFairRationing && (
                 <button
                   type="button"
@@ -4503,9 +5570,20 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-slate-700 mb-1">
-                  Route
-                </label>
+                <div className="flex items-center justify-between mb-1">
+                  <label className="block text-[11px] font-medium text-slate-700">
+                    Route
+                  </label>
+                  {hdrRouteDraft.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => setHdrRouteDraft('')}
+                      className="text-[10px] font-semibold text-red-700 hover:underline"
+                    >
+                      Clear → ALL
+                    </button>
+                  )}
+                </div>
                 <input
                   type="text"
                   value={hdrRouteDraft}
@@ -4553,21 +5631,36 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 />
               </div>
             </div>
-            <div className="flex items-center gap-2 pt-0.5">
-              <button
-                type="submit"
-                disabled={isDemandLocked}
-                className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50"
-              >
-                Apply Header Changes
-              </button>
-              <button
-                type="button"
-                onClick={toggleHeaderEditBar}
-                className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-300 rounded-md"
-              >
-                Cancel
-              </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+              <div className="flex items-center gap-2">
+                <button
+                  type="submit"
+                  disabled={isDemandLocked}
+                  className="px-3.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50"
+                >
+                  Apply Header Changes
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleHeaderEditBar}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-white border border-slate-300 rounded-md"
+                >
+                  Cancel
+                </button>
+              </div>
+              {onDeleteDemand && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleHeaderEditBar();
+                    onDeleteDemand();
+                  }}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-300 rounded-md"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete This Demand
+                </button>
+              )}
             </div>
           </form>
         )}
@@ -4863,6 +5956,65 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 />
               </div>
             </div>
+            {activeCustomFields.length > 0 && (
+              <div className="pt-2.5 mt-2 border-t border-slate-100 space-y-2">
+                <div className="text-[11px] font-semibold text-cyan-900 flex items-center gap-1.5">
+                  <Wrench className="w-3 h-3 text-cyan-700" />
+                  <span>Custom Demand Fields (Self-Builder)</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                  {activeCustomFields.map((cf) => {
+                    const currentVal =
+                      logisticsMeta?.customValues?.[cf.id] ?? cf.defaultValue ?? '';
+                    const setVal = (val: string) =>
+                      onUpdateLogisticsMeta(matrix.demandId, {
+                        customValues: {
+                          ...(logisticsMeta?.customValues || {}),
+                          [cf.id]: val,
+                        },
+                      });
+                    return (
+                      <div key={cf.id}>
+                        <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                          {cf.label}
+                        </label>
+                        {cf.type === 'select' ? (
+                          <select
+                            value={currentVal}
+                            onChange={(e) => setVal(e.target.value)}
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
+                          >
+                            <option value="">-- Select --</option>
+                            {(cf.options || []).map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        ) : cf.type === 'checkbox' ? (
+                          <label className="inline-flex items-center gap-2 px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white w-full cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={currentVal === 'YES' || currentVal === 'true'}
+                              onChange={(e) => setVal(e.target.checked ? 'YES' : '')}
+                            />
+                            <span>{currentVal === 'YES' || currentVal === 'true' ? 'Yes' : 'No'}</span>
+                          </label>
+                        ) : (
+                          <input
+                            type={cf.type === 'number' ? 'number' : cf.type === 'date' ? 'date' : 'text'}
+                            value={currentVal}
+                            onChange={(e) => setVal(e.target.value)}
+                            placeholder={cf.placeholder || cf.label}
+                            className="w-full px-2.5 py-1.5 text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-cyan-700"
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -5082,60 +6234,338 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
             )}
           </div>
         )}
+        {/* Self-Builder Custom Rules Alert Strip */}
+        {customRuleMatches.length > 0 && (
+          <div className="pt-1.5 border-t border-cyan-200 bg-cyan-50/75 -mx-3 px-3 py-1.5 text-[11px] space-y-1">
+            {customRuleMatches.map(({ rule, actualLabel }) => (
+              <div
+                key={rule.id}
+                className={`flex flex-wrap items-center justify-between gap-2 font-medium ${
+                  rule.severity === 'block'
+                    ? 'text-red-800'
+                    : rule.severity === 'warn'
+                    ? 'text-amber-900'
+                    : 'text-cyan-900'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <strong>{rule.name}:</strong> {rule.message}
+                </span>
+                <span className="font-mono-num text-[10px] opacity-85">Value: {actualLabel}</span>
+              </div>
+            ))}
+          </div>
+        )}
+        {/* Day-Close Lock Banner */}
+        {isDayClosedLocked && dayCloseLocked && (
+          <div className="pt-1.5 border-t border-rose-200 bg-rose-50 -mx-3 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-rose-950">
+            <div className="flex items-center gap-2 font-medium">
+              <Lock className="w-3.5 h-3.5 text-rose-700 shrink-0" />
+              <span>
+                <strong>Day Close Locked ({dayCloseLocked.dateIso}):</strong> Evening closing ho chuka hai (Target:{' '}
+                {dayCloseLocked.hardCopyTargetBags.toLocaleString()} b · Closed at{' '}
+                {new Date(dayCloseLocked.closedAtIso).toLocaleTimeString('en-IN', {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                })}
+                ). Edit karne ke liye Supervisor PIN se unlock karein.
+              </span>
+            </div>
+            {onUnlockDayClose && (
+              <button
+                type="button"
+                onClick={() => onUnlockDayClose(dayCloseLocked.dateIso)}
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-white border border-rose-300 text-rose-900 rounded hover:bg-rose-100"
+              >
+                <Unlock className="w-3 h-3" />
+                Unlock Day (PIN)
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Hold Placeholder / Postponed Next-Day Carry-Forward Strip */}
+        {!matrix.isMultiDemand &&
+          (isHoldOrPostponed || onTogglePostponeDemand) &&
+          !demandArchiveMeta.isPunched && (
+            <div
+              className={`pt-1.5 border-t -mx-3 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs ${
+                isHoldOrPostponed
+                  ? 'border-amber-300 bg-amber-50 text-amber-950'
+                  : 'border-slate-200 bg-slate-50/70 text-slate-700'
+              }`}
+            >
+              <div className="flex flex-wrap items-center gap-2">
+                <Clock
+                  className={`w-3.5 h-3.5 shrink-0 ${
+                    isHoldOrPostponed ? 'text-amber-700' : 'text-slate-500'
+                  }`}
+                />
+                {isHoldPlaceholderVehicle(matrix.vehicleNo) ? (
+                  <span className="font-semibold">
+                    HOLD PLAN ({matrix.vehicleNo}): Truck assign nahi hai — jab real gaadi aaye, yahin se number dal dein.
+                  </span>
+                ) : logisticsMeta?.carryForwardStatus === 'POSTPONED_HOLD' ? (
+                  <span className="font-semibold">
+                    CARRY-FORWARD / POSTPONED ({logisticsMeta.postponedFromDate || 'Today'}):{' '}
+                    {logisticsMeta.carryForwardReason || 'Next-day dispatch queue'}
+                  </span>
+                ) : (
+                  <span className="text-[11px] font-medium">
+                    Gaadi aaj load nahi hogi ya kal bhejni hai? 1-click Postpone / Hold mark karein:
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {isHoldPlaceholderVehicle(matrix.vehicleNo) && onQuickReassignHoldVehicle && (
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = holdAssignVehDraft.trim().toUpperCase().replace(/\s+/g, '');
+                      if (!clean) return;
+                      onQuickReassignHoldVehicle(matrix.demandId, clean);
+                      setHoldAssignVehDraft('');
+                    }}
+                    className="inline-flex items-center gap-1"
+                  >
+                    <input
+                      type="text"
+                      list="dv-known-vehicles"
+                      value={holdAssignVehDraft}
+                      onChange={(e) => setHoldAssignVehDraft(e.target.value.toUpperCase())}
+                      placeholder="Real Gaadi No (e.g. HR38...)"
+                      className="w-40 px-2 py-1 text-[11px] font-mono-num uppercase bg-white border border-amber-400 rounded"
+                    />
+                    <button
+                      type="submit"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded whitespace-nowrap"
+                    >
+                      <Truck className="w-3 h-3" />
+                      Assign Gaadi
+                    </button>
+                  </form>
+                )}
+
+                {onTogglePostponeDemand && (
+                  <>
+                    {logisticsMeta?.carryForwardStatus === 'POSTPONED_HOLD' ? (
+                      <button
+                        type="button"
+                        onClick={() => onTogglePostponeDemand(matrix.demandId, 'ACTIVE')}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-emerald-900 bg-emerald-100 hover:bg-emerald-200 border border-emerald-400 rounded whitespace-nowrap"
+                      >
+                        <CheckCircle2 className="w-3 h-3" />
+                        Resume Active Today
+                      </button>
+                    ) : (
+                      <div className="inline-flex items-center gap-1">
+                        <input
+                          type="text"
+                          value={postponeReasonDraft}
+                          onChange={(e) => setPostponeReasonDraft(e.target.value)}
+                          placeholder="Reason (e.g. Late truck)"
+                          className="w-36 px-2 py-1 text-[11px] bg-white border border-slate-300 rounded"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onTogglePostponeDemand(
+                              matrix.demandId,
+                              'POSTPONED_HOLD',
+                              postponeReasonDraft.trim() || 'Postponed to Next Day'
+                            )
+                          }
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-950 bg-amber-200 hover:bg-amber-300 border border-amber-400 rounded whitespace-nowrap"
+                        >
+                          <Clock className="w-3 h-3" />
+                          Postpone Next Day
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+          )}
       </div>
 
       <div
-        ref={printAreaRef}
-        className={`print-a4-single-page ${buildDemandHideClassNames(printSettings)}`}
+        className={
+          splitScreenMode && !matrix.isMultiDemand
+            ? 'grid grid-cols-1 xl:grid-cols-[336px_minmax(0,1fr)] gap-3 items-start'
+            : ''
+        }
       >
-        <DemandMatrixTable
-          matrix={matrix}
-          cleanedData={cleanedData}
-          archive={archive}
-          fgStock={fgStock}
-          fgDeductionMode={fgDeductionMode}
-          fgBaselineAt={fgBaselineAt}
-          logisticsMeta={logisticsMeta}
-          defaultBagWeightKg={defaultBagWeightKg}
-          editable={!matrix.isMultiDemand && !isDemandLocked}
-          freezePanes={freezePanes}
-          baselineMatrix={baselineMatrix}
-          onOpenPartyHistory={onOpenPartyHistory}
-          bwPrint={printSettings.bwHighContrast}
-          partyRouteMaster={partyRouteMaster}
-          onQuantityChange={onQuantityChange}
-          onSalesOrderChange={onSalesOrderChange}
-          onInlineRowFieldChange={onInlineRowFieldChange}
-          onEditRow={onEditRow}
-          onMoveRow={(rowIndex, direction) => {
-            if (selectedRows.size > 0) setSelectedRows(new Set());
-            onMoveRow(rowIndex, direction);
-          }}
-          onReorderRow={
-            onReorderRow
-              ? (fromIdx, toIdx) => {
-                  if (selectedRows.size > 0) setSelectedRows(new Set());
-                  onReorderRow(fromIdx, toIdx);
-                }
-              : undefined
-          }
-          onDeleteRow={(rowIndex) => {
-            if (selectedRows.size > 0) setSelectedRows(new Set());
-            onDeleteRow(rowIndex);
-          }}
-          onDeleteColumn={onDeleteColumn}
-          selectedRows={selectedRows}
-          onToggleRowSelect={handleToggleRowSelect}
-          showUniqueQr={showQrOnDemands}
-          onOpenQrDownload={onOpenQrDownload}
-          onOpenEditHeader={!matrix.isMultiDemand && onUpdateDemandHeader ? toggleHeaderEditBar : undefined}
-          branding={branding}
-        />
-        {printSettings.pageFitMode === 'half_page' && printSettings.showHalfPageCutLine && (
-          <div className="gd-half-page-cut-line mt-2 pt-1 border-t border-dashed border-slate-500 text-center text-[10px] font-mono-num tracking-wider text-slate-600 uppercase">
-            ✂ --- CUT / FOLD HALF A4 SHEET (50% HEIGHT TARGET) --- ✂
-          </div>
+        {splitScreenMode && !matrix.isMultiDemand && (
+          <aside className="no-print bg-white border border-slate-200 rounded-lg overflow-hidden xl:sticky xl:top-2 flex flex-col max-h-[82vh]">
+            <div className="px-3 py-2 bg-slate-900 text-white flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-xs font-bold flex items-center gap-1.5">
+                  <PanelLeftOpen className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                  <span className="truncate">
+                    Pending Parties ({quickUnplannedParties.length})
+                  </span>
+                </div>
+                <div className="text-[10px] text-slate-300 truncate">
+                  Click + or Double-click → {matrix.vehicleNo} ({matrix.colorCode})
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSplitScreenMode(false)}
+                title="Close Split Screen Drawer"
+                aria-label="Close Split Screen Drawer"
+                className="p-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div className="p-2 border-b border-slate-200 bg-slate-50 space-y-1.5">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={skippedPartySearch}
+                  onChange={(e) => setSkippedPartySearch(e.target.value)}
+                  placeholder="Search AG, DR, SO, Party, Route..."
+                  className="w-full pl-8 pr-2.5 py-1 text-xs bg-white border border-slate-300 rounded focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+              </div>
+              {matrix.route && matrix.route !== 'ALL' && matrix.route !== 'MULTI' && (
+                <label className="inline-flex items-center gap-1.5 text-[11px] font-medium text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={skippedRouteOnly}
+                    onChange={(e) => setSkippedRouteOnly(e.target.checked)}
+                    className="rounded border-slate-300 text-blue-700 focus:ring-blue-600"
+                  />
+                  Only Route {matrix.route}
+                </label>
+              )}
+            </div>
+
+            <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+              {quickUnplannedParties.length === 0 ? (
+                <div className="p-4 text-center text-xs text-slate-500">
+                  Koi unplanned pending order is filter me nahi bacha hai.
+                </div>
+              ) : (
+                quickUnplannedParties.map((p) => (
+                  <div
+                    key={`split_${p.token}_${p.drCode}_${p.salesOrder}`}
+                    onDoubleClick={() => {
+                      if (isDemandLocked) return;
+                      const ok = onAppendParties(p.salesOrder || p.drCode || p.token);
+                      if (ok) playSoundFx('scanner_beep');
+                    }}
+                    title="Double-click or click + to add straight into right-side Demand"
+                    className="px-2.5 py-2 flex items-center justify-between gap-2 hover:bg-blue-50/70 transition-colors select-none cursor-pointer"
+                  >
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5 text-[11px] font-mono-num">
+                        <span className="font-bold text-slate-900">
+                          {p.agNo ? `AG ${p.agNo}` : p.drCode || p.token}
+                        </span>
+                        {p.route && (
+                          <span className="px-1 py-0.2 rounded bg-slate-100 text-slate-600 border border-slate-200 text-[10px]">
+                            {p.route}
+                          </span>
+                        )}
+                        <span className="text-slate-500 truncate">{p.salesOrder}</span>
+                      </div>
+                      <div className="text-xs font-medium text-slate-800 truncate">
+                        {p.partyName}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="text-right font-mono-num">
+                        <div className="text-xs font-bold text-slate-900">{p.availQty}b</div>
+                        <div className="text-[10px] text-slate-500">{p.availMt.toFixed(2)}T</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isDemandLocked}
+                        onClick={() => {
+                          const ok = onAppendParties(p.salesOrder || p.drCode || p.token);
+                          if (ok) playSoundFx('scanner_beep');
+                        }}
+                        title={`Add ${p.partyName} to ${matrix.vehicleNo}`}
+                        className="p-1.5 rounded bg-blue-700 hover:bg-blue-800 text-white disabled:opacity-45 transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </aside>
         )}
+
+        <div className="min-w-0">
+          <div
+            ref={printAreaRef}
+            className={`print-a4-single-page ${buildDemandHideClassNames(printSettings)}`}
+          >
+            <DemandMatrixTable
+              matrix={matrix}
+              cleanedData={cleanedData}
+              archive={archive}
+              fgStock={fgStock}
+              fgDeductionMode={fgDeductionMode}
+              fgBaselineAt={fgBaselineAt}
+              logisticsMeta={logisticsMeta}
+              defaultBagWeightKg={defaultBagWeightKg}
+              editable={!matrix.isMultiDemand && !isDemandLocked}
+              freezePanes={freezePanes}
+              baselineMatrix={baselineMatrix}
+              onOpenPartyHistory={onOpenPartyHistory}
+              bwPrint={printSettings.bwHighContrast}
+              partyRouteMaster={partyRouteMaster}
+              onQuantityChange={onQuantityChange}
+              onBatchQuantityUpdates={onBatchQuantityUpdates}
+              onSalesOrderChange={onSalesOrderChange}
+              onInlineRowFieldChange={onInlineRowFieldChange}
+              onFillRowFieldDown={onFillRowFieldDown}
+              onEditRow={onEditRow}
+              onMoveRow={(rowIndex, direction) => {
+                if (selectedRows.size > 0) setSelectedRows(new Set());
+                onMoveRow(rowIndex, direction);
+              }}
+              onReorderRow={
+                onReorderRow
+                  ? (fromIdx, toIdx) => {
+                      if (selectedRows.size > 0) setSelectedRows(new Set());
+                      onReorderRow(fromIdx, toIdx);
+                    }
+                  : undefined
+              }
+              onDeleteRow={(rowIndex) => {
+                if (selectedRows.size > 0) setSelectedRows(new Set());
+                onDeleteRow(rowIndex);
+              }}
+              onDeleteColumn={onDeleteColumn}
+              onEditColumn={onEditColumn}
+              selectedRows={selectedRows}
+              onToggleRowSelect={handleToggleRowSelect}
+              showUniqueQr={showQrOnDemands}
+              onOpenQrDownload={onOpenQrDownload}
+              onOpenEditHeader={!matrix.isMultiDemand && onUpdateDemandHeader ? toggleHeaderEditBar : undefined}
+              onDeleteDemand={!matrix.isMultiDemand ? onDeleteDemand : undefined}
+              branding={branding}
+              customFields={customFields}
+              shortNameAliases={shortNameAliases}
+            />
+            {printSettings.pageFitMode === 'half_page' && printSettings.showHalfPageCutLine && (
+              <div className="gd-half-page-cut-line mt-2 pt-1 border-t border-dashed border-slate-500 text-center text-[10px] font-mono-num tracking-wider text-slate-600 uppercase">
+                ✂ --- CUT / FOLD HALF A4 SHEET (50% HEIGHT TARGET) --- ✂
+              </div>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Excel-Style Live Status Bar for Selected Rows */}

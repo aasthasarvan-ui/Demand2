@@ -358,7 +358,8 @@ export const FloatingCalculatorWidget: React.FC<FloatingCalculatorWidgetProps> =
     items: Array<{ qty: number; desc: string }>,
     capMt: number,
     metaFreightAmt?: number,
-    dirEntry?: VehicleDirectoryEntry
+    dirEntry?: VehicleDirectoryEntry,
+    metaEntry?: DemandLogisticsMeta
   ) => {
     let cnt50 = 0;
     let cnt25 = 0;
@@ -392,6 +393,22 @@ export const FloatingCalculatorWidget: React.FC<FloatingCalculatorWidgetProps> =
 
     const effectiveCap = capMt > 0 ? capMt : dirEntry?.defaultCapacityMt || 0;
     setCapacityMtInput(effectiveCap > 0 ? String(effectiveCap) : '');
+
+    if (metaEntry?.freightRate && metaEntry.freightRate > 0) {
+      if (metaEntry.freightMode === 'PER_BAG') {
+        setFreightMode('per_bag');
+        setRatePer50BagInput(String(metaEntry.freightRate));
+        return;
+      }
+      if (metaEntry.freightMode === 'PER_MT') {
+        setFreightMode('per_mt');
+        setRatePerMtInput(String(metaEntry.freightRate));
+        return;
+      }
+      setFreightMode('fixed');
+      setFixedFreightInput(String(Math.round(metaEntry.freightRate)));
+      return;
+    }
 
     if (metaFreightAmt && metaFreightAmt > 0) {
       setFreightMode('fixed');
@@ -432,7 +449,7 @@ export const FloatingCalculatorWidget: React.FC<FloatingCalculatorWidgetProps> =
       const dir = vehicleDirectory.find(
         (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === curVehKey
       );
-      applySplitBreakdown(items, meta?.truckCapacityMt || 0, meta?.freightAmount, dir);
+      applySplitBreakdown(items, meta?.truckCapacityMt || 0, meta?.freightAmount, dir, meta);
       return;
     }
 
@@ -447,7 +464,8 @@ export const FloatingCalculatorWidget: React.FC<FloatingCalculatorWidgetProps> =
       lines.map((r) => ({ qty: r.qty, desc: r.productDescription })),
       meta?.truckCapacityMt || 0,
       meta?.freightAmount,
-      dir
+      dir,
+      meta
     );
   };
 
@@ -464,16 +482,19 @@ export const FloatingCalculatorWidget: React.FC<FloatingCalculatorWidgetProps> =
     const matchingDemandIds = Array.from(new Set(lines.map((r) => r.demandId)));
     let maxCap = dir?.defaultCapacityMt || 0;
     let sumFreight = 0;
+    let latestRateMeta: DemandLogisticsMeta | undefined;
     for (const did of matchingDemandIds) {
       const m = getDemandMetaEntry(demandMeta, did);
       if (m?.truckCapacityMt && m.truckCapacityMt > maxCap) maxCap = m.truckCapacityMt;
       if (m?.freightAmount && m.freightAmount > 0) sumFreight += m.freightAmount;
+      if (m?.freightRate && m.freightRate > 0) latestRateMeta = m;
     }
     applySplitBreakdown(
       lines.map((r) => ({ qty: r.qty, desc: r.productDescription })),
       maxCap,
       sumFreight > 0 ? sumFreight : undefined,
-      dir
+      dir,
+      matchingDemandIds.length === 1 ? latestRateMeta : undefined
     );
   };
 

@@ -17,6 +17,7 @@ export type SheetTabId =
   | 'loading_sequence'
   | 'freight_ledger'
   | 'master_sheet'
+  | 'self_builder'
   | 'cleaned_data';
 
 export type DispatchChannel = 'STANDARD' | 'POS' | 'OPEN_MARKET' | 'SELF_PICKUP';
@@ -247,11 +248,15 @@ export interface DemandLogisticsMeta {
   holdForMillBatch?: boolean;
   holdMillEta?: string;
   freightAmount?: number;
+  freightMode?: 'FIXED' | 'PER_MT' | 'PER_BAG';
+  freightRate?: number;
   detentionHours?: number;
   detentionCharge?: number;
   freightAdjustment?: number;
   freightSettlementStatus?: 'PENDING' | 'APPROVED' | 'SETTLED';
   freightBillNo?: string;
+  varianceReason?: string;
+  varianceNote?: string;
   loadedChecklist?: Record<string, boolean>;
   loadingStartedAt?: string;
   kantaOverrideReason?: string;
@@ -259,6 +264,12 @@ export interface DemandLogisticsMeta {
   isLocked?: boolean;
   lockedAt?: string;
   lockedReason?: string;
+  customValues?: Record<string, string>;
+  carryForwardStatus?: 'ACTIVE' | 'POSTPONED_HOLD' | 'CARRY_FORWARD' | 'CLEARED_NEXT_DAY';
+  postponedFromDate?: string;
+  carryForwardReason?: string;
+  clearedDateIso?: string;
+  clearedIntoDemandId?: string;
 }
 
 export interface MatrixWeightSummary {
@@ -533,6 +544,8 @@ export interface QuickInputPreviewResult {
   variantBreakdown: VariantShortageInfo[];
   shortVariantCount: number;
   totalShortQty: number;
+  plantBreakdown?: Array<{ plantCode: string; qty: number }>;
+  distChannelBreakdown?: Array<{ distChannel: string; qty: number }>;
 }
 
 export type QuickInputTokenStatus =
@@ -806,7 +819,10 @@ export interface DispatchActivityEntry {
     | 'STAGE_UPDATED'
     | 'STOCK_BORROWED'
     | 'MANUAL_SO_CLEAN'
-    | 'PENDING_RESET';
+    | 'PENDING_RESET'
+    | 'UNDO_ACTION'
+    | 'BATCH_MULTI_TRUCK'
+    | 'DAY_CLOSE_LOCKED';
   title: string;
   detail: string;
 }
@@ -1021,6 +1037,83 @@ export interface WorkspaceOpsConfig {
   branding?: WorkspaceBrandingConfig;
   billingSkuRates?: Record<string, BillingSkuRateEntry>;
   partyBillingDetails?: Record<string, PartyBillingDetailEntry>;
+  customBuilder?: CustomBuilderConfig;
+}
+
+export type CustomDemandFieldType = 'text' | 'number' | 'date' | 'select' | 'checkbox';
+
+export interface CustomDemandFieldDef {
+  id: string;
+  label: string;
+  type: CustomDemandFieldType;
+  options?: string[];
+  defaultValue?: string;
+  placeholder?: string;
+  showOnDemandHeader: boolean;
+  showInWhatsApp: boolean;
+  showInReports: boolean;
+  enabled: boolean;
+}
+
+export type CustomRuleMetric =
+  | 'TOTAL_MT'
+  | 'TOTAL_BAGS'
+  | 'UTILIZATION_PCT'
+  | 'PARTY_COUNT'
+  | 'MISSING_DRIVER'
+  | 'MISSING_OBD'
+  | 'CUSTOM_FIELD';
+
+export type CustomRuleOperator = 'GT' | 'LT' | 'EQ' | 'CONTAINS' | 'IS_EMPTY';
+
+export type CustomRuleSeverity = 'warn' | 'block' | 'info';
+
+export interface CustomDispatchRule {
+  id: string;
+  name: string;
+  metric: CustomRuleMetric;
+  customFieldId?: string;
+  operator: CustomRuleOperator;
+  value: string;
+  severity: CustomRuleSeverity;
+  message: string;
+  enabled: boolean;
+}
+
+export type CustomTemplateChannel = 'whatsapp' | 'driver' | 'party' | 'office';
+
+export interface CustomMessageTemplate {
+  id: string;
+  name: string;
+  channel: CustomTemplateChannel;
+  body: string;
+  enabled: boolean;
+}
+
+export type CustomReportDataset = 'ARCHIVE_DEMANDS' | 'PENDING_ORDERS' | 'FG_STOCK';
+
+export type CustomReportGroupBy = 'NONE' | 'ROUTE' | 'VEHICLE' | 'PARTY' | 'SKU';
+
+export interface CustomReportViewDef {
+  id: string;
+  name: string;
+  dataset: CustomReportDataset;
+  routeFilter: string;
+  statusFilter: string;
+  searchKeyword: string;
+  minBags?: number;
+  minMt?: number;
+  groupBy: CustomReportGroupBy;
+  formulaLabel?: string;
+  formulaExpr?: string;
+  enabled: boolean;
+}
+
+export interface CustomBuilderConfig {
+  customFields: CustomDemandFieldDef[];
+  customRules: CustomDispatchRule[];
+  customTemplates: CustomMessageTemplate[];
+  customReports: CustomReportViewDef[];
 }
 
 export interface ReverseLoadingStop {
@@ -1185,6 +1278,8 @@ export interface FreightSettlementRow {
   kantaNetMt: number;
   varianceKg: number;
   baseFreight: number;
+  freightMode?: 'FIXED' | 'PER_MT' | 'PER_BAG';
+  freightRate?: number;
   masterSuggestedFreight: number;
   detentionHours: number;
   detentionCharge: number;
@@ -1193,6 +1288,95 @@ export interface FreightSettlementRow {
   settlementStatus: FreightSettlementStatus;
   freightBillNo: string;
   remarks: string;
+}
+
+export interface OrderDateOption {
+  dateIso: string; // 'YYYY-MM-DD' or '__NO_DATE__'
+  label: string;
+  orderCount: number;
+  totalBags: number;
+  totalMt: number;
+  partiesSummary?: Array<{
+    drCode: string;
+    posCode?: string;
+    partyName: string;
+    orderCount: number;
+    totalBags: number;
+    totalMt: number;
+  }>;
+}
+
+export interface DailyPlanVsBillingVariantShortItem {
+  materialCode: string;
+  productDescription: string;
+  originalOrderBags: number;
+  plannedBags: number;
+  shortBags: number;
+  fgAvailable: number;
+  source: 'CUT_IN_DEMAND' | 'FG_SHORTAGE' | 'BOTH';
+}
+
+export interface DailyPlanVsBillingDemandRow {
+  demandId: string;
+  dateIso: string;
+  dateTime: string;
+  vehicleNo: string;
+  colorCode: string;
+  route: string;
+  transporterName: string;
+  freightMode?: 'FIXED' | 'PER_MT' | 'PER_BAG';
+  freightRate?: number;
+  freightAmount: number;
+  sapObdNo: string;
+  status: string;
+  isPunched: boolean;
+  originalOrderBags: number;
+  originalOrderMt: number;
+  plannedBags: number;
+  plannedMt: number;
+  actualBilledBags: number;
+  actualBilledMt: number;
+  kantaNetMt: number;
+  varianceBags: number;
+  varianceMt: number;
+  inferredReason: string;
+  varianceReason: string;
+  varianceNote: string;
+  variantShortItems: DailyPlanVsBillingVariantShortItem[];
+  totalVariantShortBags: number;
+}
+
+export interface DailyPlanVsBillingSkuRow {
+  materialCode: string;
+  productDescription: string;
+  demandsCount: number;
+  originalOrderBags: number;
+  plannedBags: number;
+  actualBilledBags: number;
+  shortVsOrderBags: number;
+  fgAvailable: number;
+  statusLabel: string;
+}
+
+export interface DailyPlanVsBillingReport {
+  dateFilter: string;
+  availableDates: string[];
+  totalDemands: number;
+  punchedDemands: number;
+  pendingPunchDemands: number;
+  totalOriginalOrderBags: number;
+  totalOriginalOrderMt: number;
+  totalPlannedBags: number;
+  totalPlannedMt: number;
+  totalActualBilledBags: number;
+  totalActualBilledMt: number;
+  totalKantaNetMt: number;
+  totalVarianceBags: number;
+  totalVarianceMt: number;
+  totalVariantShortBags: number;
+  billingEfficiencyPct: number;
+  rows: DailyPlanVsBillingDemandRow[];
+  skuShorts: DailyPlanVsBillingSkuRow[];
 }
 
 export interface TruckSplitCostOption {
@@ -1217,5 +1401,86 @@ export interface TruckSplitCostComparison {
   reason: string;
 }
 
+export interface ShortNameAliases {
+  materials: Record<string, string>;
+  parties: Record<string, string>;
+}
 
+export interface QuickInputDraftSnapshot {
+  vehicleNo: string;
+  rawParties: string;
+  routeFilter: string;
+  planMode: QuickPlanMode;
+  posCode: string;
+  selectedOrderDates: string[];
+  quickFreightMode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
+  quickFreightRate: string;
+  savedAtIso: string;
+}
 
+export interface UndoActionSnapshot {
+  id: string;
+  label: string;
+  detail: string;
+  createdAtIso: string;
+  archive: ArchiveRecord[];
+  demandMeta: Record<string, DemandLogisticsMeta>;
+  colorCounter: number;
+}
+
+export interface DayCloseRecord {
+  dateIso: string;
+  locked: boolean;
+  hardCopyTargetBags: number;
+  hardCopyTargetTrucks: number;
+  enteredPlanBags: number;
+  actualBilledBags: number;
+  postponedHoldBags: number;
+  billingCutBags: number;
+  totalCarryForwardBags: number;
+  carriedDemandIds: string[];
+  note: string;
+  closedAtIso: string;
+}
+
+export interface VehicleWarningEntry {
+  vehicleNo: string;
+  level: 'WARN' | 'HOLD';
+  note: string;
+  updatedAtIso: string;
+}
+
+export interface DuplicatePendingGroup {
+  key: string;
+  drCode: string;
+  partyName: string;
+  materialCode: string;
+  productDescription: string;
+  qtyEach: number;
+  salesOrders: string[];
+  rowIds: string[];
+}
+
+export interface BulkObdPairMatch {
+  lineNo: number;
+  rawLine: string;
+  targetKey: string;
+  obdNo: string;
+  matchedDemandId?: string;
+  matchedVehicleNo?: string;
+  matchedColorCode?: string;
+  status: 'MATCHED' | 'MISSING_OBD' | 'NOT_FOUND' | 'AMBIGUOUS';
+  note?: string;
+}
+
+export interface MultiTruckBatchLine {
+  lineNo: number;
+  rawLine: string;
+  vehicleNo: string;
+  isHoldPlaceholder: boolean;
+  partiesText: string;
+  routeFilter: string;
+  freightMode: '' | 'FIXED' | 'PER_MT' | 'PER_BAG';
+  freightRate: number;
+  error?: string;
+}

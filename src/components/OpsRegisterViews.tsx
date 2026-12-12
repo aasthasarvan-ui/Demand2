@@ -32,6 +32,7 @@ import {
   buildPartialReducedMaterialRows,
   formatDisplayDateTime,
   getDemandMetaEntry,
+  parseUnitWeightKg,
 } from '../utils/demandEngine';
 import {
   buildBatchBackorderSummaryText,
@@ -902,23 +903,95 @@ export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
     [cleanedData, archive, defaultBagWeightKg]
   );
 
-  const freightSummary = useMemo(() => {
-    const activeIds = new Set<string>();
+  const vehicleFreightRows = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        demandId: string;
+        dateTime: string;
+        vehicleNo: string;
+        colorCode: string;
+        route: string;
+        sapObdNo: string;
+        bags: number;
+        kg: number;
+      }
+    >();
     for (const r of archive) {
-      const did = (r.demandId || '').trim().toUpperCase();
-      if (did) activeIds.add(did);
+      const did = (r.demandId || '').trim();
+      if (!did) continue;
+      const q = Math.max(0, Number(r.qty) || 0);
+      const { kg } = parseUnitWeightKg(r.productDescription || r.materialCode, defaultBagWeightKg || 50);
+      let b = map.get(did);
+      if (!b) {
+        b = {
+          demandId: did,
+          dateTime: r.dateTime,
+          vehicleNo: (r.vehicleNo || '').trim().toUpperCase(),
+          colorCode: (r.colorCode || '').trim().toUpperCase(),
+          route: (r.route || '').trim() || 'ALL',
+          sapObdNo: (r.sapObdNo || '').trim(),
+          bags: 0,
+          kg: 0,
+        };
+        map.set(did, b);
+      }
+      b.bags += q;
+      b.kg += q * kg;
+      if (r.sapObdNo && !b.sapObdNo) b.sapObdNo = r.sapObdNo.trim();
+      if (r.route && b.route !== 'MULTI' && b.route !== r.route.trim()) {
+        b.route = b.route === 'ALL' ? r.route.trim() : 'MULTI';
+      }
     }
+
+    return Array.from(map.values())
+      .map((b) => {
+        const mt = Math.round((b.kg / 1000) * 100) / 100;
+        const meta = getDemandMetaEntry(demandMeta, b.demandId);
+        const mode = meta?.freightMode;
+        const rate = Number(meta?.freightRate) || 0;
+        const amt =
+          Number(meta?.freightAmount) > 0
+            ? Math.round(Number(meta?.freightAmount))
+            : rate > 0
+            ? mode === 'PER_BAG'
+              ? Math.round(rate * 20 * mt)
+              : mode === 'PER_MT'
+              ? Math.round(rate * mt)
+              : Math.round(rate)
+            : 0;
+        const rateLabel =
+          rate > 0
+            ? mode === 'PER_BAG'
+              ? `₹${rate}/Bag`
+              : mode === 'PER_MT'
+              ? `₹${rate}/MT`
+              : `₹${rate.toLocaleString()} Fixed`
+            : amt > 0
+            ? `₹${amt.toLocaleString()} Fixed`
+            : '—';
+        return {
+          ...b,
+          mt,
+          transporterName: meta?.transporterName || '',
+          freightAmount: amt,
+          rateLabel,
+        };
+      })
+      .reverse();
+  }, [archive, demandMeta, defaultBagWeightKg]);
+
+  const freightSummary = useMemo(() => {
     let totalFreight = 0;
     let truckCount = 0;
-    activeIds.forEach((id) => {
-      const amt = Number(getDemandMetaEntry(demandMeta, id)?.freightAmount) || 0;
-      if (amt > 0) {
-        totalFreight += amt;
+    for (const r of vehicleFreightRows) {
+      if (r.freightAmount > 0) {
+        totalFreight += r.freightAmount;
         truckCount += 1;
       }
-    });
+    }
     return { totalFreight, truckCount };
-  }, [archive, demandMeta]);
+  }, [vehicleFreightRows]);
 
   const starvationRows = useMemo(
     () =>
@@ -1469,6 +1542,70 @@ export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
               </table>
             </div>
           </div>
+
+          {/* Vehicle-Wise Freight Rate & Dispatch Cost Register */}
+          {vehicleFreightRows.length > 0 && (
+            <div className="lg:col-span-2 bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-800">
+                  Gaadi-Wise Dispatch &amp; Freight Rate Breakdown ({vehicleFreightRows.length} Demands)
+                </h2>
+                <span className="text-xs font-mono-num font-semibold text-emerald-800">
+                  Total Billed Freight: ₹{freightSummary.totalFreight.toLocaleString()}
+                </span>
+              </div>
+              <div className="overflow-x-auto max-h-[290px]">
+                <table className="w-full border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-100 text-slate-700 border-b border-slate-200">
+                    <tr>
+                      <th className="px-3 py-2 text-left font-semibold">Demand / Date</th>
+                      <th className="px-3 py-2 text-left font-semibold">Gaadi No · Colour</th>
+                      <th className="px-3 py-2 text-left font-semibold">Route</th>
+                      <th className="px-3 py-2 text-left font-semibold">Transporter</th>
+                      <th className="px-3 py-2 text-right font-semibold">Bags</th>
+                      <th className="px-3 py-2 text-right font-semibold">Est. MT</th>
+                      <th className="px-3 py-2 text-right font-semibold">Rate Entered</th>
+                      <th className="px-3 py-2 text-right font-semibold">Freight ₹</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {vehicleFreightRows.map((vr) => (
+                      <tr key={vr.demandId} className="hover:bg-slate-50">
+                        <td className="px-3 py-2 font-mono-num whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => onLoadDemand(vr.demandId)}
+                            className="font-semibold text-blue-700 hover:underline"
+                          >
+                            {vr.demandId}
+                          </button>
+                          <span className="text-[10px] text-slate-500 ml-1.5">
+                            {formatDisplayDateTime(vr.dateTime)}
+                          </span>
+                        </td>
+                        <td className="px-3 py-2 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
+                          {vr.vehicleNo}{' '}
+                          <span className="text-slate-500 font-normal">({vr.colorCode})</span>
+                        </td>
+                        <td className="px-3 py-2 font-mono-num text-slate-700">{vr.route}</td>
+                        <td className="px-3 py-2 text-slate-700">{vr.transporterName || '—'}</td>
+                        <td className="px-3 py-2 text-right font-mono-num font-semibold">
+                          {vr.bags.toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono-num">{vr.mt.toFixed(2)}</td>
+                        <td className="px-3 py-2 text-right font-mono-num text-indigo-800 font-semibold whitespace-nowrap">
+                          {vr.rateLabel}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono-num font-bold text-emerald-800 whitespace-nowrap">
+                          {vr.freightAmount > 0 ? `₹${vr.freightAmount.toLocaleString()}` : '—'}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

@@ -20,6 +20,7 @@ import {
   ManualExcelParsedRow,
   ManualExcelProductCol,
   MatrixWeightSummary,
+  OrderDateOption,
   OverQtyInfo,
   PartialMaterialRow,
   PartialMaterialSummary,
@@ -1044,6 +1045,7 @@ export function generateDemandInTypedSequence(params: {
   colorCounter: number;
   planMode?: QuickPlanMode;
   posCodeInput?: string;
+  orderDateFilter?: string[];
 }): GenerateDemandResult | null {
   const vehNo = params.vehicleNo.trim().toUpperCase();
   const routeFilter = params.routeFilter.trim();
@@ -1053,6 +1055,11 @@ export function generateDemandInTypedSequence(params: {
   const seqTokens =
     rawSeqTokens.length > 0 ? rawSeqTokens : cleanPosInput ? [cleanPosInput] : [];
   if (!vehNo || seqTokens.length === 0) return null;
+
+  const dateFilterSet =
+    params.orderDateFilter && params.orderDateFilter.length > 0
+      ? new Set(params.orderDateFilter.map((d) => d.trim()).filter(Boolean))
+      : null;
 
   const alreadyPlanned = buildPlannedQtyMap(params.archive);
   const processedRowIds = new Set<string>();
@@ -1072,6 +1079,10 @@ export function generateDemandInTypedSequence(params: {
       const rawOpenQty = Number(cleanRow.openQuantity) || 0;
       if (rawOpenQty <= 0) return false;
       if (!routeMatches(cleanRow.route, routeFilter)) return false;
+      if (dateFilterSet) {
+        const rowDateKey = normalizeDateIso(cleanRow.orderDate) || '__NO_DATE__';
+        if (!dateFilterSet.has(rowDateKey)) return false;
+      }
       return matchesPartyTokenForPlanMode(cleanRow, kRaw, kClean, kDigits, planMode);
     });
     const posModeOnlyPos =
@@ -1122,10 +1133,11 @@ export function generateDemandInTypedSequence(params: {
           const rowChannel: DispatchChannel =
             planMode !== 'ALL' ? planMode : cleanRow.channel || 'STANDARD';
           const rowPos = posVal || cleanPosInput;
+          const rDistCh = (cleanRow.distributionChannel || '').trim().toUpperCase();
           const agExtracted = extractAgency(agencyVal, partyVal);
           const orderKey = drVal
-            ? `${drVal}||${soVal}||${rowChannel}||${rowPos}`
-            : `${agExtracted || partyVal}||${soVal}||${rowChannel}||${rowPos}`;
+            ? `${drVal}||${soVal}||${rowChannel}||${rowPos}||${rDistCh}`
+            : `${agExtracted || partyVal}||${soVal}||${rowChannel}||${rowPos}||${rDistCh}`;
           const prodKey = `${prodCodeVal.toUpperCase()}||${prodDescVal.toUpperCase()}`;
 
           let row = rowMap.get(orderKey);
@@ -1788,6 +1800,7 @@ export function buildDemandMatrixFromArchiveIds(
     const pKey = `${mCode.toUpperCase()}||${mDesc.toUpperCase()}`;
     const rChan = rec.channel || 'STANDARD';
     const rPos = (rec.posCode || '').trim().toUpperCase();
+    const rDistCh = (rec.distributionChannel || '').trim().toUpperCase();
     const rDr = (rec.drCode || '').trim().toUpperCase();
     const rSo = (rec.salesOrder || '').trim().toUpperCase();
     const rAg = (rec.agNo || '').trim().toUpperCase();
@@ -1795,8 +1808,8 @@ export function buildDemandMatrixFromArchiveIds(
     const rowDiscriminator =
       !rDr && !rSo && !rAg && !rParty ? rec.id : `${rDr}||${rSo}||${rAg}||${rParty}`;
     const oKey = isMulti
-      ? `${rec.demandId}||${vNo}||${rt}||${rowDiscriminator}||${rChan}||${rPos}`
-      : `${rowDiscriminator}||${rChan}||${rPos}`;
+      ? `${rec.demandId}||${vNo}||${rt}||${rowDiscriminator}||${rChan}||${rPos}||${rDistCh}`
+      : `${rowDiscriminator}||${rChan}||${rPos}||${rDistCh}`;
 
     let row = rowMap.get(oKey);
     if (!row) {
@@ -3211,10 +3224,11 @@ export function appendPartiesToMatrix(params: {
           const rowChannel: DispatchChannel =
             cleanRow.channel || params.matrix.planChannel || 'STANDARD';
           const rowPos = posVal || (params.matrix.posCode || '').trim().toUpperCase();
+          const rDistCh = (cleanRow.distributionChannel || '').trim().toUpperCase();
           const agExtracted = extractAgency(agencyVal, partyVal);
           const orderKey = drVal
-            ? `${drVal}||${soVal}||${rowChannel}||${rowPos}`
-            : `${agExtracted || partyVal}||${soVal}||${rowChannel}||${rowPos}`;
+            ? `${drVal}||${soVal}||${rowChannel}||${rowPos}||${rDistCh}`
+            : `${agExtracted || partyVal}||${soVal}||${rowChannel}||${rowPos}||${rDistCh}`;
           const prodKey = `${prodCodeVal.toUpperCase()}||${prodDescVal.toUpperCase()}`;
 
           let row = rowMap.get(orderKey);
@@ -4786,6 +4800,160 @@ export function computeOrderAgeDays(orderDate?: string): number | null {
    FEATURE 1 & 6: LIVE QUICK INPUT PREVIEW + FG STOCK SHORTAGE
    ========================================================= */
 
+export function collectAvailableOrderDatesForInput(params: {
+  rawParties: string;
+  routeFilter: string;
+  cleanedData: CleanedOrderRow[];
+  archive: ArchiveRecord[];
+  planMode?: QuickPlanMode;
+  posCodeInput?: string;
+  defaultBagWeightKg?: number;
+}): OrderDateOption[] {
+  const routeFilter = (params.routeFilter || '').trim();
+  const planMode: QuickPlanMode = params.planMode || 'ALL';
+  const cleanPosInput = (params.posCodeInput || '').trim().toUpperCase();
+  const rawSeqTokens = tokenizeInSequence(params.rawParties);
+  const seqTokens =
+    rawSeqTokens.length > 0 ? rawSeqTokens : cleanPosInput ? [cleanPosInput] : [];
+  if (seqTokens.length === 0) return [];
+
+  const bagKg = params.defaultBagWeightKg || 50;
+  const alreadyPlanned = buildPlannedQtyMap(params.archive);
+  const processedRowIds = new Set<string>();
+  const dateMap = new Map<
+    string,
+    {
+      dateIso: string;
+      orders: Set<string>;
+      totalBags: number;
+      totalKg: number;
+      partyMap: Map<
+        string,
+        {
+          drCode: string;
+          posCode?: string;
+          partyName: string;
+          orders: Set<string>;
+          totalBags: number;
+          totalKg: number;
+        }
+      >;
+    }
+  >();
+
+  for (let seqIdx = 0; seqIdx < seqTokens.length; seqIdx++) {
+    const kRaw = seqTokens[seqIdx].trim().toUpperCase();
+    const kClean = kRaw.replace(/[\s-]+/g, '');
+    const kDigits = extractDigits(kRaw);
+
+    const tokenCandidates = params.cleanedData.filter((cleanRow) => {
+      if (processedRowIds.has(cleanRow.id)) return false;
+      const rawOpenQty = Number(cleanRow.openQuantity) || 0;
+      if (rawOpenQty <= 0) return false;
+      if (!routeMatches(cleanRow.route, routeFilter)) return false;
+      return matchesPartyTokenForPlanMode(cleanRow, kRaw, kClean, kDigits, planMode);
+    });
+    const posModeOnlyPos =
+      planMode === 'POS' &&
+      !cleanPosInput &&
+      tokenCandidates.some((r) => isPosOrderRow(r));
+    const filteredCandidates = posModeOnlyPos
+      ? tokenCandidates.filter((r) => isPosOrderRow(r))
+      : tokenCandidates;
+
+    for (const cleanRow of filteredCandidates) {
+      if (processedRowIds.has(cleanRow.id)) continue;
+      processedRowIds.add(cleanRow.id);
+      const rawOpenQty = Number(cleanRow.openQuantity) || 0;
+      if (rawOpenQty <= 0) continue;
+
+      const drVal = (cleanRow.drCode || '').trim().toUpperCase();
+      const agencyVal = (cleanRow.agency || '').trim().toUpperCase();
+      const soVal = (cleanRow.salesOrder || '').trim().toUpperCase();
+      const posVal = (cleanRow.posCode || '').trim().toUpperCase();
+      const partyVal = (cleanRow.partyName || '').trim();
+      const prodCodeVal = (cleanRow.productCode || '').trim();
+      const prodDescVal = (cleanRow.productDescription || '').trim() || prodCodeVal;
+
+      const planCheckKey = buildOrderPlanKey(
+        drVal,
+        soVal,
+        prodCodeVal,
+        agencyVal,
+        posVal,
+        partyVal
+      );
+      const alreadyQty = planCheckKey ? alreadyPlanned.get(planCheckKey) || 0 : 0;
+      let availPendingQty = 0;
+      if (alreadyQty >= rawOpenQty) {
+        if (planCheckKey) alreadyPlanned.set(planCheckKey, alreadyQty - rawOpenQty);
+      } else {
+        availPendingQty = rawOpenQty - alreadyQty;
+        if (planCheckKey) alreadyPlanned.set(planCheckKey, 0);
+      }
+      if (availPendingQty <= 0) continue;
+
+      const dateIso = normalizeDateIso(cleanRow.orderDate) || '__NO_DATE__';
+      const { kg } = parseUnitWeightKg(prodDescVal, bagKg);
+      let bucket = dateMap.get(dateIso);
+      if (!bucket) {
+        bucket = {
+          dateIso,
+          orders: new Set<string>(),
+          totalBags: 0,
+          totalKg: 0,
+          partyMap: new Map(),
+        };
+        dateMap.set(dateIso, bucket);
+      }
+      if (soVal) bucket.orders.add(soVal);
+      else bucket.orders.add(cleanRow.id);
+      bucket.totalBags += availPendingQty;
+      bucket.totalKg += availPendingQty * kg;
+
+      const pKey = `${drVal}|${posVal}|${partyVal}`;
+      let pBucket = bucket.partyMap.get(pKey);
+      if (!pBucket) {
+        pBucket = {
+          drCode: drVal || agencyVal || '-',
+          posCode: posVal || undefined,
+          partyName: partyVal || drVal || 'Party',
+          orders: new Set<string>(),
+          totalBags: 0,
+          totalKg: 0,
+        };
+        bucket.partyMap.set(pKey, pBucket);
+      }
+      if (soVal) pBucket.orders.add(soVal);
+      else pBucket.orders.add(cleanRow.id);
+      pBucket.totalBags += availPendingQty;
+      pBucket.totalKg += availPendingQty * kg;
+    }
+  }
+
+  return Array.from(dateMap.values())
+    .sort((a, b) => {
+      if (a.dateIso === '__NO_DATE__') return 1;
+      if (b.dateIso === '__NO_DATE__') return -1;
+      return a.dateIso.localeCompare(b.dateIso);
+    })
+    .map((b) => ({
+      dateIso: b.dateIso,
+      label: b.dateIso === '__NO_DATE__' ? 'No Order Date' : formatDisplayDate(b.dateIso),
+      orderCount: b.orders.size,
+      totalBags: b.totalBags,
+      totalMt: Math.round((b.totalKg / 1000) * 100) / 100,
+      partiesSummary: Array.from(b.partyMap.values()).map((p) => ({
+        drCode: p.drCode,
+        posCode: p.posCode,
+        partyName: p.partyName,
+        orderCount: p.orders.size,
+        totalBags: p.totalBags,
+        totalMt: Math.round((p.totalKg / 1000) * 100) / 100,
+      })),
+    }));
+}
+
 export function previewQuickInputDemand(params: {
   rawParties: string;
   routeFilter: string;
@@ -4796,6 +4964,7 @@ export function previewQuickInputDemand(params: {
   fgBaselineAt?: string;
   planMode?: QuickPlanMode;
   posCodeInput?: string;
+  orderDateFilter?: string[];
   defaultBagWeightKg?: number;
 }): QuickInputPreviewResult {
   const routeFilter = (params.routeFilter || '').trim();
@@ -4819,6 +4988,11 @@ export function previewQuickInputDemand(params: {
     };
   }
 
+  const dateFilterSet =
+    params.orderDateFilter && params.orderDateFilter.length > 0
+      ? new Set(params.orderDateFilter.map((d) => d.trim()).filter(Boolean))
+      : null;
+
   const bagWeightKg = params.defaultBagWeightKg || 50;
   const fgMode: FgDeductionMode = params.fgDeductionMode || 'UNPUNCHED';
   const alreadyPlanned = buildPlannedQtyMap(params.archive);
@@ -4830,6 +5004,8 @@ export function previewQuickInputDemand(params: {
     string,
     { materialCode: string; productDescription: string; unitWeightKg: number; demandQty: number }
   >();
+  const plantQtyMap = new Map<string, number>();
+  const distQtyMap = new Map<string, number>();
 
   let matchedOrderLines = 0;
   let totalQty = 0;
@@ -4846,6 +5022,10 @@ export function previewQuickInputDemand(params: {
       const rawOpenQty = Number(cleanRow.openQuantity) || 0;
       if (rawOpenQty <= 0) return false;
       if (!routeMatches(cleanRow.route, routeFilter)) return false;
+      if (dateFilterSet) {
+        const rowDateKey = normalizeDateIso(cleanRow.orderDate) || '__NO_DATE__';
+        if (!dateFilterSet.has(rowDateKey)) return false;
+      }
       return matchesPartyTokenForPlanMode(cleanRow, kRaw, kClean, kDigits, planMode);
     });
     const posModeOnlyPos =
@@ -4911,6 +5091,14 @@ export function previewQuickInputDemand(params: {
           } else {
             prev.demandQty += availPendingQty;
           }
+          const cleanPlant = normalizePlantCode(cleanRow.plantCode);
+          if (cleanPlant) {
+            plantQtyMap.set(cleanPlant, (plantQtyMap.get(cleanPlant) || 0) + availPendingQty);
+          }
+          const cleanDist = (cleanRow.distributionChannel || '').trim().toUpperCase();
+          if (cleanDist) {
+            distQtyMap.set(cleanDist, (distQtyMap.get(cleanDist) || 0) + availPendingQty);
+          }
         }
       }
     }
@@ -4954,6 +5142,13 @@ export function previewQuickInputDemand(params: {
   const shortVariants = variantBreakdown.filter((v) => v.isShort);
   const totalShortQty = shortVariants.reduce((s, v) => s + v.shortageQty, 0);
 
+  const plantBreakdown = Array.from(plantQtyMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
+    .map(([plantCode, qty]) => ({ plantCode, qty }));
+  const distChannelBreakdown = Array.from(distQtyMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true }))
+    .map(([distChannel, qty]) => ({ distChannel, qty }));
+
   return {
     tokenCount: seqTokens.length,
     matchedPartiesCount: partyKeys.size,
@@ -4964,6 +5159,8 @@ export function previewQuickInputDemand(params: {
     variantBreakdown,
     shortVariantCount: shortVariants.length,
     totalShortQty,
+    plantBreakdown,
+    distChannelBreakdown,
   };
 }
 
@@ -6107,6 +6304,305 @@ export function lookupSearchTermStatusInPending(params: {
   });
   return single[0] || null;
 }
+
+export function editMatrixProductColumn(
+  matrix: DemandMatrixData,
+  prodKey: string,
+  nextMaterialCode: string,
+  nextProductDescription: string
+): {
+  matrix: DemandMatrixData;
+  updated: boolean;
+  merged: boolean;
+  finalKey: string;
+  materialCode: string;
+  productDescription: string;
+} {
+  const targetIdx = matrix.products.findIndex((p) => p.key === prodKey);
+  if (targetIdx < 0) {
+    return {
+      matrix,
+      updated: false,
+      merged: false,
+      finalKey: prodKey,
+      materialCode: '',
+      productDescription: '',
+    };
+  }
+  const target = matrix.products[targetIdx];
+  const cleanMat = (nextMaterialCode || '').trim().toUpperCase();
+  const cleanDesc = (nextProductDescription || '').trim();
+  if (!cleanMat && !cleanDesc) {
+    return {
+      matrix,
+      updated: false,
+      merged: false,
+      finalKey: prodKey,
+      materialCode: target.materialCode,
+      productDescription: target.productDescription,
+    };
+  }
+
+  const finalMat = cleanMat || target.materialCode;
+  const finalDesc = cleanDesc || target.productDescription;
+  const candidateKey = finalMat || prodKey;
+
+  const collision = matrix.products.find(
+    (p, idx) =>
+      idx !== targetIdx &&
+      (p.key === candidateKey ||
+        (Boolean(cleanMat) && p.materialCode.trim().toUpperCase() === cleanMat))
+  );
+
+  if (collision) {
+    const mergeKey = collision.key;
+    const nextProducts = matrix.products.filter((p) => p.key !== prodKey);
+    const nextRows = matrix.rows.map((r) => {
+      const movedQty = Number(r.quantities[prodKey]) || 0;
+      const existingQty = Number(r.quantities[mergeKey]) || 0;
+      const nextQty = { ...r.quantities };
+      delete nextQty[prodKey];
+      if (movedQty > 0 || existingQty > 0) {
+        nextQty[mergeKey] = existingQty + movedQty;
+      }
+
+      const nextLineItemNos = r.lineItemNos ? { ...r.lineItemNos } : undefined;
+      if (nextLineItemNos) {
+        if (nextLineItemNos[prodKey] && !nextLineItemNos[mergeKey]) {
+          nextLineItemNos[mergeKey] = nextLineItemNos[prodKey];
+        }
+        delete nextLineItemNos[prodKey];
+      }
+
+      const nextPlantCodes = r.plantCodes ? { ...r.plantCodes } : undefined;
+      if (nextPlantCodes) {
+        if (nextPlantCodes[prodKey] && !nextPlantCodes[mergeKey]) {
+          nextPlantCodes[mergeKey] = nextPlantCodes[prodKey];
+        }
+        delete nextPlantCodes[prodKey];
+      }
+
+      return {
+        ...r,
+        quantities: nextQty,
+        lineItemNos: nextLineItemNos,
+        plantCodes: nextPlantCodes,
+      };
+    });
+
+    return {
+      matrix: { ...matrix, products: nextProducts, rows: nextRows },
+      updated: true,
+      merged: true,
+      finalKey: mergeKey,
+      materialCode: collision.materialCode,
+      productDescription: collision.productDescription,
+    };
+  }
+
+  const nextProducts = matrix.products.map((p, idx) =>
+    idx === targetIdx
+      ? {
+          ...p,
+          key: candidateKey,
+          materialCode: finalMat,
+          productDescription: finalDesc,
+        }
+      : p
+  );
+
+  const nextRows =
+    candidateKey === prodKey
+      ? matrix.rows
+      : matrix.rows.map((r) => {
+          const nextQty = { ...r.quantities };
+          if (Object.prototype.hasOwnProperty.call(nextQty, prodKey)) {
+            nextQty[candidateKey] = nextQty[prodKey];
+            delete nextQty[prodKey];
+          }
+          const nextLineItemNos = r.lineItemNos ? { ...r.lineItemNos } : undefined;
+          if (nextLineItemNos && Object.prototype.hasOwnProperty.call(nextLineItemNos, prodKey)) {
+            nextLineItemNos[candidateKey] = nextLineItemNos[prodKey];
+            delete nextLineItemNos[prodKey];
+          }
+          const nextPlantCodes = r.plantCodes ? { ...r.plantCodes } : undefined;
+          if (nextPlantCodes && Object.prototype.hasOwnProperty.call(nextPlantCodes, prodKey)) {
+            nextPlantCodes[candidateKey] = nextPlantCodes[prodKey];
+            delete nextPlantCodes[prodKey];
+          }
+          return {
+            ...r,
+            quantities: nextQty,
+            lineItemNos: nextLineItemNos,
+            plantCodes: nextPlantCodes,
+          };
+        });
+
+  return {
+    matrix: { ...matrix, products: nextProducts, rows: nextRows },
+    updated: true,
+    merged: false,
+    finalKey: candidateKey,
+    materialCode: finalMat,
+    productDescription: finalDesc,
+  };
+}
+
+export function computeMatrixCellOpenAvailMap(
+  matrix: DemandMatrixData | null,
+  cleanedData: CleanedOrderRow[],
+  archive: ArchiveRecord[] = []
+): Map<string, number> {
+  const result = new Map<string, number>();
+  if (!matrix || matrix.isMultiDemand || matrix.rows.length === 0 || cleanedData.length === 0) {
+    return result;
+  }
+
+  const dictOpen = new Map<string, number>();
+  for (const row of cleanedData) {
+    const dr = (row.drCode || '').trim().toUpperCase();
+    const so = (row.salesOrder || '').trim().toUpperCase();
+    const mat = (row.productCode || '').trim().toUpperCase();
+    const desc = ((row.productDescription || '').trim() || mat).toUpperCase();
+    const open = Number(row.openQuantity) || 0;
+    if (dr && open > 0) {
+      const k1 = `${dr}||${so}||${mat}||${desc}`;
+      const k2 = `${dr}||${mat}||${desc}`;
+      dictOpen.set(k1, (dictOpen.get(k1) || 0) + open);
+      dictOpen.set(k2, (dictOpen.get(k2) || 0) + open);
+    }
+  }
+
+  const otherPlanned =
+    archive.length > 0 ? buildPlannedQtyMap(archive, matrix.demandId) : new Map<string, number>();
+
+  const selfDeducted = new Map<string, number>();
+  if (archive.length > 0) {
+    const curId = matrix.demandId.trim().toUpperCase();
+    for (const rec of archive) {
+      if (rec.demandId.trim().toUpperCase() === curId && isArchiveDeducted(rec)) {
+        const k = buildOrderPlanKey(
+          rec.drCode,
+          rec.salesOrder,
+          rec.materialCode,
+          rec.agNo,
+          rec.posCode || '',
+          rec.partyName
+        );
+        if (k) {
+          selfDeducted.set(k, (selfDeducted.get(k) || 0) + (Number(rec.qty) || 0));
+        }
+      }
+    }
+  }
+
+  matrix.rows.forEach((row, rIdx) => {
+    const dr = (row.drCode || '').trim().toUpperCase();
+    const so = (row.salesOrder || '').trim().toUpperCase();
+    if (!dr) return;
+    for (const prod of matrix.products) {
+      const mat = prod.materialCode.trim().toUpperCase();
+      const desc = prod.productDescription.trim().toUpperCase();
+      const k1 = `${dr}||${so}||${mat}||${desc}`;
+      const k2 = `${dr}||${mat}||${desc}`;
+      const rawOpen = dictOpen.has(k1)
+        ? dictOpen.get(k1)!
+        : dictOpen.has(k2)
+        ? dictOpen.get(k2)!
+        : 0;
+      if (rawOpen <= 0) continue;
+
+      const planKey = buildOrderPlanKey(
+        dr,
+        so,
+        mat,
+        row.agNo,
+        row.posCode || '',
+        row.partyName
+      );
+      const alreadyCommittedElsewhere = otherPlanned.get(planKey) || 0;
+      const ownDeductedBack = selfDeducted.get(planKey) || 0;
+      const openAvail = Math.max(0, rawOpen + ownDeductedBack - alreadyCommittedElsewhere);
+      if (openAvail > 0) {
+        result.set(`${rIdx}::${prod.key}`, openAvail);
+      }
+    }
+  });
+
+  return result;
+}
+
+export function pickFifoPartiesForCapacity(params: {
+  candidates: Array<{
+    token: string;
+    drCode: string;
+    posCode?: string;
+    availMt: number;
+    isBlocked?: boolean;
+  }>;
+  targetMt: number;
+  alreadyQueuedTokens: Set<string>;
+}): { tokens: string[]; totalAddedMt: number } {
+  const cap = params.targetMt > 0 ? params.targetMt : 16;
+  const seen = new Set<string>(
+    Array.from(params.alreadyQueuedTokens).map((t) => t.trim().toUpperCase())
+  );
+  const picked: string[] = [];
+  let addedMt = 0;
+
+  for (const cand of params.candidates) {
+    if (cand.isBlocked) continue;
+    const tokUp = cand.token.trim().toUpperCase();
+    const drUp = (cand.drCode || '').trim().toUpperCase();
+    const posUp = (cand.posCode || '').trim().toUpperCase();
+    if (!tokUp) continue;
+    if (seen.has(tokUp) || (drUp && seen.has(drUp)) || (posUp && seen.has(posUp))) {
+      continue;
+    }
+
+    const candMt = Math.max(0, Number(cand.availMt) || 0);
+    if (picked.length > 0 && addedMt + candMt > cap + 0.05) {
+      continue;
+    }
+
+    seen.add(tokUp);
+    if (drUp) seen.add(drUp);
+    if (posUp) seen.add(posUp);
+    picked.push(cand.token.trim());
+    addedMt += candMt;
+
+    if (addedMt >= cap - 0.15) {
+      break;
+    }
+  }
+
+  return {
+    tokens: picked,
+    totalAddedMt: Number(addedMt.toFixed(2)),
+  };
+}
+
+export function parseClipboardQuantityGrid(text: string): Array<Array<number | null>> {
+  if (!text || typeof text !== 'string') return [];
+  const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+  while (rawLines.length > 0 && rawLines[rawLines.length - 1].trim() === '') {
+    rawLines.pop();
+  }
+  if (rawLines.length === 0) return [];
+
+  return rawLines.map((line) =>
+    line.split('\t').map((cell) => {
+      const cleaned = cell.replace(/,/g, '').trim();
+      if (!cleaned) return null;
+      if (!/^-?\d+(\.\d+)?$/.test(cleaned)) return null;
+      const num = Number(cleaned);
+      if (Number.isNaN(num)) return null;
+      return Math.max(0, Math.round(num));
+    })
+  );
+}
+
+
 
 
 

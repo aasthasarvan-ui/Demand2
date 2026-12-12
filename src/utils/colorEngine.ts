@@ -212,6 +212,7 @@ export const SHEET_TAB_COLORS: Record<SheetTabId, string> = {
   loading_sequence: 'rgb(3, 105, 161)',
   freight_ledger: 'rgb(79, 70, 229)',
   master_sheet: 'rgb(67, 56, 202)',
+  self_builder: 'rgb(14, 116, 144)',
   all_merged: 'rgb(0, 139, 139)',
   all_individual: 'rgb(184, 134, 11)',
   cleaned_data: 'rgb(68, 114, 196)',
@@ -234,7 +235,210 @@ export const SHEET_TAB_ARGB: Record<SheetTabId, string> = {
   loading_sequence: 'FF0369A1',
   freight_ledger: 'FF4F46E5',
   master_sheet: 'FF4338CA',
+  self_builder: 'FF0E7490',
   all_merged: 'FF008B8B',
   all_individual: 'FFB8860B',
   cleaned_data: 'FF4472C4',
 };
+
+export interface DistinctBadgeStyle {
+  code: string;
+  shortCode: string;
+  displayLabel: string;
+  bgCss: string;
+  textCss: string;
+  borderCss: string;
+  dotCss: string;
+  rgbFill: [number, number, number];
+  rgbText: [number, number, number];
+  rgbBorder: [number, number, number];
+}
+
+interface PaletteEntry {
+  fill: [number, number, number];
+  text: [number, number, number];
+  border: [number, number, number];
+  dot: [number, number, number];
+}
+
+// High-contrast accessible badge palette for Plant Codes
+const PLANT_BADGE_PALETTE: ReadonlyArray<PaletteEntry> = [
+  { fill: [219, 234, 254], text: [30, 64, 175], border: [147, 197, 253], dot: [37, 99, 235] },   // Blue (P1)
+  { fill: [209, 250, 229], text: [6, 95, 70], border: [110, 231, 183], dot: [5, 150, 105] },     // Emerald (P2)
+  { fill: [243, 232, 255], text: [107, 33, 168], border: [216, 180, 254], dot: [147, 51, 234] }, // Purple (P3)
+  { fill: [255, 228, 230], text: [159, 18, 57], border: [253, 164, 175], dot: [225, 29, 72] },   // Rose (P4)
+  { fill: [254, 243, 199], text: [146, 64, 14], border: [252, 211, 77], dot: [217, 119, 6] },    // Amber (P5)
+  { fill: [207, 250, 254], text: [21, 94, 117], border: [103, 232, 249], dot: [8, 145, 178] },   // Cyan (P6)
+  { fill: [250, 232, 255], text: [134, 25, 143], border: [240, 171, 252], dot: [192, 38, 211] }, // Fuchsia (P7)
+  { fill: [236, 252, 203], text: [63, 98, 18], border: [190, 242, 100], dot: [101, 163, 13] },  // Lime (P8)
+];
+
+// High-contrast accessible badge palette for Distribution Channels (visually distinct from Plant palette)
+const DIST_CH_BADGE_PALETTE: ReadonlyArray<PaletteEntry> = [
+  { fill: [224, 242, 254], text: [7, 89, 133], border: [125, 211, 252], dot: [2, 132, 199] },    // 10 -> Sky Blue
+  { fill: [237, 233, 254], text: [91, 33, 182], border: [196, 181, 253], dot: [124, 58, 237] },  // 20 -> Violet
+  { fill: [204, 251, 241], text: [17, 94, 89], border: [94, 234, 212], dot: [13, 148, 136] },    // 30 -> Teal
+  { fill: [255, 237, 213], text: [154, 52, 18], border: [253, 186, 116], dot: [234, 88, 12] },   // 40 / POS -> Orange
+  { fill: [220, 252, 231], text: [22, 101, 52], border: [134, 239, 172], dot: [22, 163, 74] },   // 50 / Open Market -> Green
+  { fill: [252, 231, 243], text: [157, 23, 77], border: [249, 168, 212], dot: [219, 39, 119] },  // 60 -> Pink
+  { fill: [224, 231, 255], text: [55, 48, 163], border: [165, 180, 252], dot: [79, 70, 229] },   // 70 -> Indigo
+  { fill: [254, 249, 195], text: [133, 77, 14], border: [253, 224, 71], dot: [202, 138, 4] },    // 80 -> Gold
+];
+
+function entryToStyle(
+  code: string,
+  shortCode: string,
+  displayLabel: string,
+  entry: PaletteEntry
+): DistinctBadgeStyle {
+  return {
+    code,
+    shortCode,
+    displayLabel,
+    bgCss: toRgbCss(entry.fill[0], entry.fill[1], entry.fill[2]),
+    textCss: toRgbCss(entry.text[0], entry.text[1], entry.text[2]),
+    borderCss: toRgbCss(entry.border[0], entry.border[1], entry.border[2]),
+    dotCss: toRgbCss(entry.dot[0], entry.dot[1], entry.dot[2]),
+    rgbFill: entry.fill,
+    rgbText: entry.text,
+    rgbBorder: entry.border,
+  };
+}
+
+function stableStringHash(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return h >>> 0;
+}
+
+export function normalizeBadgePlantCode(raw?: string): string {
+  return String(raw ?? '')
+    .trim()
+    .replace(/^(?:P:|P\d+[:·]\s*)/i, '')
+    .trim()
+    .toUpperCase();
+}
+
+export function splitRowPlantCodes(raw?: string): string[] {
+  if (!raw) return [];
+  const parts = String(raw)
+    .split(/[/,;]+/)
+    .map((s) => normalizeBadgePlantCode(s))
+    .filter(Boolean);
+  return Array.from(new Set(parts));
+}
+
+export function normalizeDistChannelCode(raw?: string): string {
+  return String(raw ?? '').trim().toUpperCase();
+}
+
+function preferredDistChannelSlot(code: string): number {
+  const c = code.trim().toUpperCase();
+  if (!c) return 0;
+  if (c === '10' || c === 'STD' || c === 'STANDARD') return 0;
+  if (c === '20' || c === 'INST' || c === 'INSTITUTIONAL') return 1;
+  if (c === '30' || c === 'DEPOT' || c === 'EXPORT') return 2;
+  if (c === '40' || c === 'POS') return 3;
+  if (c === '50' || c === 'OM' || c === 'OPEN MARKET' || c === 'OPEN_MARKET') return 4;
+  if (c === '60' || c === 'SELF' || c === 'SELF PICKUP' || c === 'SELF_PICKUP') return 5;
+  if (c === '70') return 6;
+  if (c === '80') return 7;
+  return stableStringHash(c) % DIST_CH_BADGE_PALETTE.length;
+}
+
+export function getDistributionChannelStyle(rawDistCh?: string): DistinctBadgeStyle | null {
+  const code = normalizeDistChannelCode(rawDistCh);
+  if (!code) return null;
+  const idx = preferredDistChannelSlot(code);
+  const entry = DIST_CH_BADGE_PALETTE[idx];
+  const shortCode = code.length <= 4 ? code : code.slice(0, 4);
+  return entryToStyle(code, shortCode, code, entry);
+}
+
+export function getPlantCodeStyle(rawPlant?: string, explicitIndex?: number): DistinctBadgeStyle | null {
+  const code = normalizeBadgePlantCode(rawPlant);
+  if (!code) return null;
+  const slot =
+    typeof explicitIndex === 'number' && explicitIndex >= 0
+      ? explicitIndex % PLANT_BADGE_PALETTE.length
+      : stableStringHash(code) % PLANT_BADGE_PALETTE.length;
+  const shortCode =
+    typeof explicitIndex === 'number' && explicitIndex >= 0
+      ? `P${explicitIndex + 1}`
+      : `P${(stableStringHash(code) % 9) + 1}`;
+  return entryToStyle(code, shortCode, `${shortCode}·${code}`, PLANT_BADGE_PALETTE[slot]);
+}
+
+export function buildDemandPlantStyleMap(
+  rows: Array<{
+    plantCode?: string;
+    plantCodes?: Record<string, string>;
+    quantities?: Record<string, number>;
+  }>
+): Map<string, DistinctBadgeStyle> {
+  const plants: string[] = [];
+  const seen = new Set<string>();
+  const addPlant = (raw?: string) => {
+    for (const p of splitRowPlantCodes(raw)) {
+      if (p && !seen.has(p)) {
+        seen.add(p);
+        plants.push(p);
+      }
+    }
+  };
+
+  for (const r of rows) {
+    if (r.plantCodes) {
+      for (const [k, rawP] of Object.entries(r.plantCodes)) {
+        const qty = r.quantities ? Number(r.quantities[k]) || 0 : 1;
+        if (qty > 0) addPlant(rawP);
+      }
+    }
+    addPlant(r.plantCode);
+  }
+
+  // Deterministic order by plant code so P1/P2 stay consistent across reorders in a demand
+  const sorted = [...plants].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  const map = new Map<string, DistinctBadgeStyle>();
+  sorted.forEach((plantCode, idx) => {
+    const shortCode = `P${idx + 1}`;
+    const paletteEntry = PLANT_BADGE_PALETTE[idx % PLANT_BADGE_PALETTE.length];
+    map.set(
+      plantCode,
+      entryToStyle(plantCode, shortCode, `${shortCode}·${plantCode}`, paletteEntry)
+    );
+  });
+  return map;
+}
+
+export function buildDemandDistChannelStyleMap(
+  rows: Array<{ distributionChannel?: string }>
+): Map<string, DistinctBadgeStyle> {
+  const dists: string[] = [];
+  const seen = new Set<string>();
+  for (const r of rows) {
+    const code = normalizeDistChannelCode(r.distributionChannel);
+    if (code && !seen.has(code)) {
+      seen.add(code);
+      dists.push(code);
+    }
+  }
+  const map = new Map<string, DistinctBadgeStyle>();
+  const usedSlots = new Set<number>();
+  dists.forEach((code) => {
+    let slot = preferredDistChannelSlot(code);
+    let guard = 0;
+    while (usedSlots.has(slot) && guard < DIST_CH_BADGE_PALETTE.length) {
+      slot = (slot + 1) % DIST_CH_BADGE_PALETTE.length;
+      guard += 1;
+    }
+    usedSlots.add(slot);
+    const shortCode = code.length <= 4 ? code : code.slice(0, 4);
+    map.set(code, entryToStyle(code, shortCode, code, DIST_CH_BADGE_PALETTE[slot]));
+  });
+  return map;
+}
+

@@ -4,6 +4,7 @@ import {
   AgencyRuleStatus,
   ArchiveRecord,
   CleanedOrderRow,
+  DailyPlanVsBillingReport,
   DemandLogisticsMeta,
   DemandMatrixData,
   DispatchChannel,
@@ -7134,8 +7135,231 @@ export function cleanPendingOrdersManual(
   };
 }
 
+export async function exportDailyPlanVsBillingExcel(
+  report: DailyPlanVsBillingReport
+): Promise<void> {
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'GaadiDispatch';
+  wb.created = new Date();
 
+  const dateTag = report.dateFilter || 'ALL_DATES';
+  const ws = wb.addWorksheet('Plan_vs_Billing_Daily');
 
+  ws.mergeCells('A1:P1');
+  const titleCell = ws.getCell('A1');
+  titleCell.value = `DAILY DEMAND PLANNING VS ACTUAL SAP BILLING REPORT — ${
+    report.dateFilter ? report.dateFilter : 'ALL DATES'
+  } (Billing Eff: ${report.billingEfficiencyPct}%)`;
+  titleCell.fill = solidFill('FF1E3A8A');
+  titleCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  titleCell.alignment = { horizontal: 'left', vertical: 'middle' };
+  ws.getRow(1).height = 26;
 
+  const headers = [
+    'SR',
+    'Date / Time',
+    'Demand ID',
+    'Vehicle No',
+    'Colour',
+    'Route',
+    'SAP OBD No',
+    'Status',
+    'Order Bags',
+    'Planned Bags',
+    'Actual Billed Bags',
+    'Variance Bags',
+    'Planned MT',
+    'Kanta Net MT',
+    'Variance Reason',
+    'Variance Note / Variant Short',
+  ];
 
+  const hdrRow = ws.getRow(2);
+  headers.forEach((h, idx) => {
+    const cell = hdrRow.getCell(idx + 1);
+    cell.value = h;
+    cell.fill = NAVY_HEADER_FILL;
+    cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    cell.border = THIN_BORDER;
+  });
+  hdrRow.height = 24;
 
+  report.rows.forEach((r, idx) => {
+    const rowIdx = idx + 3;
+    const row = ws.getRow(rowIdx);
+    const shortSummary =
+      r.variantShortItems.length > 0
+        ? `Short (${r.totalVariantShortBags}b): ${r.variantShortItems
+            .map((v) => `${v.materialCode}(-${v.shortBags}b)`)
+            .join(', ')}`
+        : '';
+    const noteText = [r.varianceNote, shortSummary].filter(Boolean).join(' | ') || '-';
+
+    const vals = [
+      idx + 1,
+      formatDisplayDateTime(r.dateTime),
+      r.demandId,
+      r.vehicleNo,
+      r.colorCode,
+      r.route || 'ALL',
+      r.sapObdNo || '-',
+      r.isPunched ? 'SAP BILLED' : r.status,
+      r.originalOrderBags,
+      r.plannedBags,
+      r.actualBilledBags,
+      r.varianceBags,
+      Number(r.plannedMt.toFixed(2)),
+      Number((r.kantaNetMt || 0).toFixed(2)),
+      r.varianceReason || r.inferredReason || '-',
+      noteText,
+    ];
+
+    vals.forEach((v, cIdx) => {
+      const colNum = cIdx + 1;
+      const cell = row.getCell(colNum);
+      cell.value = v;
+      cell.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: colNum === 4 || colNum === 12,
+        color: {
+          argb:
+            colNum === 12 && r.varianceBags < 0
+              ? 'FFB91C1C'
+              : colNum === 12 && r.varianceBags > 0
+              ? 'FF15803D'
+              : 'FF0F172A',
+        },
+      };
+      cell.border = THIN_BORDER;
+      if (colNum >= 9 && colNum <= 12) {
+        cell.numFmt = '#,##0';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      } else if (colNum === 13 || colNum === 14) {
+        cell.numFmt = '0.00';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      } else if (colNum === 1 || colNum === 5 || colNum === 8) {
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      } else {
+        cell.alignment = { horizontal: 'left', vertical: 'middle', wrapText: colNum === 16 };
+      }
+    });
+  });
+
+  if (report.rows.length > 0) {
+    const sumIdx = report.rows.length + 3;
+    const sumRow = ws.getRow(sumIdx);
+    sumRow.getCell(8).value = 'GRAND TOTAL';
+    sumRow.getCell(9).value = {
+      formula: `SUM(I3:I${sumIdx - 1})`,
+      result: report.totalOriginalOrderBags,
+    };
+    sumRow.getCell(10).value = {
+      formula: `SUM(J3:J${sumIdx - 1})`,
+      result: report.totalPlannedBags,
+    };
+    sumRow.getCell(11).value = {
+      formula: `SUM(K3:K${sumIdx - 1})`,
+      result: report.totalActualBilledBags,
+    };
+    sumRow.getCell(12).value = {
+      formula: `SUM(L3:L${sumIdx - 1})`,
+      result: report.totalVarianceBags,
+    };
+    sumRow.getCell(13).value = {
+      formula: `SUM(M3:M${sumIdx - 1})`,
+      result: Number(report.totalPlannedMt.toFixed(2)),
+    };
+    sumRow.getCell(14).value = {
+      formula: `SUM(N3:N${sumIdx - 1})`,
+      result: Number(report.totalKantaNetMt.toFixed(2)),
+    };
+    for (let c = 1; c <= 16; c++) {
+      const cell = sumRow.getCell(c);
+      cell.fill = solidFill('FFE0E7FF');
+      cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF1E1B4B' } };
+      cell.border = THIN_BORDER;
+      if (c >= 9 && c <= 12) {
+        cell.numFmt = '#,##0';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      } else if (c === 13 || c === 14) {
+        cell.numFmt = '0.00';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      }
+    }
+  }
+
+  applySheetLayoutAndPrint(ws, 'daily_summary', 5, 16);
+
+  const wsSku = wb.addWorksheet('Variant_Short_SKU');
+  wsSku.mergeCells('A1:I1');
+  const skuTitle = wsSku.getCell('A1');
+  skuTitle.value = `DAILY VARIANT / SKU SHORTAGE BREAKDOWN — ${
+    report.dateFilter ? report.dateFilter : 'ALL DATES'
+  }`;
+  skuTitle.fill = solidFill('FF9A3412');
+  skuTitle.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  skuTitle.alignment = { horizontal: 'left', vertical: 'middle' };
+  wsSku.getRow(1).height = 26;
+
+  const skuHeaders = [
+    'SR',
+    'Material Code',
+    'Product Description',
+    'Demands',
+    'Order Bags',
+    'Planned Bags',
+    'Actual Billed',
+    'Short vs Order (Bags)',
+    'FG Available / Status',
+  ];
+  const skuHdrRow = wsSku.getRow(2);
+  skuHeaders.forEach((h, idx) => {
+    const cell = skuHdrRow.getCell(idx + 1);
+    cell.value = h;
+    cell.fill = NAVY_HEADER_FILL;
+    cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+    cell.alignment = { horizontal: 'center', vertical: 'middle' };
+    cell.border = THIN_BORDER;
+  });
+  skuHdrRow.height = 24;
+
+  report.skuShorts.forEach((s, idx) => {
+    const row = wsSku.getRow(idx + 3);
+    const vals = [
+      idx + 1,
+      s.materialCode,
+      s.productDescription,
+      s.demandsCount,
+      s.originalOrderBags,
+      s.plannedBags,
+      s.actualBilledBags,
+      s.shortVsOrderBags,
+      `${s.fgAvailable} bags (${s.statusLabel})`,
+    ];
+    vals.forEach((v, cIdx) => {
+      const colNum = cIdx + 1;
+      const cell = row.getCell(colNum);
+      cell.value = v;
+      cell.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: colNum === 2 || colNum === 8,
+        color: { argb: colNum === 8 && s.shortVsOrderBags > 0 ? 'FFB91C1C' : 'FF0F172A' },
+      };
+      cell.border = THIN_BORDER;
+      if (colNum >= 4 && colNum <= 8) {
+        cell.numFmt = '#,##0';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      } else if (colNum === 1) {
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      } else {
+        cell.alignment = { horizontal: 'left', vertical: 'middle' };
+      }
+    });
+  });
+
+  applySheetLayoutAndPrint(wsSku, 'product_tally', 4, 15);
+  await triggerWorkbookDownload(wb, `Daily_Plan_vs_Billing_${dateTag}.xlsx`);
+}

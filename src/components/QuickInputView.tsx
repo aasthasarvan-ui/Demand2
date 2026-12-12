@@ -2,20 +2,25 @@ import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'r
 import {
   AlertTriangle,
   Archive,
+  Calendar,
   CheckCircle2,
   ClipboardList,
+  Clock,
   Code2,
   DatabaseBackup,
   FilePlus2,
   FileSpreadsheet,
   FolderSearch,
   History,
+  IndianRupee,
+  Layers,
   ListPlus,
   MessageSquare,
   Mic,
   MicOff,
   MinusCircle,
   Package,
+  Pin,
   Play,
   RefreshCw,
   RotateCcw,
@@ -23,11 +28,20 @@ import {
   Save,
   Scale,
   Search,
+  ShieldAlert,
   Sparkles,
   Trash2,
   Truck,
   Upload,
+  X,
+  Zap,
 } from 'lucide-react';
+import {
+  buildDemandPlantStyleMap,
+  getDistributionChannelStyle,
+  getPlantCodeStyle,
+  normalizeBadgePlantCode,
+} from '../utils/colorEngine';
 import { TruckCostOptimizerCard } from './TruckCostOptimizerCard';
 import { AnimatedNumber, TruckLoadGauge } from './VisualEffects';
 import { playSoundFx } from '../utils/soundFx';
@@ -37,26 +51,42 @@ import {
   ArchiveRecord,
   CleanedOrderRow,
   DemandMatrixData,
+  DuplicatePendingGroup,
   FgDeductionMode,
   FgProductionReceipt,
   FgStockItem,
   GateQueueEntry,
   MilkRunTemplate,
   MillPipelineBatch,
+  MultiTruckBatchLine,
   PartyRouteMasterEntry,
   QuickInputTokenDiagnostic,
   QuickPlanMode,
+  ShortNameAliases,
   SkuSubstituteRule,
   VehicleDirectoryEntry,
+  VehicleWarningEntry,
 } from '../types/demand';
+import {
+  detectDuplicatePendingOrders,
+  expandAliasTokensInInput,
+  getMaterialShortLabel,
+  getPartyShortLabel,
+  getVehicleWarning,
+  nextHoldPlaceholderVehicle,
+  parseMultiTruckBatchText,
+} from '../utils/dispatchExtras';
 import {
   buildOrderPlanKey,
   buildPlannedQtyMap,
+  collectAvailableOrderDatesForInput,
   computeOrderAgeDays,
   diagnoseQuickInputTokens,
   extractAgency,
   isPosOrderRow,
   lookupSearchTermStatusInPending,
+  parseUnitWeightKg,
+  pickFifoPartiesForCapacity,
   previewQuickInputDemand,
   routeMatches,
   tokenizeInSequence,
@@ -67,6 +97,7 @@ import {
   CreditAlertInfo,
   detectSameDayDoubleLoads,
   enrichVariantShortagesWithPipeline,
+  findLastTripForVehicle,
   findSmallBagMergers,
   findStockSubstitutes,
   suggestUnderLoadTopupParties,
@@ -84,12 +115,22 @@ interface QuickInputViewProps {
   routeFilter: string;
   planMode: QuickPlanMode;
   posCode: string;
+  selectedOrderDates: string[];
+  quickFreightMode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
+  quickFreightRate: string;
+  defaultQuickFreightMode?: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
+  recentFreightPresets?: Array<{ mode: 'FIXED' | 'PER_BAG' | 'PER_MT'; rate: number }>;
   lastUnmatchedTokens: string[];
   onChangeVehicleNo: (val: string) => void;
   onChangeRawParties: (val: string) => void;
   onChangeRouteFilter: (val: string) => void;
   onChangePlanMode: (mode: QuickPlanMode) => void;
   onChangePosCode: (val: string) => void;
+  onChangeSelectedOrderDates: (dates: string[]) => void;
+  onChangeQuickFreightMode: (mode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT') => void;
+  onChangeQuickFreightRate: (val: string) => void;
+  onChangeDefaultQuickFreightMode?: (mode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT') => void;
+  onRemoveRecentFreightPreset?: (idx: number) => void;
   onOpenManualDemand: (prefillDr?: string) => void;
   onOpenManualExcelUpload: () => void;
   cleanedData: CleanedOrderRow[];
@@ -138,6 +179,24 @@ interface QuickInputViewProps {
   onOpenSapSummary?: (tab: 'routes' | 'summary' | 'mapping') => void;
   isDemoData: boolean;
   onRemoveDemoData: () => void;
+  shortNameAliases?: ShortNameAliases;
+  vehicleWarnings?: Record<string, VehicleWarningEntry>;
+  restoredAutoDraftAt?: string | null;
+  onDismissAutoDraftBanner?: () => void;
+  onBatchMultiTruckGenerate?: (
+    lines: MultiTruckBatchLine[]
+  ) => { createdCount: number; failedTokens: string[] };
+  yesterdayCarryForwardItems?: Array<{
+    demandId: string;
+    vehicleNo: string;
+    colorCode: string;
+    dateIso: string;
+    bags: number;
+    kind: 'POSTPONED' | 'SHORT_CUT';
+    drTokens: string[];
+    reason?: string;
+  }>;
+  onLoadCarryForwardDemand?: (demandId: string) => void;
 }
 
 type SpeechRecognitionResultEventLike = {
@@ -161,12 +220,22 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
   routeFilter,
   planMode,
   posCode,
+  selectedOrderDates,
+  quickFreightMode,
+  quickFreightRate,
+  defaultQuickFreightMode = '',
+  recentFreightPresets = [],
   lastUnmatchedTokens,
   onChangeVehicleNo,
   onChangeRawParties,
   onChangeRouteFilter,
   onChangePlanMode,
   onChangePosCode,
+  onChangeSelectedOrderDates,
+  onChangeQuickFreightMode,
+  onChangeQuickFreightRate,
+  onChangeDefaultQuickFreightMode,
+  onRemoveRecentFreightPreset,
   onOpenManualDemand,
   onOpenManualExcelUpload,
   cleanedData,
@@ -215,6 +284,13 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
   onOpenSapSummary,
   isDemoData,
   onRemoveDemoData,
+  shortNameAliases,
+  vehicleWarnings = {},
+  restoredAutoDraftAt = null,
+  onDismissAutoDraftBanner,
+  onBatchMultiTruckGenerate,
+  yesterdayCarryForwardItems = [],
+  onLoadCarryForwardDemand,
 }) => {
   const [partyPickerSearch, setPartyPickerSearch] = useState('');
   const [sortByOldest, setSortByOldest] = useState(false);
@@ -223,8 +299,23 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
   const [quickCapMt, setQuickCapMt] = useState<number>(16);
   const [quickMaxBags, setQuickMaxBags] = useState<number>(0);
   const [selectedPartyOrder, setSelectedPartyOrder] = useState<string[]>([]);
-  const [voiceField, setVoiceField] = useState<'vehicle' | 'parties' | null>(null);
+  const [voiceField, setVoiceField] = useState<'vehicle' | 'rate' | 'parties' | null>(null);
+  const [showMultiTruckModal, setShowMultiTruckModal] = useState(false);
+  const [multiTruckRawText, setMultiTruckRawText] = useState('');
+  const [multiTruckResultNote, setMultiTruckResultNote] = useState<string | null>(null);
+  const [orderDatePopupEnabled, setOrderDatePopupEnabled] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('gd_order_date_popup_enabled');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [showOrderDatePopup, setShowOrderDatePopup] = useState(false);
+  const [popupDraftDates, setPopupDraftDates] = useState<string[]>([]);
+  const lastAutoDatePopupSigRef = useRef<string>('');
   const vehicleInputRef = useRef<HTMLInputElement | null>(null);
+  const freightRateInputRef = useRef<HTMLInputElement | null>(null);
   const partiesInputRef = useRef<HTMLTextAreaElement | null>(null);
   const voiceRecRef = useRef<SpeechRecognitionInstanceLike | null>(null);
   const deferredRawParties = useDeferredValue(rawParties);
@@ -258,6 +349,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
         partyName: string;
         route: string;
         availQty: number;
+        availMt: number;
         soCount: Set<string>;
         oldestAgeDays: number | null;
       }
@@ -291,6 +383,8 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
 
       if (avail <= 0) continue;
 
+      const unitKg = parseUnitWeightKg(row.productDescription, defaultBagWeightKg).kg;
+      const rowMt = (avail * unitKg) / 1000;
       const ag = extractAgency(row.agency, row.partyName);
       const token = rowIsPos
         ? pos || (dr.startsWith('POS') ? dr : '') || ag || dr
@@ -308,11 +402,13 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
           partyName: row.partyName,
           route: row.route,
           availQty: avail,
+          availMt: rowMt,
           soCount: new Set(so ? [so] : []),
           oldestAgeDays: rowAge,
         });
       } else {
         existing.availQty += avail;
+        existing.availMt += rowMt;
         if (so) existing.soCount.add(so);
         if (
           rowAge !== null &&
@@ -344,7 +440,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       }
       return 0;
     });
-  }, [cleanedData, archive, routeFilter, planMode, agencyRules, sortByOldest]);
+  }, [cleanedData, archive, routeFilter, planMode, agencyRules, sortByOldest, defaultBagWeightKg]);
 
   const typedTokens = useMemo(() => tokenizeInSequence(rawParties), [rawParties]);
   const typedSet = useMemo(
@@ -352,9 +448,108 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
     [typedTokens]
   );
 
+  const expandedRawParties = useMemo(
+    () => (shortNameAliases ? expandAliasTokensInInput(rawParties, shortNameAliases) : rawParties),
+    [rawParties, shortNameAliases]
+  );
+  const expandedDeferredParties = useMemo(
+    () =>
+      shortNameAliases
+        ? expandAliasTokensInInput(deferredRawParties, shortNameAliases)
+        : deferredRawParties,
+    [deferredRawParties, shortNameAliases]
+  );
+  const expandedTypedTokens = useMemo(
+    () => tokenizeInSequence(expandedRawParties),
+    [expandedRawParties]
+  );
+  const expandedTypedSet = useMemo(
+    () => new Set(expandedTypedTokens.map((t) => t.toUpperCase())),
+    [expandedTypedTokens]
+  );
+
+  const availableOrderDates = useMemo(
+    () =>
+      collectAvailableOrderDatesForInput({
+        rawParties: expandedDeferredParties,
+        routeFilter,
+        cleanedData,
+        archive,
+        planMode,
+        posCodeInput: posCode,
+        defaultBagWeightKg,
+      }),
+    [expandedDeferredParties, routeFilter, cleanedData, archive, planMode, posCode, defaultBagWeightKg]
+  );
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gd_order_date_popup_enabled', String(orderDatePopupEnabled));
+    } catch {
+      // ignore storage errors
+    }
+  }, [orderDatePopupEnabled]);
+
+  useEffect(() => {
+    if (selectedOrderDates.length === 0) return;
+    const valid = new Set(availableOrderDates.map((d) => d.dateIso));
+    const filtered = selectedOrderDates.filter((d) => valid.has(d));
+    if (filtered.length !== selectedOrderDates.length) {
+      onChangeSelectedOrderDates(filtered);
+    }
+  }, [availableOrderDates, selectedOrderDates, onChangeSelectedOrderDates]);
+
+  const multiDatePopupSignature = useMemo(() => {
+    if (availableOrderDates.length < 2) return '';
+    return [
+      expandedDeferredParties.trim().toUpperCase(),
+      posCode.trim().toUpperCase(),
+      routeFilter.trim().toUpperCase(),
+      planMode,
+      availableOrderDates.map((d) => `${d.dateIso}:${d.totalBags}`).join(','),
+    ].join('|');
+  }, [availableOrderDates, expandedDeferredParties, posCode, routeFilter, planMode]);
+
+  useEffect(() => {
+    if (!multiDatePopupSignature) {
+      lastAutoDatePopupSigRef.current = '';
+      setShowOrderDatePopup(false);
+      return;
+    }
+    if (!orderDatePopupEnabled) return;
+    if (lastAutoDatePopupSigRef.current === multiDatePopupSignature) return;
+    const timer = window.setTimeout(() => {
+      lastAutoDatePopupSigRef.current = multiDatePopupSignature;
+      setPopupDraftDates(selectedOrderDates);
+      setShowOrderDatePopup(true);
+    }, 650);
+    return () => window.clearTimeout(timer);
+  }, [multiDatePopupSignature, orderDatePopupEnabled, selectedOrderDates]);
+
+  useEffect(() => {
+    if (!showOrderDatePopup) return;
+    const onEsc = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') {
+        ev.stopPropagation();
+        setShowOrderDatePopup(false);
+      }
+    };
+    window.addEventListener('keydown', onEsc, true);
+    return () => window.removeEventListener('keydown', onEsc, true);
+  }, [showOrderDatePopup]);
+
+  const openOrderDatePopupNow = () => {
+    if (availableOrderDates.length === 0) return;
+    if (multiDatePopupSignature) {
+      lastAutoDatePopupSigRef.current = multiDatePopupSignature;
+    }
+    setPopupDraftDates(selectedOrderDates);
+    setShowOrderDatePopup(true);
+  };
+
   const livePreview = useMemo(() => {
     const base = previewQuickInputDemand({
-      rawParties: deferredRawParties,
+      rawParties: expandedDeferredParties,
       routeFilter,
       cleanedData,
       archive,
@@ -363,6 +558,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       fgBaselineAt,
       planMode,
       posCodeInput: posCode,
+      orderDateFilter: selectedOrderDates,
       defaultBagWeightKg,
     });
     if (base.variantBreakdown.length === 0) return base;
@@ -376,7 +572,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       }),
     };
   }, [
-    deferredRawParties,
+    expandedDeferredParties,
     routeFilter,
     cleanedData,
     archive,
@@ -388,20 +584,54 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
     fgBaselineAt,
     planMode,
     posCode,
+    selectedOrderDates,
     defaultBagWeightKg,
   ]);
+
+  const liveEstimatedFreight = useMemo(() => {
+    const rate = Math.max(0, Number(quickFreightRate) || 0);
+    if (rate <= 0 || !quickFreightMode) return 0;
+    if (quickFreightMode === 'FIXED') return Math.round(rate);
+    const mt = livePreview.totalMt || 0;
+    if (mt <= 0) return 0;
+    return quickFreightMode === 'PER_MT'
+      ? Math.round(rate * mt)
+      : Math.round(rate * 20 * mt);
+  }, [quickFreightRate, quickFreightMode, livePreview.totalMt]);
+
+  const previewPlantItems = useMemo(() => {
+    const list = livePreview.plantBreakdown || [];
+    const map = buildDemandPlantStyleMap(list.map((item) => ({ plantCode: item.plantCode })));
+    return list
+      .map((item, idx) => {
+        const key = normalizeBadgePlantCode(item.plantCode);
+        const style = map.get(key) || getPlantCodeStyle(item.plantCode, idx);
+        return style ? { ...item, style } : null;
+      })
+      .filter((x): x is { plantCode: string; qty: number; style: NonNullable<ReturnType<typeof getPlantCodeStyle>> } => x !== null);
+  }, [livePreview.plantBreakdown]);
+
+  const previewDistItems = useMemo(() => {
+    const list = livePreview.distChannelBreakdown || [];
+    return list
+      .map((item) => {
+        const style = getDistributionChannelStyle(item.distChannel);
+        return style ? { ...item, style } : null;
+      })
+      .filter((x): x is { distChannel: string; qty: number; style: NonNullable<ReturnType<typeof getDistributionChannelStyle>> } => x !== null);
+  }, [livePreview.distChannelBreakdown]);
 
   const tokenDiagnostics = useMemo<QuickInputTokenDiagnostic[]>(
     () =>
       diagnoseQuickInputTokens({
-        rawParties: deferredRawParties,
+        rawParties: expandedDeferredParties,
         routeFilter,
         cleanedData,
         archive,
         planMode,
         posCodeInput: posCode,
       }),
-    [deferredRawParties, routeFilter, cleanedData, archive, planMode, posCode]
+    [expandedDeferredParties, routeFilter, cleanedData, archive, planMode, posCode]
   );
 
   const blockedDiagnostics = useMemo<QuickInputTokenDiagnostic[]>(
@@ -413,15 +643,15 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
     const drs: string[] = [];
     for (const ag of unplannedAgencies) {
       if (
-        typedSet.has(ag.token.toUpperCase()) ||
-        typedSet.has(ag.drCode.toUpperCase()) ||
-        (ag.posCode && typedSet.has(ag.posCode.toUpperCase()))
+        expandedTypedSet.has(ag.token.toUpperCase()) ||
+        expandedTypedSet.has(ag.drCode.toUpperCase()) ||
+        (ag.posCode && expandedTypedSet.has(ag.posCode.toUpperCase()))
       ) {
         if (ag.drCode) drs.push(ag.drCode);
       }
     }
     return drs;
-  }, [unplannedAgencies, typedSet]);
+  }, [unplannedAgencies, expandedTypedSet]);
 
   const holdHits = useMemo(
     () =>
@@ -438,7 +668,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
     const hits: CreditAlertInfo[] = [];
     const lookupKeys = [
       ...queuedDrCodes.map((d) => d.trim().toUpperCase()),
-      ...typedTokens.map((t) => t.trim().toUpperCase()),
+      ...expandedTypedTokens.map((t) => t.trim().toUpperCase()),
       posCode.trim().toUpperCase(),
     ].filter(Boolean);
     for (const key of lookupKeys) {
@@ -451,7 +681,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       }
     }
     return hits;
-  }, [creditAlertMap, queuedDrCodes, typedTokens, posCode]);
+  }, [creditAlertMap, queuedDrCodes, expandedTypedTokens, posCode]);
 
   const waitingGateQueue = useMemo(
     () =>
@@ -466,16 +696,43 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
     [queuedDrCodes, archive]
   );
 
+  const duplicatePendingHits = useMemo<DuplicatePendingGroup[]>(() => {
+    const tokensForCheck = [
+      ...expandedTypedTokens,
+      ...(posCode.trim() ? [posCode.trim()] : []),
+    ];
+    if (tokensForCheck.length === 0) return [];
+    return detectDuplicatePendingOrders(cleanedData, archive, tokensForCheck).slice(0, 4);
+  }, [cleanedData, archive, expandedTypedTokens, posCode]);
+
+  const activeVehicleWarning = useMemo(
+    () => getVehicleWarning(vehicleNo, vehicleWarnings),
+    [vehicleNo, vehicleWarnings]
+  );
+
+  const parsedMultiTruckLines = useMemo(
+    () =>
+      showMultiTruckModal
+        ? parseMultiTruckBatchText(multiTruckRawText, archive, defaultQuickFreightMode)
+        : [],
+    [showMultiTruckModal, multiTruckRawText, archive, defaultQuickFreightMode]
+  );
+
+  const aliasExpandPreview = useMemo(() => {
+    if (!shortNameAliases || !rawParties.trim()) return null;
+    return expandedRawParties !== rawParties ? expandedRawParties : null;
+  }, [rawParties, expandedRawParties, shortNameAliases]);
+
   const smallBagMergers = useMemo(() => {
-    if (!routeFilter && typedTokens.length === 0) return [];
+    if (!routeFilter && expandedTypedTokens.length === 0) return [];
     return findSmallBagMergers({
       routeFilter,
-      alreadyTypedTokens: typedSet,
+      alreadyTypedTokens: expandedTypedSet,
       cleanedData,
       archive,
       maxBagsThreshold: 20,
     }).slice(0, 5);
-  }, [routeFilter, typedTokens.length, typedSet, cleanedData, archive]);
+  }, [routeFilter, expandedTypedTokens.length, expandedTypedSet, cleanedData, archive]);
 
   const underLoadTopups = useMemo(() => {
     if (quickCapMt <= 0 || livePreview.totalMt <= 0) return [];
@@ -483,7 +740,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       cleanedData,
       archive,
       excludedDrTokens: [
-        ...typedTokens,
+        ...expandedTypedTokens,
         ...queuedDrCodes,
         posCode.trim(),
       ].filter(Boolean),
@@ -500,7 +757,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
     livePreview.totalMt,
     cleanedData,
     archive,
-    typedTokens,
+    expandedTypedTokens,
     queuedDrCodes,
     posCode,
     routeFilter,
@@ -552,8 +809,8 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
   const liveVehicleSuggestions = useMemo(
     () =>
       vehicleNo.trim()
-        ? filterVehicleSuggestions(knownVehicles, vehicleNo, 5)
-        : knownVehicles.slice(0, 5),
+        ? filterVehicleSuggestions(knownVehicles, vehicleNo, 6)
+        : knownVehicles.slice(0, 8),
     [knownVehicles, vehicleNo]
   );
 
@@ -569,8 +826,8 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
 
   const livePartySuggestions = useMemo(() => {
     if (!tailPartyQuery.trim()) return [];
-    return filterPartySuggestions(knownParties, tailPartyQuery, 6);
-  }, [knownParties, tailPartyQuery]);
+    return filterPartySuggestions(knownParties, tailPartyQuery, 6, shortNameAliases);
+  }, [knownParties, tailPartyQuery, shortNameAliases]);
 
   const metrics = useMemo(() => {
     const totalSapOpen = cleanedData.reduce((s, r) => s + (Number(r.openQuantity) || 0), 0);
@@ -593,6 +850,13 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
     onChangeRawParties(next);
   };
 
+  const syncFreightFromDirectory = (hit?: VehicleDirectoryEntry) => {
+    if (hit && hit.freightRate > 0) {
+      onChangeQuickFreightMode(hit.freightMode || defaultQuickFreightMode);
+      onChangeQuickFreightRate(String(hit.freightRate));
+    }
+  };
+
   const applyFullVehicle = (
     veh: string,
     capMt?: number,
@@ -608,6 +872,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
     const resolvedBags = maxBags && maxBags > 0 ? maxBags : hit?.maxBags || 0;
     if (resolvedCap > 0) setQuickCapMt(resolvedCap);
     if (resolvedBags > 0) setQuickMaxBags(resolvedBags);
+    syncFreightFromDirectory(hit);
     if (!routeFilter.trim() && lastRoute) onChangeRouteFilter(lastRoute);
   };
 
@@ -635,7 +900,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       const dr = (m.drCode || '').trim().toUpperCase();
       const ag = (m.agNo || '').trim().toUpperCase();
       const pos = (m.posCode || '').trim().toUpperCase();
-      if ((dr && typedSet.has(dr)) || (ag && typedSet.has(ag)) || (pos && typedSet.has(pos))) {
+      if ((dr && expandedTypedSet.has(dr)) || (ag && expandedTypedSet.has(ag)) || (pos && expandedTypedSet.has(pos))) {
         return veh === normVeh ? '' : veh;
       }
     }
@@ -652,7 +917,38 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       if (topArchiveVeh) return topArchiveVeh.vehicleNo === normVeh ? '' : topArchiveVeh.vehicleNo;
     }
     return '';
-  }, [partyRouteMaster, knownVehicles, typedSet, routeFilter, vehicleNo]);
+  }, [partyRouteMaster, knownVehicles, expandedTypedSet, routeFilter, vehicleNo]);
+
+  const lastTripMatch = useMemo(() => {
+    const cleanVeh = (vehicleNo || '').trim().toUpperCase().replace(/\s+/g, '');
+    if (cleanVeh.length < 4 || archive.length === 0) return null;
+    return findLastTripForVehicle({
+      vehicleNo: cleanVeh,
+      archive,
+      cleanedData,
+      defaultBagWeightKg,
+    });
+  }, [vehicleNo, archive, cleanedData, defaultBagWeightKg]);
+
+  const handleRepeatLastTrip = () => {
+    if (!lastTripMatch || lastTripMatch.matchingTokens.length === 0) return;
+    if (!routeFilter.trim() && lastTripMatch.lastRoute) {
+      onChangeRouteFilter(lastTripMatch.lastRoute);
+    }
+    const existingTokens = tokenizeInSequence(rawParties);
+    const existingSet = new Set(existingTokens.map((t) => t.toUpperCase()));
+    const freshToAdd = lastTripMatch.matchingTokens.filter(
+      (t) => !existingSet.has(t.toUpperCase())
+    );
+    if (freshToAdd.length > 0) {
+      const base = rawParties.trim();
+      onChangeRawParties(base ? `${base} ${freshToAdd.join(' ')}` : freshToAdd.join(' '));
+    }
+    playSoundFx('scanner_beep');
+    requestAnimationFrame(() => {
+      partiesInputRef.current?.focus();
+    });
+  };
 
   const togglePartyOrder = (token: string) => {
     const clean = token.trim();
@@ -672,7 +968,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
     setSelectedPartyOrder([]);
   };
 
-  const handleToggleVoice = (target: 'vehicle' | 'parties') => {
+  const handleToggleVoice = (target: 'vehicle' | 'rate' | 'parties') => {
     if (voiceField === target) {
       try {
         voiceRecRef.current?.stop();
@@ -717,6 +1013,16 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
           } else {
             onChangeVehicleNo(cleaned);
           }
+          playSoundFx('scanner_beep');
+        } else if (target === 'rate') {
+          const up = transcript.toUpperCase();
+          const numMatch = up.match(/(\d+(?:\.\d+)?)/);
+          if (numMatch?.[1]) {
+            onChangeQuickFreightRate(numMatch[1]);
+          }
+          if (/\b(BAG|BORI|BAGS)\b/.test(up)) onChangeQuickFreightMode('PER_BAG');
+          else if (/\b(MT|TON|TONNE)\b/.test(up)) onChangeQuickFreightMode('PER_MT');
+          else if (/\b(FIX|FIXED|LUMP)\b/.test(up)) onChangeQuickFreightMode('FIXED');
           playSoundFx('scanner_beep');
         } else {
           const normalized = transcript
@@ -775,22 +1081,25 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
         if (ageFilter === 'URGENT' && ag.oldestAgeDays < 4) return false;
       }
       if (!q) return true;
+      const nick = getPartyShortLabel(ag.drCode || ag.token, ag.agNo, shortNameAliases).toLowerCase();
       return (
         ag.token.toLowerCase().includes(q) ||
         ag.agNo.toLowerCase().includes(q) ||
         ag.drCode.toLowerCase().includes(q) ||
         ag.posCode.toLowerCase().includes(q) ||
         ag.partyName.toLowerCase().includes(q) ||
-        ag.route.toLowerCase().includes(q)
+        ag.route.toLowerCase().includes(q) ||
+        (nick && nick.includes(q))
       );
     });
-  }, [unplannedAgencies, ageFilter, deferredPartySearch]);
+  }, [unplannedAgencies, ageFilter, deferredPartySearch, shortNameAliases]);
 
   const searchEmptyDiagnostic = useMemo<QuickInputTokenDiagnostic | null>(() => {
     const q = deferredPartySearch.trim();
     if (!q || visibleUnplannedAgencies.length > 0) return null;
+    const expandedQ = shortNameAliases ? expandAliasTokensInInput(q, shortNameAliases) : q;
     return lookupSearchTermStatusInPending({
-      searchTerm: q,
+      searchTerm: expandedQ,
       cleanedData,
       archive,
       routeFilter,
@@ -799,6 +1108,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
   }, [
     deferredPartySearch,
     visibleUnplannedAgencies.length,
+    shortNameAliases,
     cleanedData,
     archive,
     routeFilter,
@@ -807,7 +1117,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
 
   const remainingToQueue = useMemo(() => {
     const tokens: string[] = [];
-    const seen = new Set<string>(typedSet);
+    const seen = new Set<string>(expandedTypedSet);
     for (const ag of visibleUnplannedAgencies) {
       const upperToken = ag.token.toUpperCase();
       const upperDr = ag.drCode.toUpperCase();
@@ -822,13 +1132,62 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       }
     }
     return tokens;
-  }, [visibleUnplannedAgencies, typedSet]);
+  }, [visibleUnplannedAgencies, expandedTypedSet]);
 
   const handleQueueAllUnplanned = () => {
     if (remainingToQueue.length === 0) return;
     const trimmed = rawParties.trim();
     const joined = remainingToQueue.join(' ');
     onChangeRawParties(trimmed ? `${trimmed} ${joined}` : joined);
+  };
+
+  const effectiveAutoFillCapMt = quickCapMt > 0 ? quickCapMt : 16;
+  const remainingAutoFillBudgetMt = useMemo(
+    () =>
+      Math.max(0, Number((effectiveAutoFillCapMt - (livePreview.totalMt || 0)).toFixed(2))),
+    [effectiveAutoFillCapMt, livePreview.totalMt]
+  );
+
+  const fifoAutoFill = useMemo(() => {
+    if (remainingAutoFillBudgetMt <= 0.1) {
+      return { tokens: [], totalAddedMt: 0 };
+    }
+    const candidates = visibleUnplannedAgencies.map((ag) => {
+      const rule = agencyRules[ag.drCode.toUpperCase()];
+      const cr =
+        creditAlertMap.get(ag.drCode.toUpperCase()) ||
+        creditAlertMap.get(ag.token.toUpperCase());
+      const isHardCreditBlock = Boolean(
+        cr?.creditBlock && !cr.creditBlock.toLowerCase().startsWith('overdue')
+      );
+      return {
+        token: ag.token,
+        drCode: ag.drCode,
+        posCode: ag.posCode,
+        availMt: ag.availMt,
+        isBlocked: rule?.status === 'HOLD' || isHardCreditBlock,
+      };
+    });
+    return pickFifoPartiesForCapacity({
+      candidates,
+      targetMt: remainingAutoFillBudgetMt,
+      alreadyQueuedTokens: typedSet,
+    });
+  }, [
+    visibleUnplannedAgencies,
+    agencyRules,
+    creditAlertMap,
+    remainingAutoFillBudgetMt,
+    typedSet,
+  ]);
+
+  const handleAutoFillTruckFifo = () => {
+    if (fifoAutoFill.tokens.length === 0) return;
+    const trimmed = rawParties.trim();
+    const joined = fifoAutoFill.tokens.join(' ');
+    onChangeRawParties(trimmed ? `${trimmed} ${joined}` : joined);
+    playSoundFx('scanner_beep');
+    partiesInputRef.current?.focus();
   };
 
   const queueAllRef = useRef(handleQueueAllUnplanned);
@@ -842,6 +1201,11 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       } else if (act === 'focus-vehicle') {
         vehicleInputRef.current?.focus();
         vehicleInputRef.current?.select();
+      } else if (act === 'focus-rate') {
+        freightRateInputRef.current?.focus();
+        freightRateInputRef.current?.select();
+      } else if (act === 'focus-parties') {
+        partiesInputRef.current?.focus();
       }
     };
     window.addEventListener('gd-quickinput-action', onQuickAction);
@@ -1035,6 +1399,55 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
         </div>
       )}
 
+      {/* A. Restored Unsaved Draft Banner */}
+      {restoredAutoDraftAt && (
+        <div className="no-print bg-sky-50 border border-sky-200 rounded-lg px-4 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-sky-950">
+          <div className="flex items-center gap-2">
+            <Clock className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+            <span>
+              <strong>Draft Restored:</strong> Pichhla unsaved Quick Input draft automatic recover ho gaya hai (Clear dabane par reset hoga).
+            </span>
+          </div>
+          {onDismissAutoDraftBanner && (
+            <button
+              type="button"
+              onClick={onDismissAutoDraftBanner}
+              className="px-2 py-0.5 text-[11px] font-medium text-sky-800 hover:bg-sky-100 rounded border border-sky-200"
+            >
+              Dismiss
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Carry-Forward / Postponed Demands Priority Strip */}
+      {yesterdayCarryForwardItems.length > 0 && (
+        <div className="no-print bg-amber-50 border border-amber-300 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 font-semibold text-amber-950">
+              <Clock className="w-3.5 h-3.5 text-amber-700" />
+              Carry-Forward Queue ({yesterdayCarryForwardItems.length} demands ·{' '}
+              {yesterdayCarryForwardItems.reduce((s, x) => s + x.bags, 0).toLocaleString()} bags):
+            </span>
+            {yesterdayCarryForwardItems.slice(0, 6).map((item) => (
+              <button
+                key={item.demandId}
+                type="button"
+                onClick={() => onLoadCarryForwardDemand?.(item.demandId)}
+                title={`${item.kind === 'POSTPONED' ? 'Postponed / Hold Truck' : 'Short Cut'} (${item.dateIso}) · Parties: ${item.drTokens.join(', ')}${item.reason ? ` · ${item.reason}` : ''} — Click to assign today's Gaadi`}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-mono-num font-semibold transition-colors"
+              >
+                <span>{item.vehicleNo}</span>
+                <span className="text-amber-700">· {item.bags}b</span>
+              </button>
+            ))}
+          </div>
+          <span className="text-[11px] text-amber-800">
+            Click demand to assign today&apos;s Gaadi &amp; bill
+          </span>
+        </div>
+      )}
+
       {/* Empty Truck Gate Queue Priority Bar (Token #1, #2, #3...) */}
       {waitingGateQueue.length > 0 && (
         <div className="no-print bg-indigo-50/80 border border-indigo-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1146,6 +1559,20 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                     <kbd className="hidden sm:inline px-1 py-0.5 text-[10px] font-mono-num bg-white/80 text-teal-900 border border-teal-300 rounded">
                       Ctrl+Alt+V
                     </kbd>
+                  </button>
+                )}
+                {onBatchMultiTruckGenerate && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMultiTruckResultNote(null);
+                      setShowMultiTruckModal(true);
+                    }}
+                    title="Ek sath 10-20 gaadiyan paste/enter karke saari demands 1 click me generate karein"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap"
+                  >
+                    <Layers className="w-3.5 h-3.5" />
+                    Multi-Truck Pad
                   </button>
                 )}
                 {onOpenWhatsAppParser && (
@@ -1326,6 +1753,57 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                 />
               )}
 
+              {(previewPlantItems.length > 0 || previewDistItems.length > 0) && (
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 pt-1 border-t border-slate-200/70 text-[11px]">
+                  {previewPlantItems.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-slate-500 font-medium">Plants:</span>
+                      {previewPlantItems.map((p) => (
+                        <span
+                          key={p.plantCode}
+                          style={{
+                            backgroundColor: p.style.bgCss,
+                            color: p.style.textCss,
+                            borderColor: p.style.borderCss,
+                          }}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono-num font-semibold text-[10px]"
+                          title={`Plant ${p.plantCode}: ${p.qty.toLocaleString()} units`}
+                        >
+                          <span
+                            style={{ backgroundColor: p.style.dotCss }}
+                            className="w-1.5 h-1.5 rounded-sm shrink-0"
+                          />
+                          {p.style.shortCode}:{p.style.code} · {p.qty.toLocaleString()}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                  {previewDistItems.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-slate-500 font-medium">Dist. Chl:</span>
+                      {previewDistItems.map((d) => (
+                        <span
+                          key={d.distChannel}
+                          style={{
+                            backgroundColor: d.style.bgCss,
+                            color: d.style.textCss,
+                            borderColor: d.style.borderCss,
+                          }}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono-num font-semibold text-[10px]"
+                          title={`Distribution Channel ${d.distChannel}: ${d.qty.toLocaleString()} units`}
+                        >
+                          <span
+                            style={{ backgroundColor: d.style.dotCss }}
+                            className="w-1.5 h-1.5 rounded-sm shrink-0"
+                          />
+                          DC {d.style.code} · {d.qty.toLocaleString()}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
               {holdHits.length > 0 && (
                 <div className="p-2 rounded bg-red-100 border border-red-300 text-[11px] text-red-900 font-medium">
                   <strong>HOLD PARTY ALERT:</strong>{' '}
@@ -1354,6 +1832,18 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                     .slice(0, 3)
                     .map((h) => `${h.drCode} already on ${h.vehicleNo} (${h.qty} bags today)`)
                     .join(' · ')}
+                </div>
+              )}
+
+              {duplicatePendingHits.length > 0 && (
+                <div className="p-2 rounded bg-orange-50 border border-orange-300 text-[11px] text-orange-950 font-medium">
+                  <strong>Duplicate Pending Order Alert ({duplicatePendingHits.length}):</strong>{' '}
+                  {duplicatePendingHits
+                    .map(
+                      (d) =>
+                        `${d.drCode} (${d.materialCode} · ${d.qtyEach}b same qty in ${d.salesOrders.join(', ')})`
+                    )
+                    .join(' | ')}
                 </div>
               )}
 
@@ -1476,6 +1966,14 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                               className={v.isShort ? 'bg-red-50/80 text-red-950' : ''}
                             >
                               <td className="px-2 py-1">
+                                {(() => {
+                                  const matShort = getMaterialShortLabel(v.materialCode, shortNameAliases);
+                                  return matShort ? (
+                                    <span className="inline-block mr-1.5 px-1.5 py-0.2 rounded bg-violet-100 border border-violet-300 text-violet-900 font-mono-num font-bold text-[10px]">
+                                      {matShort}
+                                    </span>
+                                  ) : null;
+                                })()}
                                 <span className="font-medium">{v.productDescription}</span>
                                 <span className="text-slate-400 font-mono-num ml-1.5">
                                   ({v.materialCode})
@@ -1531,8 +2029,8 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-12 gap-3.5 items-start">
+              <div className="xl:col-span-4 min-w-0">
                 <div className="flex items-center justify-between mb-1.5 gap-1">
                   <label
                     htmlFor="gaadi-number"
@@ -1541,6 +2039,20 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                     Gaadi Number
                   </label>
                   <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const ph = nextHoldPlaceholderVehicle(archive);
+                        onChangeVehicleNo(ph);
+                        requestAnimationFrame(() => {
+                          partiesInputRef.current?.focus();
+                        });
+                      }}
+                      title="Jab gaadi confirm na ho ya late ho toh PLAN-HOLD number daal kar demand save karein"
+                      className="px-1.5 py-0.5 text-[10px] font-semibold rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900"
+                    >
+                      Hold Gaadi
+                    </button>
                     {speechSupported && (
                       <button
                         type="button"
@@ -1575,11 +2087,12 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                     const nextVal = e.target.value.toUpperCase();
                     onChangeVehicleNo(nextVal);
                     const hit = vehicleDirectory.find(
-                      (v) => v.vehicleNo.toUpperCase() === nextVal.trim()
+                      (v) => v.vehicleNo.trim().toUpperCase() === nextVal.trim()
                     );
                     if (hit) {
                       if (hit.defaultCapacityMt > 0) setQuickCapMt(hit.defaultCapacityMt);
                       if (hit.maxBags > 0) setQuickMaxBags(hit.maxBags);
+                      syncFreightFromDirectory(hit);
                     }
                   }}
                   onKeyDown={(e) => {
@@ -1594,10 +2107,13 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                         );
                       }
                       requestAnimationFrame(() => {
-                        const partiesEl = partiesInputRef.current;
-                        if (partiesEl) {
-                          partiesEl.focus();
-                          partiesEl.select();
+                        const rateEl = freightRateInputRef.current;
+                        if (rateEl) {
+                          rateEl.focus();
+                          rateEl.select();
+                        } else {
+                          partiesInputRef.current?.focus();
+                          partiesInputRef.current?.select();
                         }
                       });
                     }
@@ -1641,6 +2157,49 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                     ({matchedVehicleEntry.defaultCapacityMt}T)
                   </div>
                 )}
+                {activeVehicleWarning && (
+                  <div
+                    className={`mt-1 px-2 py-1 rounded border text-[10px] font-semibold flex items-center gap-1.5 ${
+                      activeVehicleWarning.level === 'HOLD'
+                        ? 'bg-red-100 border-red-300 text-red-950'
+                        : 'bg-amber-100 border-amber-300 text-amber-950'
+                    }`}
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {activeVehicleWarning.level === 'HOLD' ? 'GAADI HOLD: ' : 'WARNING: '}
+                      {activeVehicleWarning.note}
+                    </span>
+                  </div>
+                )}
+                {lastTripMatch && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[10px]">
+                    {lastTripMatch.matchingTokens.length > 0 ? (
+                      <button
+                        type="button"
+                        onClick={handleRepeatLastTrip}
+                        title={`Repeat ${lastTripMatch.lastColorCode} (${lastTripMatch.lastDemandId}) · Open parties: ${lastTripMatch.matchingTokens.join(', ')}${
+                          lastTripMatch.missingTokens.length > 0
+                            ? ` · Not open today: ${lastTripMatch.missingTokens.join(', ')}`
+                            : ''
+                        }`}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-50 hover:bg-indigo-100 text-indigo-900 border border-indigo-300 font-semibold transition-colors"
+                      >
+                        <History className="w-3 h-3 text-indigo-700 shrink-0" />
+                        <span>
+                          Repeat Last Trip ({lastTripMatch.lastColorCode} ·{' '}
+                          {lastTripMatch.matchingTokens.length}/{lastTripMatch.totalPrevParties} open ·{' '}
+                          {lastTripMatch.totalMatchQty}b / {lastTripMatch.totalMatchMt.toFixed(1)}T)
+                        </span>
+                      </button>
+                    ) : (
+                      <span className="inline-flex items-center gap-1 text-slate-500">
+                        <History className="w-3 h-3" />
+                        Last trip {lastTripMatch.lastColorCode} ({lastTripMatch.totalPrevParties} parties) has 0 open orders today
+                      </span>
+                    )}
+                  </div>
+                )}
                 {liveVehicleSuggestions.length > 0 && (
                   <div className="mt-1.5 flex flex-wrap items-center gap-1">
                     {liveVehicleSuggestions.map((vs) => (
@@ -1682,28 +2241,249 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                 </datalist>
               </div>
 
-              <div>
+              <div className="xl:col-span-4 min-w-0">
+                <div className="flex items-center justify-between mb-1.5 gap-1">
+                  <label
+                    htmlFor="quick-freight-rate"
+                    className="inline-flex items-center gap-1 text-sm font-medium text-slate-700 whitespace-nowrap"
+                  >
+                    <IndianRupee className="w-3.5 h-3.5 text-emerald-700" />
+                    Freight Rate
+                  </label>
+                  <div className="flex items-center gap-1">
+                    {speechSupported && (
+                      <button
+                        type="button"
+                        onClick={() => handleToggleVoice('rate')}
+                        title="Bolkar rate bolein (e.g. '30 bag', '600 mt', '12000 fixed')"
+                        className={`inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold rounded border transition-colors ${
+                          voiceField === 'rate'
+                            ? 'bg-rose-600 text-white border-rose-600'
+                            : 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200'
+                        }`}
+                      >
+                        {voiceField === 'rate' ? (
+                          <MicOff className="w-3 h-3" />
+                        ) : (
+                          <Mic className="w-3 h-3" />
+                        )}
+                        {voiceField === 'rate' ? 'Listening...' : 'Mic'}
+                      </button>
+                    )}
+                    <kbd className="px-1 py-0.2 text-[9px] font-mono-num bg-slate-100 text-slate-500 border border-slate-300 rounded">
+                      Ctrl+Alt+A
+                    </kbd>
+                  </div>
+                </div>
+                <div className="flex items-stretch gap-1.5">
+                  <input
+                    ref={freightRateInputRef}
+                    id="quick-freight-rate"
+                    type="text"
+                    inputMode="decimal"
+                    value={quickFreightRate}
+                    onChange={(e) => {
+                      const cleaned = e.target.value.replace(/[^0-9.]/g, '');
+                      onChangeQuickFreightRate(cleaned);
+                    }}
+                    onKeyDown={(e) => {
+                      if (!e.ctrlKey && !e.metaKey && !e.altKey) {
+                        const ch = e.key.toLowerCase();
+                        if (ch === 'b') {
+                          e.preventDefault();
+                          onChangeQuickFreightMode('PER_BAG');
+                          return;
+                        }
+                        if (ch === 'm') {
+                          e.preventDefault();
+                          onChangeQuickFreightMode('PER_MT');
+                          return;
+                        }
+                        if (ch === 'f') {
+                          e.preventDefault();
+                          onChangeQuickFreightMode('FIXED');
+                          return;
+                        }
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          requestAnimationFrame(() => {
+                            partiesInputRef.current?.focus();
+                          });
+                        }
+                      }
+                    }}
+                    placeholder={
+                      quickFreightMode === 'PER_BAG'
+                        ? '₹/Bag e.g. 30'
+                        : quickFreightMode === 'PER_MT'
+                        ? '₹/MT e.g. 600'
+                        : quickFreightMode === 'FIXED'
+                        ? 'Fixed ₹ e.g. 12000'
+                        : 'Rate + B / M / F'
+                    }
+                    className={`w-28 sm:w-32 px-3 py-2.5 text-sm font-mono-num font-semibold border rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600 ${
+                      Number(quickFreightRate) > 0 && !quickFreightMode
+                        ? 'bg-amber-50 border-amber-500 ring-1 ring-amber-400'
+                        : 'bg-amber-50/40 border-slate-300'
+                    }`}
+                  />
+                  <div className="inline-flex rounded-md border border-slate-300 bg-white overflow-hidden shrink-0">
+                    {(
+                      [
+                        ['PER_BAG', '₹/Bag'],
+                        ['PER_MT', '₹/MT'],
+                        ['FIXED', 'Fixed ₹'],
+                      ] as const
+                    ).map(([modeId, lbl]) => (
+                      <button
+                        key={modeId}
+                        type="button"
+                        onClick={() =>
+                          onChangeQuickFreightMode(quickFreightMode === modeId ? '' : modeId)
+                        }
+                        title={`Select ${lbl} (Shortcut while typing Rate: ${
+                          modeId === 'PER_BAG' ? 'B' : modeId === 'PER_MT' ? 'M' : 'F'
+                        })`}
+                        className={`px-2 py-1.5 text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                          quickFreightMode === modeId
+                            ? 'bg-slate-900 text-white'
+                            : 'text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="mt-1 text-[10px] font-mono-num leading-snug">
+                  {Number(quickFreightRate) > 0 && !quickFreightMode ? (
+                    <span className="font-semibold text-amber-700">
+                      Unit chunein: B = ₹/Bag · M = ₹/MT · F = Fixed ₹
+                    </span>
+                  ) : liveEstimatedFreight > 0 ? (
+                    <span className="font-semibold text-emerald-700">
+                      Est. Freight: ₹{liveEstimatedFreight.toLocaleString()}
+                      {quickFreightMode === 'PER_BAG'
+                        ? ` (25kg ₹${((Number(quickFreightRate) || 0) / 2).toFixed(1).replace(/\.0$/, '')})`
+                        : ''}
+                    </span>
+                  ) : (
+                    <span className="text-slate-500">
+                      Enter in Gaadi → Rate → Enter → DR Code (B/M/F unit)
+                    </span>
+                  )}
+                </div>
+                {(onChangeDefaultQuickFreightMode || recentFreightPresets.length > 0) && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px]">
+                    {onChangeDefaultQuickFreightMode && (
+                      <div
+                        className="inline-flex items-center gap-0.5 bg-slate-100 border border-slate-200 rounded px-1 py-0.5"
+                        title="Pin Default Freight Unit — Clear button dabane par bhi nahi hatega"
+                      >
+                        <Pin className="w-2.5 h-2.5 text-slate-500 mr-0.5 shrink-0" />
+                        <span className="text-slate-600 font-medium mr-0.5">Default:</span>
+                        {(
+                          [
+                            ['', 'Ask'],
+                            ['PER_BAG', 'Bag'],
+                            ['PER_MT', 'MT'],
+                            ['FIXED', 'Fix'],
+                          ] as const
+                        ).map(([modeId, lbl]) => {
+                          const isDefault = defaultQuickFreightMode === modeId;
+                          return (
+                            <button
+                              key={modeId || 'ASK'}
+                              type="button"
+                              onClick={() => onChangeDefaultQuickFreightMode(modeId)}
+                              className={`px-1.5 py-0.5 rounded font-semibold transition-colors ${
+                                isDefault
+                                  ? 'bg-indigo-700 text-white'
+                                  : 'text-slate-600 hover:bg-slate-200/80'
+                              }`}
+                            >
+                              {lbl}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                    {recentFreightPresets.length > 0 && (
+                      <div className="inline-flex flex-wrap items-center gap-1">
+                        <span className="text-slate-400 font-medium ml-0.5">Recent:</span>
+                        {recentFreightPresets.map((preset, idx) => {
+                          const unitLbl =
+                            preset.mode === 'PER_BAG'
+                              ? 'Bag'
+                              : preset.mode === 'PER_MT'
+                              ? 'MT'
+                              : 'Fix';
+                          const isCur =
+                            quickFreightMode === preset.mode &&
+                            Number(quickFreightRate) === preset.rate;
+                          return (
+                            <span
+                              key={`${preset.mode}-${preset.rate}`}
+                              className={`inline-flex items-center rounded border font-mono-num ${
+                                isCur
+                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  onChangeQuickFreightMode(preset.mode);
+                                  onChangeQuickFreightRate(String(preset.rate));
+                                }}
+                                title={`Apply ₹${preset.rate}/${unitLbl}`}
+                                className="px-1.5 py-0.5 font-semibold"
+                              >
+                                ₹{preset.rate}/{unitLbl}
+                              </button>
+                              {onRemoveRecentFreightPreset && (
+                                <button
+                                  type="button"
+                                  onClick={() => onRemoveRecentFreightPreset(idx)}
+                                  title="Remove preset"
+                                  className={`pr-1 pl-0.5 py-0.5 opacity-60 hover:opacity-100 ${
+                                    isCur ? 'text-white' : 'text-slate-500'
+                                  }`}
+                                >
+                                  ×
+                                </button>
+                              )}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              <div className="xl:col-span-2 min-w-0">
                 <label
                   htmlFor="route-filter"
                   className="block text-sm font-medium text-slate-700 mb-1.5"
                 >
                   Route (Optional)
                 </label>
-                <div className="flex gap-2">
+                <div className="flex gap-1.5">
                   <input
                     id="route-filter"
                     type="text"
                     value={routeFilter}
                     onChange={(e) => onChangeRouteFilter(e.target.value)}
-                    placeholder="All routes (or R-1, 1)"
-                    className="w-full px-3.5 py-2.5 text-sm font-mono-num bg-amber-50/40 border border-slate-300 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
+                    placeholder="All routes"
+                    className="w-full min-w-0 px-3 py-2.5 text-sm font-mono-num bg-amber-50/40 border border-slate-300 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
                   />
                   {routesAvailable.length > 0 && (
                     <select
                       aria-label="Pick route"
                       value={routesAvailable.includes(routeFilter) ? routeFilter : ''}
                       onChange={(e) => onChangeRouteFilter(e.target.value)}
-                      className="px-2.5 py-2.5 text-sm border border-slate-300 rounded-md bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                      className="px-2 py-2.5 text-sm border border-slate-300 rounded-md bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
                     >
                       <option value="">All</option>
                       {routesAvailable.map((rt) => (
@@ -1716,20 +2496,30 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                 </div>
               </div>
 
-              <div>
+              <div className="xl:col-span-2 min-w-0">
                 <label
                   htmlFor="pos-code-input"
-                  className="block text-sm font-medium text-slate-700 mb-1.5"
+                  className="block text-sm font-medium text-slate-700 mb-1.5 whitespace-nowrap"
                 >
-                  POS Code (POS / Market)
+                  POS Code (POS)
                 </label>
                 <input
                   id="pos-code-input"
                   type="text"
                   value={posCode}
                   onChange={(e) => onChangePosCode(e.target.value.toUpperCase())}
-                  placeholder="Optional e.g. POS-101"
-                  className={`w-full px-3.5 py-2.5 text-sm font-mono-num uppercase border rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600 ${
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                      e.preventDefault();
+                      if (orderDatePopupEnabled && availableOrderDates.length >= 2) {
+                        openOrderDatePopupNow();
+                      } else {
+                        partiesInputRef.current?.focus();
+                      }
+                    }
+                  }}
+                  placeholder="e.g. POS-101"
+                  className={`w-full px-3 py-2.5 text-sm font-mono-num uppercase border rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600 ${
                     planMode === 'POS'
                       ? 'bg-sky-50 border-sky-400'
                       : 'bg-amber-50/40 border-slate-300'
@@ -1773,12 +2563,30 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
 
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                <label
-                  htmlFor="parties-sequence"
-                  className="block text-sm font-medium text-slate-700"
-                >
-                  Parties (Exact Typed Order)
-                </label>
+                <div className="flex flex-wrap items-center gap-2">
+                  <label
+                    htmlFor="parties-sequence"
+                    className="block text-sm font-medium text-slate-700"
+                  >
+                    Parties (Exact Typed Order)
+                  </label>
+                  <kbd className="px-1 py-0.2 text-[9px] font-mono-num bg-slate-100 text-slate-500 border border-slate-300 rounded">
+                    Ctrl+Alt+Z
+                  </kbd>
+                  <button
+                    type="button"
+                    onClick={() => setOrderDatePopupEnabled((v) => !v)}
+                    title="DR Code / POS Code ke ek se zyada Order Dates hone par Date Selection Popup auto-open ON/OFF karein"
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold rounded border transition-colors whitespace-nowrap ${
+                      orderDatePopupEnabled
+                        ? 'bg-indigo-700 text-white border-indigo-700'
+                        : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Calendar className="w-3 h-3" />
+                    Date Popup: {orderDatePopupEnabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
                 <div className="flex items-center gap-2">
                   {speechSupported && (
                     <button
@@ -1802,6 +2610,20 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                   <span className="text-xs text-slate-500 font-mono-num">
                     {typedTokens.length} {typedTokens.length === 1 ? 'token' : 'tokens'} queued
                   </span>
+                  {rawParties.trim() && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChangeRawParties('');
+                        partiesInputRef.current?.focus();
+                      }}
+                      title="Clear queued party codes"
+                      className="inline-flex items-center gap-1 px-2 py-0.5 text-[10px] font-semibold text-red-700 bg-red-50 hover:bg-red-100 border border-red-200 rounded transition-colors"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                      Clear Parties
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1878,9 +2700,103 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                 rows={3}
                 value={rawParties}
                 onChange={(e) => onChangeRawParties(e.target.value)}
-                placeholder="Type Agency No, DR Code, POS Code, or Sales Order separated by space, comma, or newline (e.g. 81 14 205)"
+                placeholder="Type Agency No, DR Code, POS Code, Nickname, or Sales Order separated by space/comma (e.g. 81 14 205)"
                 className="w-full px-3.5 py-2.5 text-sm font-mono-num bg-amber-50/40 border border-slate-300 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-600 focus:border-blue-600"
               />
+              {aliasExpandPreview && (
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded border border-indigo-200 bg-indigo-50/80 px-2.5 py-1.5 text-[11px]">
+                  <span className="text-indigo-950 font-mono-num truncate">
+                    Nickname Match → <strong>{aliasExpandPreview}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onChangeRawParties(aliasExpandPreview)}
+                    className="px-2 py-0.5 rounded bg-indigo-700 hover:bg-indigo-800 text-white font-semibold text-[10px] shrink-0"
+                  >
+                    Convert to DR Codes
+                  </button>
+                </div>
+              )}
+              {availableOrderDates.length > 0 && (
+                <div
+                  className={`mt-2 rounded-md border px-3 py-2 text-xs ${
+                    availableOrderDates.length >= 2 || selectedOrderDates.length > 0
+                      ? 'bg-indigo-50/80 border-indigo-200'
+                      : 'bg-slate-50 border-slate-200'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 font-semibold text-slate-800">
+                      <Calendar className="w-3.5 h-3.5 text-indigo-700" />
+                      {availableOrderDates.length >= 2
+                        ? `Multiple Order Dates Found (${availableOrderDates.length}) — Date Filter:`
+                        : `Order Date:`}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {availableOrderDates.length >= 2 && (
+                        <button
+                          type="button"
+                          onClick={openOrderDatePopupNow}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-indigo-300 bg-white hover:bg-indigo-100 text-[11px] font-semibold text-indigo-800 transition-colors"
+                        >
+                          <Calendar className="w-3 h-3" />
+                          Choose in Popup
+                        </button>
+                      )}
+                      {selectedOrderDates.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => onChangeSelectedOrderDates([])}
+                          className="text-[11px] font-semibold text-indigo-700 hover:underline"
+                        >
+                          Reset (Include All Dates)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    {availableOrderDates.length >= 2 && (
+                      <button
+                        type="button"
+                        onClick={() => onChangeSelectedOrderDates([])}
+                        className={`px-2 py-1 rounded border text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                          selectedOrderDates.length === 0
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        All Dates ({availableOrderDates.reduce((s, d) => s + d.totalBags, 0)} bags)
+                      </button>
+                    )}
+                    {availableOrderDates.map((dt) => {
+                      const active = selectedOrderDates.includes(dt.dateIso);
+                      return (
+                        <button
+                          key={dt.dateIso}
+                          type="button"
+                          onClick={() => {
+                            if (availableOrderDates.length === 1 && !active) return;
+                            const next = active
+                              ? selectedOrderDates.filter((x) => x !== dt.dateIso)
+                              : [...selectedOrderDates, dt.dateIso];
+                            onChangeSelectedOrderDates(next);
+                          }}
+                          title={`${dt.label}: ${dt.orderCount} SO(s) · ${dt.totalBags} bags · ${dt.totalMt.toFixed(2)} MT`}
+                          className={`px-2 py-1 rounded border text-[11px] font-mono-num font-semibold transition-colors whitespace-nowrap ${
+                            active
+                              ? 'bg-indigo-700 text-white border-indigo-700'
+                              : availableOrderDates.length >= 2
+                              ? 'bg-white text-slate-800 border-indigo-200 hover:bg-indigo-100'
+                              : 'bg-white text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          {dt.label} · {dt.totalBags}b ({dt.totalMt.toFixed(1)}T)
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
               {livePartySuggestions.length > 0 && (
                 <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
                   <span className="font-semibold text-blue-800">
@@ -1916,6 +2832,14 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                       }`}
                     >
                       <span className="font-mono-num font-bold">+ {ps.insertToken}</span>
+                      {(() => {
+                        const nick = getPartyShortLabel(ps.drCode || ps.insertToken, ps.agNo, shortNameAliases);
+                        return nick ? (
+                          <span className="ml-1 px-1 py-0.2 rounded bg-violet-100 border border-violet-300 text-violet-900 font-mono-num font-bold text-[10px]">
+                            {nick}
+                          </span>
+                        ) : null;
+                      })()}
                       {ps.drCode && ps.drCode !== ps.insertToken ? (
                         <span className="font-mono-num text-slate-500"> · {ps.drCode}</span>
                       ) : null}
@@ -2121,6 +3045,20 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                       </kbd>
                     </button>
                   )}
+                  {fifoAutoFill.tokens.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={handleAutoFillTruckFifo}
+                      title={`1-Click Auto-Fill Truck up to ${effectiveAutoFillCapMt} MT in FIFO order (skips HOLD / Credit-Blocked)`}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded transition-colors whitespace-nowrap"
+                    >
+                      <Zap className="w-3.5 h-3.5 text-emerald-700" />
+                      <span>
+                        Auto-Fill {effectiveAutoFillCapMt}T ({fifoAutoFill.tokens.length} · +
+                        {fifoAutoFill.totalAddedMt}T)
+                      </span>
+                    </button>
+                  )}
                   {remainingToQueue.length > 0 && (
                     <button
                       type="button"
@@ -2314,9 +3252,9 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                 <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-md divide-y divide-slate-100">
                   {visibleUnplannedAgencies.map((ag) => {
                     const isQueued =
-                      typedSet.has(ag.token.toUpperCase()) ||
-                      typedSet.has(ag.drCode.toUpperCase()) ||
-                      (ag.posCode ? typedSet.has(ag.posCode.toUpperCase()) : false);
+                      expandedTypedSet.has(ag.token.toUpperCase()) ||
+                      expandedTypedSet.has(ag.drCode.toUpperCase()) ||
+                      (ag.posCode ? expandedTypedSet.has(ag.posCode.toUpperCase()) : false);
                     const rule = agencyRules[ag.drCode.toUpperCase()];
                     const creditInfo =
                       creditAlertMap.get(ag.drCode.toUpperCase()) ||
@@ -2417,6 +3355,18 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                             <span className="truncate font-medium text-slate-800">
                               {ag.partyName}
                             </span>
+                            {(() => {
+                              const nick = getPartyShortLabel(
+                                ag.drCode || ag.token,
+                                ag.agNo,
+                                shortNameAliases
+                              );
+                              return nick ? (
+                                <span className="px-1.5 py-0.5 rounded bg-violet-100 border border-violet-300 text-violet-900 font-semibold text-[10px] shrink-0">
+                                  {nick}
+                                </span>
+                              ) : null;
+                            })()}
                           </div>
                           <div className="flex items-center gap-2.5 shrink-0 font-mono-num">
                             {ag.oldestAgeDays !== null && ag.oldestAgeDays >= 1 && (
@@ -2597,6 +3547,351 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
           </div>
         </section>
       </div>
+
+      {showOrderDatePopup && availableOrderDates.length > 0 && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4 no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Select Order Date"
+        >
+          <div className="bg-white border border-slate-200 rounded-lg shadow-xl max-w-xl w-full max-h-[88vh] flex flex-col overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-slate-200 flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <h2 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                  <Calendar className="w-4 h-4 text-indigo-700 shrink-0" />
+                  Select Order Date(s) — Multiple Dates Found
+                </h2>
+                <p className="text-xs text-slate-500 mt-0.5 truncate">
+                  {posCode.trim() ? `POS: ${posCode.trim()} · ` : ''}
+                  {typedTokens.length > 0 ? `Tokens: ${typedTokens.join(', ')} · ` : ''}
+                  {availableOrderDates.length} dates available
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setOrderDatePopupEnabled((v) => !v)}
+                  className={`px-2 py-1 text-[11px] font-semibold rounded border transition-colors ${
+                    orderDatePopupEnabled
+                      ? 'bg-indigo-700 text-white border-indigo-700'
+                      : 'bg-slate-100 text-slate-700 border-slate-300'
+                  }`}
+                >
+                  Auto-Popup: {orderDatePopupEnabled ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowOrderDatePopup(false)}
+                  className="p-1 text-slate-400 hover:text-slate-700 rounded"
+                  aria-label="Close date selector"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <div className="px-5 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => setPopupDraftDates([])}
+                className={`px-2.5 py-1 rounded border font-semibold transition-colors ${
+                  popupDraftDates.length === 0
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                }`}
+              >
+                All Dates ({availableOrderDates.reduce((s, d) => s + d.totalBags, 0)} bags)
+              </button>
+              {availableOrderDates.length >= 2 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPopupDraftDates([
+                        availableOrderDates[availableOrderDates.length - 1].dateIso,
+                      ])
+                    }
+                    className="px-2.5 py-1 rounded border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-800 font-semibold"
+                  >
+                    Latest Date Only
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPopupDraftDates([availableOrderDates[0].dateIso])}
+                    className="px-2.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold"
+                  >
+                    Oldest Date Only
+                  </button>
+                </>
+              )}
+            </div>
+
+            <div className="p-4 space-y-2.5 overflow-y-auto flex-1">
+              {availableOrderDates.map((dt) => {
+                const checked = popupDraftDates.includes(dt.dateIso);
+                return (
+                  <label
+                    key={dt.dateIso}
+                    className={`block rounded-md border p-3 cursor-pointer transition-colors ${
+                      checked
+                        ? 'bg-indigo-50 border-indigo-500'
+                        : 'bg-white border-slate-200 hover:border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <div className="flex items-start gap-3">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          setPopupDraftDates((prev) =>
+                            prev.includes(dt.dateIso)
+                              ? prev.filter((x) => x !== dt.dateIso)
+                              : [...prev, dt.dateIso]
+                          )
+                        }
+                        className="mt-0.5 w-4 h-4 rounded border-slate-300 text-indigo-700 focus:ring-indigo-600"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-sm font-semibold text-slate-900 font-mono-num">
+                            {dt.label}
+                          </span>
+                          <span className="text-xs font-mono-num font-semibold text-indigo-900">
+                            {dt.orderCount} SO · {dt.totalBags.toLocaleString()} bags ·{' '}
+                            {dt.totalMt.toFixed(2)} MT
+                          </span>
+                        </div>
+                        {dt.partiesSummary && dt.partiesSummary.length > 0 && (
+                          <div className="mt-1.5 space-y-0.5 text-[11px] text-slate-600">
+                            {dt.partiesSummary.slice(0, 6).map((p, idx) => (
+                              <div
+                                key={`${p.drCode}_${p.posCode || ''}_${idx}`}
+                                className="flex items-center justify-between gap-2"
+                              >
+                                <span className="truncate">
+                                  <span className="font-mono-num font-semibold text-slate-800">
+                                    {p.posCode ? `${p.posCode} / ${p.drCode}` : p.drCode}
+                                  </span>{' '}
+                                  · {p.partyName}
+                                </span>
+                                <span className="font-mono-num text-slate-700 shrink-0">
+                                  {p.totalBags}b ({p.totalMt.toFixed(1)}T)
+                                </span>
+                              </div>
+                            ))}
+                            {dt.partiesSummary.length > 6 && (
+                              <div className="text-[10px] text-slate-400">
+                                +{dt.partiesSummary.length - 6} more party lines
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-[11px] text-slate-500">
+                {popupDraftDates.length === 0
+                  ? 'No specific date ticked — All dates will load.'
+                  : `${popupDraftDates.length} date(s) selected`}
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowOrderDatePopup(false)}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-md"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChangeSelectedOrderDates(popupDraftDates);
+                    setShowOrderDatePopup(false);
+                    requestAnimationFrame(() => {
+                      partiesInputRef.current?.focus();
+                    });
+                  }}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md"
+                >
+                  {popupDraftDates.length === 0
+                    ? 'Apply (All Dates)'
+                    : `Apply ${popupDraftDates.length} Selected Date(s)`}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Easy 1 & 2: Fast Multi-Truck Bulk Entry Modal */}
+      {showMultiTruckModal && onBatchMultiTruckGenerate && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4"
+          onClick={() => setShowMultiTruckModal(false)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-lg shadow-2xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[88vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-5 py-3.5 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Layers className="w-4 h-4 text-indigo-700" />
+                  Fast Multi-Truck Hard-Copy Entry Pad
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  Har line par 1 gaadi likhein — Format: <code className="font-mono-num">GaadiNo : DR1 DR2 | Rate Unit</code> ya <code className="font-mono-num">HOLD : DR3 DR4</code>
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowMultiTruckModal(false)}
+                className="p-1 text-slate-500 hover:text-slate-900 rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 overflow-y-auto flex-1">
+              <textarea
+                rows={7}
+                value={multiTruckRawText}
+                onChange={(e) => setMultiTruckRawText(e.target.value)}
+                placeholder={`UP70AB1234 : 81 14 205 | 600 MT\nHR38X9912 : DR105 DR108 | 30 Bag\nHOLD : DR210 DR212`}
+                className="w-full px-3 py-2.5 text-xs font-mono-num border border-slate-300 rounded-md bg-amber-50/30 text-slate-900 focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              />
+
+              {parsedMultiTruckLines.length > 0 && (
+                <div className="border border-slate-200 rounded-md overflow-hidden">
+                  <div className="px-3 py-1.5 bg-slate-100 text-[11px] font-semibold text-slate-700 flex items-center justify-between">
+                    <span>
+                      Preview ({parsedMultiTruckLines.filter((l) => !l.error).length}/
+                      {parsedMultiTruckLines.length} ready)
+                    </span>
+                    <span className="text-slate-500">
+                      HOLD lines automatic PLAN-HOLD banengi
+                    </span>
+                  </div>
+                  <div className="divide-y divide-slate-100 max-h-44 overflow-y-auto text-[11px] font-mono-num">
+                    {parsedMultiTruckLines.map((ln) => {
+                      const expandedParties = shortNameAliases
+                        ? expandAliasTokensInInput(ln.partiesText, shortNameAliases)
+                        : ln.partiesText;
+                      const didExpand =
+                        Boolean(expandedParties) && expandedParties !== ln.partiesText;
+                      return (
+                        <div
+                          key={`${ln.lineNo}_${ln.rawLine}`}
+                          className={`px-3 py-1.5 flex items-center justify-between gap-2 ${
+                            ln.error ? 'bg-red-50 text-red-900' : 'bg-white text-slate-800'
+                          }`}
+                        >
+                          <div className="truncate">
+                            <div>
+                              <span className="font-bold">
+                                #{ln.lineNo} {ln.vehicleNo}
+                              </span>
+                              {ln.isHoldPlaceholder && (
+                                <span className="ml-1.5 text-amber-700 font-semibold">[HOLD]</span>
+                              )}
+                              <span className="mx-1.5 text-slate-400">→</span>
+                              <span>{ln.partiesText || '—'}</span>
+                              {ln.freightRate > 0 && (
+                                <span className="ml-2 text-emerald-700">
+                                  ₹{ln.freightRate}/
+                                  {ln.freightMode === 'PER_BAG'
+                                    ? 'Bag'
+                                    : ln.freightMode === 'PER_MT'
+                                    ? 'MT'
+                                    : 'Fix'}
+                                </span>
+                              )}
+                            </div>
+                            {didExpand && (
+                              <div className="text-[10px] text-violet-700 truncate">
+                                Alias → {expandedParties}
+                              </div>
+                            )}
+                          </div>
+                          <span
+                            className={`shrink-0 ${
+                              ln.error ? 'text-red-700 font-semibold' : 'text-emerald-700'
+                            }`}
+                          >
+                            {ln.error || 'Ready'}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {multiTruckResultNote && (
+                <div className="p-2.5 rounded border border-emerald-300 bg-emerald-50 text-xs text-emerald-950 font-medium">
+                  {multiTruckResultNote}
+                </div>
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setMultiTruckRawText('');
+                  setMultiTruckResultNote(null);
+                }}
+                className="px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 border border-slate-300 bg-white rounded-md"
+              >
+                Clear Text
+              </button>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowMultiTruckModal(false)}
+                  className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded-md"
+                >
+                  Close
+                </button>
+                <button
+                  type="button"
+                  disabled={parsedMultiTruckLines.filter((l) => !l.error).length === 0}
+                  onClick={() => {
+                    const valid = parsedMultiTruckLines.filter((l) => !l.error);
+                    if (valid.length === 0) return;
+                    const res = onBatchMultiTruckGenerate(valid);
+                    if (res.createdCount > 0) {
+                      setMultiTruckResultNote(
+                        `${res.createdCount} Demand(s) generate aur Archive me save ho gayin!${
+                          res.failedTokens.length > 0
+                            ? ` Failed: ${res.failedTokens.join(', ')}`
+                            : ''
+                        }`
+                      );
+                      if (res.failedTokens.length === 0) {
+                        setMultiTruckRawText('');
+                      }
+                    } else {
+                      setMultiTruckResultNote(
+                        `Koi demand generate nahi ho saki — check DR/AG codes (${res.failedTokens.join(', ')}).`
+                      );
+                    }
+                  }}
+                  className="px-4 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-40 rounded-md"
+                >
+                  Generate All ({parsedMultiTruckLines.filter((l) => !l.error).length}) Demands
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

@@ -1,5 +1,6 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   Database,
   Download,
@@ -7,6 +8,8 @@ import {
   Plus,
   RefreshCw,
   Search,
+  ShieldAlert,
+  Tag,
   Trash2,
   Truck,
   Upload,
@@ -21,12 +24,18 @@ import {
   DemandLogisticsMeta,
   DispatchChannel,
   PartyRouteMasterEntry,
+  ShortNameAliases,
   VehicleDirectoryEntry,
+  VehicleWarningEntry,
 } from '../types/demand';
 import {
   buildSyncedPartyMasterEntries,
   buildSyncedVehicleDirectoryEntries,
 } from '../utils/partyVehicleCatalog';
+import {
+  getVehicleWarning,
+  normalizeVehicleWarningKey,
+} from '../utils/dispatchExtras';
 import { exportMasterSheetExcel, parseMasterSheetImportFile } from '../utils/excelIO';
 import { CopyableValue } from './CopyableValue';
 
@@ -37,6 +46,12 @@ interface MasterSheetViewProps {
   archive: ArchiveRecord[];
   agencyRules: Record<string, AgencyRule>;
   demandMeta: Record<string, DemandLogisticsMeta>;
+  shortNameAliases?: ShortNameAliases;
+  vehicleWarnings?: Record<string, VehicleWarningEntry>;
+  onSaveShortNameAliases?: (next: ShortNameAliases) => void;
+  onAutoGenerateAliases?: (scope: 'missing' | 'all' | 'materials_all' | 'parties_all') => void;
+  onDeleteShortNameAlias?: (kind: 'materials' | 'parties', key: string) => void;
+  onSaveVehicleWarnings?: (next: Record<string, VehicleWarningEntry>) => void;
   onSaveVehicleDirectory: (entries: VehicleDirectoryEntry[]) => void;
   onSavePartyRouteMaster: (entries: PartyRouteMasterEntry[]) => void;
   onQueuePartyInQuickInput?: (tokens: string, vehicleNo?: string) => void;
@@ -54,15 +69,29 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
   archive,
   agencyRules,
   demandMeta,
+  shortNameAliases = { materials: {}, parties: {} },
+  vehicleWarnings = {},
+  onSaveShortNameAliases,
+  onAutoGenerateAliases,
+  onDeleteShortNameAlias,
+  onSaveVehicleWarnings,
   onSaveVehicleDirectory,
   onSavePartyRouteMaster,
   onQueuePartyInQuickInput,
   onToast,
 }) => {
-  const [subTab, setSubTab] = useState<'vehicles' | 'parties'>('parties');
+  const [subTab, setSubTab] = useState<'vehicles' | 'parties' | 'aliases'>('parties');
   const [search, setSearch] = useState('');
   const [routeFilter, setRouteFilter] = useState('ALL');
   const importRef = useRef<HTMLInputElement | null>(null);
+
+  // Alias & Vehicle Warning form states
+  const [aliasMatCode, setAliasMatCode] = useState('');
+  const [aliasMatShort, setAliasMatShort] = useState('');
+  const [aliasPartyKey, setAliasPartyKey] = useState('');
+  const [aliasPartyShort, setAliasPartyShort] = useState('');
+  const [vehWarnLevel, setVehWarnLevel] = useState<'' | 'WARN' | 'HOLD'>('');
+  const [vehWarnNote, setVehWarnNote] = useState('');
 
   // Vehicle form state
   const [editVehId, setEditVehId] = useState<string | null>(null);
@@ -134,6 +163,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
     setVehMaxBags('');
     setVehFreightMode('FIXED');
     setVehFreightRate('');
+    setVehWarnLevel('');
+    setVehWarnNote('');
   };
 
   const resetPartyForm = () => {
@@ -148,6 +179,46 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
     setPStatus('NORMAL');
     setPCreditNote('');
   };
+
+  const knownMaterials = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of cleanedData) {
+      const mc = (r.productCode || '').trim().toUpperCase();
+      if (mc && !map.has(mc)) map.set(mc, r.productDescription || '');
+    }
+    for (const r of archive) {
+      const mc = (r.materialCode || '').trim().toUpperCase();
+      if (mc && !map.has(mc)) map.set(mc, r.productDescription || '');
+    }
+    return Array.from(map.entries())
+      .map(([materialCode, description]) => ({ materialCode, description }))
+      .sort((a, b) => a.materialCode.localeCompare(b.materialCode));
+  }, [cleanedData, archive]);
+
+  const knownMaterialDescMap = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const item of knownMaterials) m.set(item.materialCode, item.description);
+    return m;
+  }, [knownMaterials]);
+
+  const knownPartyInfoMap = useMemo(() => {
+    const m = new Map<string, { partyName: string; route: string; agNo: string }>();
+    const upsert = (dr?: string, ag?: string, name?: string, route?: string) => {
+      const k1 = (dr || '').trim().toUpperCase();
+      const k2 = (ag || '').trim().toUpperCase();
+      const payload = {
+        partyName: String(name || '').trim(),
+        route: String(route || '').trim(),
+        agNo: k2,
+      };
+      if (k1 && (!m.has(k1) || (!m.get(k1)!.partyName && payload.partyName))) m.set(k1, payload);
+      if (k2 && (!m.has(k2) || (!m.get(k2)!.partyName && payload.partyName))) m.set(k2, payload);
+    };
+    for (const p of partyRouteMaster) upsert(p.drCode, p.agNo, p.partyName, p.route);
+    for (const r of cleanedData) upsert(r.drCode, r.agency, r.partyName, r.route);
+    for (const r of archive) upsert(r.drCode, r.agNo, r.partyName, r.route);
+    return m;
+  }, [partyRouteMaster, cleanedData, archive]);
 
   const handleSaveVehicle = (e: React.FormEvent) => {
     e.preventDefault();
@@ -170,6 +241,21 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
     onSaveVehicleDirectory(
       [entry, ...withoutDup].sort((a, b) => a.vehicleNo.localeCompare(b.vehicleNo))
     );
+    if (onSaveVehicleWarnings) {
+      const wKey = normalizeVehicleWarningKey(cleanVeh);
+      const nextWarnings = { ...vehicleWarnings };
+      if (vehWarnLevel) {
+        nextWarnings[wKey] = {
+          vehicleNo: cleanVeh,
+          level: vehWarnLevel,
+          note: vehWarnNote.trim() || (vehWarnLevel === 'HOLD' ? 'Hold / Blocked' : 'Driver Warning'),
+          updatedAtIso: new Date().toISOString(),
+        };
+      } else {
+        delete nextWarnings[wKey];
+      }
+      onSaveVehicleWarnings(nextWarnings);
+    }
     onToast?.('success', 'Vehicle Master Saved', `${cleanVeh} saved in Vehicle Master.`);
     resetVehicleForm();
   };
@@ -358,6 +444,21 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
             <Truck className="w-3.5 h-3.5" />
             Vehicle Master ({vehicleDirectory.length})
           </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('aliases')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
+              subTab === 'aliases'
+                ? 'bg-white text-indigo-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Tag className="w-3.5 h-3.5" />
+            Short Names / Nicknames (
+            {Object.keys(shortNameAliases.materials || {}).length +
+              Object.keys(shortNameAliases.parties || {}).length}
+            )
+          </button>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -385,6 +486,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
               placeholder={
                 subTab === 'parties'
                   ? 'Search DR, AG No, Party, Route, Gaadi...'
+                  : subTab === 'aliases'
+                  ? 'Search Short Code, Material, DR...'
                   : 'Search Gaadi No, Transporter, Driver...'
               }
               className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-64 focus:outline-none focus:ring-2 focus:ring-indigo-600"
@@ -769,6 +872,41 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                 </button>
               </div>
             </div>
+            {onSaveVehicleWarnings && (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-200">
+                <div>
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Gaadi Alert / Driver Flag
+                  </label>
+                  <select
+                    value={vehWarnLevel}
+                    onChange={(e) => setVehWarnLevel(e.target.value as '' | 'WARN' | 'HOLD')}
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                  >
+                    <option value="">CLEAR (No Warning)</option>
+                    <option value="WARN">WARN (Show Alert in Quick Input)</option>
+                    <option value="HOLD">HOLD / STOP (Strong Red Block Alert)</option>
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                    Warning / Driver Note
+                  </label>
+                  <input
+                    type="text"
+                    disabled={!vehWarnLevel}
+                    value={vehWarnNote}
+                    onChange={(e) => setVehWarnNote(e.target.value)}
+                    placeholder={
+                      vehWarnLevel
+                        ? 'e.g. Old payment pending / Driver refuses 25kg bags'
+                        : 'Select WARN or HOLD to add a note'
+                    }
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded disabled:bg-slate-100"
+                  />
+                </div>
+              </div>
+            )}
           </form>
 
           <div className="print-bw bg-white border border-slate-200 rounded-lg overflow-x-auto">
@@ -783,19 +921,31 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                   <th className="py-2 px-2.5 text-right border-r border-white/15">Cap (MT)</th>
                   <th className="py-2 px-2.5 text-right border-r border-white/15">Max Bags</th>
                   <th className="py-2 px-2.5 text-right border-r border-white/15">Freight Rate</th>
+                  <th className="py-2 px-2.5 text-left border-r border-white/15">Flag</th>
                   <th className="no-print py-2 px-2.5 text-center">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {filteredVehicles.length === 0 ? (
                   <tr>
-                    <td colSpan={9} className="py-8 text-center text-slate-500">
+                    <td colSpan={10} className="py-8 text-center text-slate-500">
                       Vehicle master khaali hai — upar <strong>&ldquo;Sync from Pending &amp; Archive&rdquo;</strong> dabayein ya naya gaadi add karein.
                     </td>
                   </tr>
                 ) : (
-                  filteredVehicles.map((v, idx) => (
-                    <tr key={v.id} className="hover:bg-slate-50">
+                  filteredVehicles.map((v, idx) => {
+                    const vw = getVehicleWarning(v.vehicleNo, vehicleWarnings);
+                    return (
+                    <tr
+                      key={v.id}
+                      className={
+                        vw?.level === 'HOLD'
+                          ? 'bg-red-50/70 hover:bg-red-50'
+                          : vw?.level === 'WARN'
+                          ? 'bg-amber-50/70 hover:bg-amber-50'
+                          : 'hover:bg-slate-50'
+                      }
+                    >
                       <td className="py-1.5 px-2.5 text-center font-mono-num text-slate-500">{idx + 1}</td>
                       <td className="py-1.5 px-2.5 font-mono-num font-bold text-slate-900 whitespace-nowrap">
                         <CopyableValue value={v.vehicleNo} label="Vehicle No" />
@@ -818,8 +968,56 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                             : `₹${v.freightRate.toLocaleString('en-IN')} (Fixed)`
                           : '—'}
                       </td>
+                      <td className="py-1.5 px-2.5">
+                        {vw ? (
+                          <span
+                            title={vw.note}
+                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                              vw.level === 'HOLD'
+                                ? 'bg-red-600 text-white'
+                                : 'bg-amber-200 text-amber-950'
+                            }`}
+                          >
+                            <AlertTriangle className="w-2.5 h-2.5" />
+                            {vw.level}
+                            {vw.note ? ` · ${vw.note}` : ''}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">OK</span>
+                        )}
+                      </td>
                       <td className="no-print py-1.5 px-2.5 text-center whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
+                          {onSaveVehicleWarnings && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const key = normalizeVehicleWarningKey(v.vehicleNo);
+                                const next = { ...vehicleWarnings };
+                                if (!vw) {
+                                  next[key] = {
+                                    vehicleNo: v.vehicleNo,
+                                    level: 'WARN',
+                                    note: 'Check driver / vehicle before loading',
+                                    updatedAtIso: new Date().toISOString(),
+                                  };
+                                } else if (vw.level === 'WARN') {
+                                  next[key] = {
+                                    ...vw,
+                                    level: 'HOLD',
+                                    updatedAtIso: new Date().toISOString(),
+                                  };
+                                } else {
+                                  delete next[key];
+                                }
+                                onSaveVehicleWarnings(next);
+                              }}
+                              title="Cycle Gaadi Warning: OK → WARN → HOLD → OK"
+                              className="p-1 text-amber-700 hover:bg-amber-50 rounded"
+                            >
+                              <ShieldAlert className="w-3.5 h-3.5" />
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => {
@@ -832,6 +1030,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                               setVehMaxBags(v.maxBags ? String(v.maxBags) : '');
                               setVehFreightMode(v.freightMode);
                               setVehFreightRate(v.freightRate ? String(v.freightRate) : '');
+                              setVehWarnLevel(vw?.level || '');
+                              setVehWarnNote(vw?.note || '');
                             }}
                             title="Edit Vehicle"
                             className="p-1 text-blue-700 hover:bg-blue-50 rounded"
@@ -851,10 +1051,373 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                         </div>
                       </td>
                     </tr>
-                  ))
+                  );
+                  })
                 )}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 3: SHORT NAMES & NICKNAMES (#2) */}
+      {subTab === 'aliases' && (
+        <div className="space-y-4 text-xs">
+          {onAutoGenerateAliases && (
+            <div className="bg-violet-50 border border-violet-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="font-bold text-violet-950 text-sm">
+                  Auto Easy &amp; 100% Unique Short Names Active
+                </div>
+                <p className="text-[11px] text-violet-800 mt-0.5">
+                  Nayi pending sheet ya party aate hi memorable, 1-token aur bilkul unique short codes apne-aap ban jaate hain. Zaroorat ho to kisi bhi code ko Edit ya Regenerate kar sakte hain.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onAutoGenerateAliases('missing')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-violet-950 bg-white border border-violet-300 hover:bg-violet-100 rounded-md"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Fill Missing Auto Codes
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onAutoGenerateAliases('all')}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-violet-700 hover:bg-violet-800 rounded-md"
+                >
+                  <Tag className="w-3.5 h-3.5" />
+                  Regenerate All Easy &amp; Unique
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          {/* Material Short Codes */}
+          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Material Code Short Names ({Object.keys(shortNameAliases.materials || {}).length})
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Har SAP Material ke liye yaad rehne wala unique short tag (e.g. GCF50, MPP50) — Demand View, Quick Input aur Print/80mm Slip mein dikhta hai.
+                </p>
+              </div>
+              {onAutoGenerateAliases && (
+                <button
+                  type="button"
+                  onClick={() => onAutoGenerateAliases('materials_all')}
+                  className="px-2 py-1 text-[11px] font-semibold text-violet-900 bg-violet-50 border border-violet-300 hover:bg-violet-100 rounded whitespace-nowrap"
+                >
+                  Auto-Refresh Materials
+                </button>
+              )}
+            </div>
+            <datalist id="ms-known-materials">
+              {knownMaterials.map((m) => (
+                <option key={m.materialCode} value={m.materialCode}>
+                  {m.description}
+                </option>
+              ))}
+            </datalist>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!onSaveShortNameAliases) return;
+                const mc = aliasMatCode.trim().toUpperCase();
+                const lbl = aliasMatShort.trim().toUpperCase().replace(/\s+/g, '');
+                if (!mc || !lbl) return;
+                const conflict = Object.entries(shortNameAliases.materials || {}).find(
+                  ([k, v]) => k.toUpperCase() !== mc && v.trim().toUpperCase() === lbl
+                );
+                if (conflict) {
+                  onToast?.(
+                    'warning',
+                    'Duplicate Material Short Tag',
+                    `${lbl} pehle se ${conflict[0]} ke liye use ho raha hai — unique tag dein.`
+                  );
+                  return;
+                }
+                onSaveShortNameAliases({
+                  ...shortNameAliases,
+                  materials: {
+                    ...(shortNameAliases.materials || {}),
+                    [mc]: lbl,
+                  },
+                });
+                onToast?.('success', 'Material Short Name Saved', `${mc} → ${lbl}`);
+                setAliasMatCode('');
+                setAliasMatShort('');
+              }}
+              className="flex flex-wrap items-end gap-2"
+            >
+              <div className="flex-1 min-w-[140px]">
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Material Code</label>
+                <input
+                  type="text"
+                  list="ms-known-materials"
+                  value={aliasMatCode}
+                  onChange={(e) => setAliasMatCode(e.target.value.toUpperCase())}
+                  placeholder="e.g. 10004521"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num uppercase"
+                />
+              </div>
+              <div className="w-32">
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Short Tag</label>
+                <input
+                  type="text"
+                  value={aliasMatShort}
+                  onChange={(e) => setAliasMatShort(e.target.value.toUpperCase())}
+                  placeholder="e.g. GCF50"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num uppercase"
+                />
+              </div>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 px-3 py-1.5 font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Save
+              </button>
+            </form>
+
+            <div className="border border-slate-200 rounded divide-y divide-slate-100 max-h-80 overflow-y-auto">
+              {Object.entries(shortNameAliases.materials || {})
+                .filter(([mc, lbl]) => {
+                  const q = search.trim().toLowerCase();
+                  const desc = (knownMaterialDescMap.get(mc) || '').toLowerCase();
+                  return (
+                    !q ||
+                    mc.toLowerCase().includes(q) ||
+                    lbl.toLowerCase().includes(q) ||
+                    desc.includes(q)
+                  );
+                })
+                .map(([mc, lbl]) => {
+                  const desc = knownMaterialDescMap.get(mc) || '';
+                  return (
+                    <div key={mc} className="px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-slate-50">
+                      <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                        <span className="px-1.5 py-0.5 rounded bg-violet-100 border border-violet-300 text-violet-900 font-mono-num font-bold shrink-0">
+                          {lbl}
+                        </span>
+                        <span className="text-slate-400 shrink-0">→</span>
+                        <span className="font-mono-num font-semibold text-slate-900 shrink-0">{mc}</span>
+                        {desc && (
+                          <span className="text-[11px] text-slate-500 truncate max-w-[220px]" title={desc}>
+                            · {desc}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          title="Edit Short Tag"
+                          onClick={() => {
+                            setAliasMatCode(mc);
+                            setAliasMatShort(lbl);
+                          }}
+                          className="p-1 text-blue-700 hover:bg-blue-50 rounded"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        {(onDeleteShortNameAlias || onSaveShortNameAliases) && (
+                          <button
+                            type="button"
+                            title="Delete Short Tag"
+                            onClick={() => {
+                              if (onDeleteShortNameAlias) {
+                                onDeleteShortNameAlias('materials', mc);
+                              } else if (onSaveShortNameAliases) {
+                                const nextMats = { ...(shortNameAliases.materials || {}) };
+                                delete nextMats[mc];
+                                onSaveShortNameAliases({ ...shortNameAliases, materials: nextMats });
+                              }
+                            }}
+                            className="p-1 text-red-700 hover:bg-red-50 rounded"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              {Object.keys(shortNameAliases.materials || {}).length === 0 && (
+                <div className="p-6 text-center text-slate-400">
+                  Koi Material Short Name abhi save nahi hai.
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Party / DR Nicknames */}
+          <div className="bg-white border border-slate-200 rounded-lg p-4 space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-sm font-bold text-slate-900">
+                  Party / Dealer Nicknames ({Object.keys(shortNameAliases.parties || {}).length})
+                </h2>
+                <p className="text-[11px] text-slate-500">
+                  Quick Input mein direct unique nickname (e.g. SHIVA, KISAN) type karein — live preview, suggestions aur demand generation sab automatic resolve honge.
+                </p>
+              </div>
+              {onAutoGenerateAliases && (
+                <button
+                  type="button"
+                  onClick={() => onAutoGenerateAliases('parties_all')}
+                  className="px-2 py-1 text-[11px] font-semibold text-violet-900 bg-violet-50 border border-violet-300 hover:bg-violet-100 rounded whitespace-nowrap"
+                >
+                  Auto-Refresh Parties
+                </button>
+              )}
+            </div>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!onSaveShortNameAliases) return;
+                const pk = aliasPartyKey.trim().toUpperCase();
+                const nick = aliasPartyShort.trim().toUpperCase().replace(/\s+/g, '');
+                if (!pk || !nick) return;
+                if (/^(?:DR|AG|POS|SO|CLR)?\d+$/.test(nick)) {
+                  onToast?.(
+                    'warning',
+                    'Invalid Nickname',
+                    'Nickname mein kam se kam 1 alphabet hona chahiye aur pure DR/AG number jaisa nahi hona chahiye.'
+                  );
+                  return;
+                }
+                const conflict = Object.entries(shortNameAliases.parties || {}).find(
+                  ([k, v]) => k.toUpperCase() !== pk && v.trim().toUpperCase().replace(/\s+/g, '') === nick
+                );
+                if (conflict) {
+                  onToast?.(
+                    'warning',
+                    'Duplicate Party Nickname',
+                    `${nick} pehle se ${conflict[0]} ke liye set hai — unique nickname dein.`
+                  );
+                  return;
+                }
+                onSaveShortNameAliases({
+                  ...shortNameAliases,
+                  parties: {
+                    ...(shortNameAliases.parties || {}),
+                    [pk]: nick,
+                  },
+                });
+                onToast?.('success', 'Party Nickname Saved', `${pk} → ${nick}`);
+                setAliasPartyKey('');
+                setAliasPartyShort('');
+              }}
+              className="flex flex-wrap items-end gap-2"
+            >
+              <div className="w-36">
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">DR Code / AG No</label>
+                <input
+                  type="text"
+                  value={aliasPartyKey}
+                  onChange={(e) => setAliasPartyKey(e.target.value.toUpperCase())}
+                  placeholder="e.g. DR1045"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num uppercase"
+                />
+              </div>
+              <div className="flex-1 min-w-[140px]">
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Unique Nickname</label>
+                <input
+                  type="text"
+                  value={aliasPartyShort}
+                  onChange={(e) => setAliasPartyShort(e.target.value.toUpperCase())}
+                  placeholder="e.g. KISAN"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded uppercase font-mono-num"
+                />
+              </div>
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 px-3 py-1.5 font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Save
+              </button>
+            </form>
+
+            <div className="border border-slate-200 rounded divide-y divide-slate-100 max-h-80 overflow-y-auto">
+              {Object.entries(shortNameAliases.parties || {})
+                .filter(([pk, nick]) => {
+                  const q = search.trim().toLowerCase();
+                  const info = knownPartyInfoMap.get(pk);
+                  const pname = (info?.partyName || '').toLowerCase();
+                  const proute = (info?.route || '').toLowerCase();
+                  return (
+                    !q ||
+                    pk.toLowerCase().includes(q) ||
+                    nick.toLowerCase().includes(q) ||
+                    pname.includes(q) ||
+                    proute.includes(q)
+                  );
+                })
+                .map(([pk, nick]) => {
+                  const info = knownPartyInfoMap.get(pk);
+                  return (
+                    <div key={pk} className="px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-slate-50">
+                      <div className="min-w-0 flex items-center gap-2 flex-wrap">
+                        <span className="px-1.5 py-0.5 rounded bg-violet-100 border border-violet-300 text-violet-900 font-mono-num font-bold shrink-0">
+                          {nick}
+                        </span>
+                        <span className="text-slate-400 shrink-0">↔</span>
+                        <span className="font-mono-num font-semibold text-slate-900 shrink-0">{pk}</span>
+                        {info?.partyName && (
+                          <span className="text-[11px] text-slate-600 truncate max-w-[200px]" title={info.partyName}>
+                            · {info.partyName}
+                          </span>
+                        )}
+                        {info?.route && (
+                          <span className="text-[10px] text-slate-400 shrink-0">({info.route})</span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          title="Edit Nickname"
+                          onClick={() => {
+                            setAliasPartyKey(pk);
+                            setAliasPartyShort(nick);
+                          }}
+                          className="p-1 text-blue-700 hover:bg-blue-50 rounded"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        {(onDeleteShortNameAlias || onSaveShortNameAliases) && (
+                          <button
+                            type="button"
+                            title="Delete Nickname"
+                            onClick={() => {
+                              if (onDeleteShortNameAlias) {
+                                onDeleteShortNameAlias('parties', pk);
+                              } else if (onSaveShortNameAliases) {
+                                const nextParties = { ...(shortNameAliases.parties || {}) };
+                                delete nextParties[pk];
+                                onSaveShortNameAliases({ ...shortNameAliases, parties: nextParties });
+                              }
+                            }}
+                            className="p-1 text-red-700 hover:bg-red-50 rounded"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              {Object.keys(shortNameAliases.parties || {}).length === 0 && (
+                <div className="p-6 text-center text-slate-400">
+                  Koi Party Nickname abhi save nahi hai.
+                </div>
+              )}
+            </div>
+          </div>
           </div>
         </div>
       )}

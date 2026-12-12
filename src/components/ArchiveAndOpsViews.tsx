@@ -1,18 +1,23 @@
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  BarChart3,
   Calendar,
   Check,
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  Clock,
   Copy,
   DatabaseBackup,
   Download,
   Eye,
   FileSpreadsheet,
+  FileText,
   Keyboard,
   Layers,
+  Lock,
   MinusCircle,
   Pencil,
   Plus,
@@ -22,35 +27,64 @@ import {
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Truck,
+  Unlock,
   Upload,
+  X,
 } from 'lucide-react';
 import {
   ArchiveRecord,
+  BulkObdPairMatch,
   CleanedOrderRow,
+  DayCloseRecord,
+  DemandLogisticsMeta,
   DemandMatrixData,
+  FgDeductionMode,
+  FgStockItem,
   PendingDiffSummary,
   PendingUploadBatch,
   ProductTallyRow,
   RemainingBalanceRow,
   SapPunchLine,
+  ShortNameAliases,
   VehicleSummaryRow,
+  WorkspaceBrandingConfig,
 } from '../types/demand';
 import { copyTextToClipboard, uniqueNonEmpty } from '../utils/clipboard';
 import { getDemandColorTheme } from '../utils/colorEngine';
 import {
   buildArchiveBatchBreakdown,
+  buildDemandMatrixFromArchiveIds,
   buildSapVl01nGridText,
   buildSapVl01nVbsScript,
   computeOrderAgeDays,
+  enrichMatrixOrderMetadata,
   formatDispatchChannelLabel,
   formatDisplayDate,
   formatDisplayDateTime,
+  getDemandMetaEntry,
   getDistinctDemandSummaries,
+  localDateIso,
+  normalizeDateIso,
   normalizeSkuKey,
   parseUnitWeightKg,
   UNBATCHED_ARCHIVE_KEY,
 } from '../utils/demandEngine';
-import { computeSapCollectiveClusters } from '../utils/opsEngine';
+import {
+  isHoldPlaceholderVehicle,
+  parseBulkObdPairLines,
+} from '../utils/dispatchExtras';
+import {
+  buildDailyPlanVsBillingReport,
+  computeSapCollectiveClusters,
+  DAILY_VARIANCE_REASON_PRESETS,
+} from '../utils/opsEngine';
+import { exportDailyPlanVsBillingExcel } from '../utils/excelIO';
+import {
+  exportBatchDemandsPdf,
+  exportBatchThermalSlipsPdf,
+  exportManagerShiftSummaryPdf,
+} from '../utils/shiftReportsPdf';
 import {
   getSoCopyProgress,
   normalizeSalesOrderKey,
@@ -775,17 +809,28 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
    ========================================================= */
 interface DemandArchiveViewProps {
   archive: ArchiveRecord[];
+  cleanedData?: CleanedOrderRow[];
+  demandMeta?: Record<string, DemandLogisticsMeta>;
+  branding?: WorkspaceBrandingConfig;
+  shortNameAliases?: ShortNameAliases;
   pendingBatches?: PendingUploadBatch[];
   defaultBagWeightKg?: number;
   onLoadDemand: (demandId: string) => void;
   onMarkObdForId: (demandId: string) => void;
   onBulkMarkObd?: (demandIds: string[], obdNo: string) => void;
+  onBulkApplyObdPairs?: (pairs: BulkObdPairMatch[]) => void;
+  onReassignHoldVehicle?: (demandId: string, newVehicleNo: string) => void;
   onOpenBulkObdModal?: () => void;
   onOpenSapBillingReconciler?: () => void;
   onOpenBatchChallan?: () => void;
   onDeleteDemandId: (demandId: string) => void;
   onOpenBackupModal: () => void;
   onGoToQuickInput: () => void;
+  onToast?: (
+    tone: 'success' | 'info' | 'warning' | 'error',
+    title: string,
+    message: string
+  ) => void;
 }
 
 const toLocalYmd = (isoOrStr: string): string => {
@@ -797,17 +842,24 @@ const toLocalYmd = (isoOrStr: string): string => {
 
 export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
   archive,
+  cleanedData = [],
+  demandMeta = {},
+  branding,
+  shortNameAliases,
   pendingBatches = [],
   defaultBagWeightKg = 50,
   onLoadDemand,
   onMarkObdForId,
   onBulkMarkObd,
+  onBulkApplyObdPairs,
+  onReassignHoldVehicle,
   onOpenBulkObdModal,
   onOpenSapBillingReconciler,
   onOpenBatchChallan,
   onDeleteDemandId,
   onOpenBackupModal,
   onGoToQuickInput,
+  onToast,
 }) => {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
@@ -815,6 +867,11 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
   const [selectedBatchFilter, setSelectedBatchFilter] = useState<string>('ALL');
   const [selectedDemandIds, setSelectedDemandIds] = useState<Set<string>>(() => new Set());
   const [bulkObdNo, setBulkObdNo] = useState('');
+  const [showBulkPairModal, setShowBulkPairModal] = useState(false);
+  const [bulkPairText, setBulkPairText] = useState('');
+  const [reassignDemandId, setReassignDemandId] = useState<string | null>(null);
+  const [reassignVehDraft, setReassignVehDraft] = useState('');
+  const [batchPdfBusy, setBatchPdfBusy] = useState(false);
   const [linesPage, setLinesPage] = useState(1);
   const [showAllArchiveLines, setShowAllArchiveLines] = useState(false);
   const [calendarMonth, setCalendarMonth] = useState<Date>(() => {
@@ -822,6 +879,64 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
     return new Date(now.getFullYear(), now.getMonth(), 1);
   });
   const [selectedCalendarDay, setSelectedCalendarDay] = useState<string | null>(null);
+
+  const bulkPairPreview = useMemo(
+    () => (showBulkPairModal ? parseBulkObdPairLines(bulkPairText, archive) : []),
+    [showBulkPairModal, bulkPairText, archive]
+  );
+
+  const handleDownloadSelectedBatchPdf = async (kind: 'a4' | 'thermal') => {
+    if (batchPdfBusy) return;
+    const targetIds =
+      selectedDemandIds.size > 0
+        ? Array.from(selectedDemandIds)
+        : filteredSummaries.map((d) => d.demandId);
+    if (targetIds.length === 0) {
+      onToast?.('warning', 'No Demands Available', 'Export karne ke liye kam se kam 1 demand filter ya select karein.');
+      return;
+    }
+    setBatchPdfBusy(true);
+    try {
+      const matrices: DemandMatrixData[] = [];
+      for (const did of targetIds) {
+        const raw = buildDemandMatrixFromArchiveIds(archive, [did]);
+        if (!raw) continue;
+        matrices.push(enrichMatrixOrderMetadata(raw, cleanedData, archive));
+      }
+      if (matrices.length === 0) {
+        onToast?.('warning', 'Nothing to Export', 'Selected demands ka matrix data nahi mila.');
+        return;
+      }
+      if (kind === 'a4') {
+        await exportBatchDemandsPdf({
+          matrices,
+          archive,
+          demandMeta,
+          defaultBagWeightKg,
+          branding,
+        });
+        onToast?.('success', 'Batch A4 PDF Downloaded', `${matrices.length} truck demand sheet(s) PDF ready.`);
+      } else {
+        await exportBatchThermalSlipsPdf({
+          matrices,
+          archive,
+          demandMeta,
+          defaultBagWeightKg,
+          branding,
+          shortNameAliases,
+        });
+        onToast?.('success', 'Batch 80mm Gate Slips Ready', `${matrices.length} truck(s) ke 80mm thermal gate slips download ho gaye.`);
+      }
+    } catch (err) {
+      onToast?.(
+        'error',
+        'Batch PDF Export Failed',
+        err instanceof Error ? err.message : 'PDF generate karte waqt error aaya.'
+      );
+    } finally {
+      setBatchPdfBusy(false);
+    }
+  };
 
   const batchBreakdown = useMemo(
     () => buildArchiveBatchBreakdown(archive, pendingBatches, defaultBagWeightKg),
@@ -1141,6 +1256,17 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
             toastLabel="Archive Table (TSV)"
           />
 
+          {onBulkApplyObdPairs && (
+            <button
+              type="button"
+              onClick={() => setShowBulkPairModal(true)}
+              title="Paste Demand ID / Vehicle No + alag-alag OBD Number in 1 click"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap"
+            >
+              <ClipboardCheck className="w-3.5 h-3.5" />
+              Paste Alag-Alag OBDs
+            </button>
+          )}
           {onOpenBulkObdModal && (
             <button
               type="button"
@@ -1175,6 +1301,37 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
               <Printer className="w-3.5 h-3.5" />
               Batch A5 Challans
             </button>
+          )}
+
+          {filteredSummaries.length > 0 && (
+            <>
+              <button
+                type="button"
+                disabled={batchPdfBusy}
+                onClick={() => void handleDownloadSelectedBatchPdf('thermal')}
+                title="Download Batch 80mm Gate Slips PDF (selected demands ya all filtered demands)"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                <Printer className="w-3.5 h-3.5 text-amber-700" />
+                {batchPdfBusy
+                  ? 'Building Slips...'
+                  : selectedDemandIds.size > 0
+                  ? `Batch 80mm Slips (${selectedDemandIds.size})`
+                  : `Batch 80mm Slips (${filteredSummaries.length})`}
+              </button>
+              <button
+                type="button"
+                disabled={batchPdfBusy}
+                onClick={() => void handleDownloadSelectedBatchPdf('a4')}
+                title="Download Combined Batch A4 PDF (selected demands ya all filtered demands)"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-900 bg-rose-50 border border-rose-300 hover:bg-rose-100 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                {selectedDemandIds.size > 0
+                  ? `Batch A4 PDF (${selectedDemandIds.size})`
+                  : `Batch A4 PDF (${filteredSummaries.length})`}
+              </button>
+            </>
           )}
 
           <button
@@ -1314,38 +1471,59 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
         </div>
       )}
 
-      {viewMode === 'demands' && onBulkMarkObd && selectedDemandIds.size > 0 && (
+      {viewMode === 'demands' && selectedDemandIds.size > 0 && (
         <form
           onSubmit={handleApplyBulkObd}
           className="no-print bg-emerald-50 border border-emerald-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3"
         >
-          <div className="text-xs font-medium text-emerald-950">
-            <strong className="font-mono-num">{selectedDemandIds.size}</strong> demand(s) selected
-            for batch SAP OBD punch
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="text"
-              value={bulkObdNo}
-              onChange={(e) => setBulkObdNo(e.target.value)}
-              placeholder="Optional Common SAP OBD / Batch Ref"
-              className="px-2.5 py-1.5 text-xs font-mono-num border border-emerald-300 rounded-md bg-white w-56 focus:outline-none focus:ring-2 focus:ring-emerald-600"
-            />
+          <div className="text-xs font-medium text-emerald-950 flex flex-wrap items-center gap-2">
+            <span>
+              <strong className="font-mono-num">{selectedDemandIds.size}</strong> demand(s) selected
+            </span>
             <button
-              type="submit"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors whitespace-nowrap"
+              type="button"
+              disabled={batchPdfBusy}
+              onClick={() => void handleDownloadSelectedBatchPdf('a4')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-rose-900 bg-rose-50 hover:bg-rose-100 border border-rose-300 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
             >
-              <CheckCircle2 className="w-3.5 h-3.5" />
-              Mark Selected SAP Punched
+              <FileText className="w-3.5 h-3.5" />
+              {batchPdfBusy ? 'Building PDF...' : `Batch Print A4 PDF (${selectedDemandIds.size})`}
             </button>
             <button
               type="button"
-              onClick={() => setSelectedDemandIds(new Set())}
-              className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+              disabled={batchPdfBusy}
+              onClick={() => void handleDownloadSelectedBatchPdf('thermal')}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-md transition-colors whitespace-nowrap disabled:opacity-50"
             >
-              Clear
+              <Printer className="w-3.5 h-3.5" />
+              Batch 80mm Gate Slips ({selectedDemandIds.size})
             </button>
           </div>
+          {onBulkMarkObd && (
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                type="text"
+                value={bulkObdNo}
+                onChange={(e) => setBulkObdNo(e.target.value)}
+                placeholder="Optional Common SAP OBD / Batch Ref"
+                className="px-2.5 py-1.5 text-xs font-mono-num border border-emerald-300 rounded-md bg-white w-56 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors whitespace-nowrap"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Mark Selected SAP Punched
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedDemandIds(new Set())}
+                className="px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900"
+              >
+                Clear
+              </button>
+            </div>
+          )}
         </form>
       )}
 
@@ -1354,7 +1532,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
           <table className="w-full border-collapse text-xs">
             <thead>
               <tr className="bg-[#1F4E78] text-white">
-                {onBulkMarkObd && (
+                {(onBulkMarkObd || visibleDemandIds.length > 0) && (
                   <th className="no-print px-2.5 py-2.5 text-center border-r border-white/15 w-9">
                     <input
                       type="checkbox"
@@ -1382,12 +1560,22 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
               {filteredSummaries.map((d) => {
                 const theme = getDemandColorTheme(d.colorCode);
                 const isSelected = selectedDemandIds.has(d.demandId);
+                const meta = getDemandMetaEntry(demandMeta, d.demandId);
+                const isHoldPlaceholder = isHoldPlaceholderVehicle(d.vehicleNo);
+                const isPostponed = meta?.carryForwardStatus === 'POSTPONED_HOLD';
+                const isClearedNextDay = meta?.carryForwardStatus === 'CLEARED_NEXT_DAY';
                 return (
                   <tr
                     key={d.demandId}
-                    className={isSelected ? 'bg-emerald-50/60' : 'hover:bg-slate-50'}
+                    className={
+                      isSelected
+                        ? 'bg-emerald-50/60'
+                        : isHoldPlaceholder || isPostponed
+                        ? 'bg-amber-50/45 hover:bg-amber-50/80'
+                        : 'hover:bg-slate-50'
+                    }
                   >
-                    {onBulkMarkObd && (
+                    {(onBulkMarkObd || visibleDemandIds.length > 0) && (
                       <td className="no-print px-2.5 py-2 text-center">
                         <input
                           type="checkbox"
@@ -1426,7 +1614,57 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
                       {formatDisplayDateTime(d.dateTime)}
                     </td>
                     <td className="px-3 py-2 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
-                      <CopyableValue value={d.vehicleNo} label="Vehicle No" nowrap />
+                      {reassignDemandId === d.demandId && onReassignHoldVehicle ? (
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const clean = reassignVehDraft.trim().toUpperCase().replace(/\s+/g, '');
+                            if (!clean) return;
+                            onReassignHoldVehicle(d.demandId, clean);
+                            setReassignDemandId(null);
+                            setReassignVehDraft('');
+                          }}
+                          className="inline-flex items-center gap-1"
+                        >
+                          <input
+                            type="text"
+                            autoFocus
+                            value={reassignVehDraft}
+                            onChange={(e) => setReassignVehDraft(e.target.value.toUpperCase())}
+                            placeholder="HR38..."
+                            className="w-24 px-1.5 py-0.5 text-[11px] font-mono-num uppercase bg-white border border-emerald-500 rounded"
+                          />
+                          <button
+                            type="submit"
+                            className="px-1.5 py-0.5 text-[10px] font-semibold text-white bg-emerald-700 rounded"
+                          >
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setReassignDemandId(null)}
+                            className="p-0.5 text-slate-500"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </form>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5">
+                          <CopyableValue value={d.vehicleNo} label="Vehicle No" nowrap />
+                          {isHoldPlaceholder && onReassignHoldVehicle && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setReassignDemandId(d.demandId);
+                                setReassignVehDraft('');
+                              }}
+                              className="no-print px-1.5 py-0.5 text-[10px] font-bold bg-amber-100 text-amber-950 border border-amber-400 rounded hover:bg-amber-200"
+                            >
+                              Assign Gaadi
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </td>
                     <td className="px-3 py-2 text-center font-mono-num text-slate-700">
                       {d.route || 'ALL'}
@@ -1438,19 +1676,31 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
                       {d.totalQty}
                     </td>
                     <td className="px-3 py-2 whitespace-nowrap">
-                      <span
-                        className={`font-medium ${
-                          d.status.startsWith('SAP Punched')
-                            ? 'text-emerald-700'
-                            : d.status === 'DEDUCTED'
-                            ? 'text-slate-500'
-                            : d.status === 'SAP Punch Ready'
-                            ? 'text-blue-700'
-                            : 'text-amber-700'
-                        }`}
-                      >
-                        {d.status}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <span
+                          className={`font-medium ${
+                            d.status.startsWith('SAP Punched')
+                              ? 'text-emerald-700'
+                              : d.status === 'DEDUCTED'
+                              ? 'text-slate-500'
+                              : d.status === 'SAP Punch Ready'
+                              ? 'text-blue-700'
+                              : 'text-amber-700'
+                          }`}
+                        >
+                          {d.status}
+                        </span>
+                        {isPostponed && (
+                          <span className="px-1.5 py-0.2 rounded bg-amber-100 border border-amber-300 text-amber-950 text-[9px] font-bold">
+                            CARRY-FWD
+                          </span>
+                        )}
+                        {isClearedNextDay && (
+                          <span className="px-1.5 py-0.2 rounded bg-emerald-100 border border-emerald-300 text-emerald-900 text-[9px] font-bold">
+                            CF CLEARED
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="px-3 py-2 font-mono-num text-slate-700 whitespace-nowrap">
                       <CopyableValue value={d.sapObdNo} label="SAP OBD" nowrap />
@@ -1845,33 +2095,291 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
           </button>
         </div>
       )}
+
+      {/* Alag-Alag Bulk OBD Pair Paste Modal (E) */}
+      {showBulkPairModal && onBulkApplyObdPairs && (
+        <div
+          className="no-print fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4"
+          onClick={() => setShowBulkPairModal(false)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[88vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-indigo-900 text-white flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold flex items-center gap-1.5">
+                  <ClipboardCheck className="w-4 h-4 text-indigo-200" />
+                  Paste Alag-Alag OBDs (Demand / Gaadi No → Individual OBD)
+                </h3>
+                <p className="text-[11px] text-indigo-100 mt-0.5">
+                  Excel ya notepad se har line par Demand ID ya Gaadi No aur uska alag SAP OBD No paste karein.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowBulkPairModal(false)}
+                className="p-1 rounded hover:bg-white/15"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 space-y-3 overflow-y-auto text-xs">
+              <textarea
+                rows={5}
+                value={bulkPairText}
+                onChange={(e) => setBulkPairText(e.target.value)}
+                placeholder={`Example (tab, space, comma, = ya -> chalega):\nHR38X1446\t8001234567\nDEM_0042  8001234568\nUP16AB9090 = 8001234569`}
+                className="w-full px-3 py-2 font-mono-num text-xs border border-slate-300 rounded-md focus:outline-none focus:ring-2 focus:ring-indigo-600"
+              />
+              {bulkPairPreview.length > 0 && (
+                <div className="border border-slate-200 rounded-md overflow-hidden">
+                  <div className="px-3 py-1.5 bg-slate-100 border-b border-slate-200 flex items-center justify-between font-semibold text-slate-700">
+                    <span>Live Match Preview ({bulkPairPreview.length} lines)</span>
+                    <span className="font-mono-num text-emerald-700">
+                      {bulkPairPreview.filter((p) => p.matchedDemandId).length} Matched
+                    </span>
+                  </div>
+                  <div className="max-h-48 overflow-y-auto divide-y divide-slate-100">
+                    {bulkPairPreview.map((p, idx) => (
+                      <div
+                        key={idx}
+                        className={`px-3 py-1.5 flex items-center justify-between gap-2 ${
+                          p.matchedDemandId ? 'bg-emerald-50/50' : 'bg-red-50/50 text-red-800'
+                        }`}
+                      >
+                        <div className="font-mono-num">
+                          <strong>{p.targetKey}</strong> →{' '}
+                          <span className="text-indigo-800 font-bold">{p.obdNo}</span>
+                        </div>
+                        <div className="font-mono-num text-[11px]">
+                          {p.matchedDemandId ? (
+                            <span className="text-emerald-800 font-semibold">
+                              ✓ {p.matchedDemandId} ({p.matchedVehicleNo})
+                            </span>
+                          ) : (
+                            <span className="text-red-700">{p.note || 'Not Found'}</span>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+            <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowBulkPairModal(false)}
+                className="px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-100"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={bulkPairPreview.filter((p) => p.matchedDemandId).length === 0}
+                onClick={() => {
+                  const matched = bulkPairPreview.filter((p) => Boolean(p.matchedDemandId));
+                  if (matched.length === 0) return;
+                  onBulkApplyObdPairs(matched);
+                  setBulkPairText('');
+                  setShowBulkPairModal(false);
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-45"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                Apply {bulkPairPreview.filter((p) => p.matchedDemandId).length} Matched OBDs
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
 
 /* =========================================================
-   8. DAILY VEHICLE SUMMARY (Daily_Vehicle_Summary)
+   8. DAILY SUMMARY + PLANNING VS ACTUAL BILLING & VARIANT SHORT
    ========================================================= */
 interface DailySummaryViewProps {
   rows: VehicleSummaryRow[];
+  archive?: ArchiveRecord[];
+  cleanedData?: CleanedOrderRow[];
+  fgStock?: FgStockItem[];
+  fgDeductionMode?: FgDeductionMode;
+  fgBaselineAt?: string;
+  demandMeta?: Record<string, DemandLogisticsMeta>;
+  defaultBagWeightKg?: number;
+  branding?: WorkspaceBrandingConfig;
+  dayCloseRecords?: Record<string, DayCloseRecord>;
+  onSaveDayCloseTarget?: (dateIso: string, targetBags: number, targetTrucks: number) => void;
+  onCloseDayAndRollover?: (payload: {
+    dateIso: string;
+    targetBags: number;
+    targetTrucks: number;
+    autoPostponeIds: string[];
+    notes: string;
+  }) => void;
+  onUnlockDayClose?: (dateIso: string) => void;
+  onReassignHoldVehicle?: (demandId: string, newVehicleNo: string) => void;
+  onTogglePostponeDemand?: (
+    demandId: string,
+    nextStatus: 'POSTPONED_HOLD' | 'ACTIVE',
+    reason?: string
+  ) => void;
+  onUpdateLogisticsMeta?: (demandId: string, patch: Partial<DemandLogisticsMeta>) => void;
+  onLoadDemand?: (demandId: string) => void;
   onClearQuickInputAndGo: () => void;
   onExportWorkbook: () => void;
 }
 
 export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
   rows,
+  archive = [],
+  cleanedData = [],
+  fgStock = [],
+  fgDeductionMode = 'UNPUNCHED',
+  fgBaselineAt = '',
+  demandMeta = {},
+  defaultBagWeightKg = 50,
+  branding,
+  dayCloseRecords = {},
+  onSaveDayCloseTarget,
+  onCloseDayAndRollover,
+  onUnlockDayClose,
+  onReassignHoldVehicle,
+  onTogglePostponeDemand,
+  onUpdateLogisticsMeta,
+  onLoadDemand,
   onClearQuickInputAndGo,
   onExportWorkbook,
 }) => {
+  const [subTab, setSubTab] = useState<'plan_vs_billing' | 'vehicle_summary'>('plan_vs_billing');
+  const [selectedDate, setSelectedDate] = useState<string>('');
+  const [reasonFilter, setReasonFilter] = useState<'ALL' | 'VARIANCE_ONLY' | 'SHORT_ONLY'>('ALL');
+  const [search, setSearch] = useState('');
+  const [cfReassignId, setCfReassignId] = useState<string | null>(null);
+  const [cfReassignVeh, setCfReassignVeh] = useState('');
+  const [closeDayNote, setCloseDayNote] = useState('');
+
   const grandTotal = useMemo(() => rows.reduce((acc, r) => acc + r.totalQty, 0), [rows]);
   const grandMt = useMemo(() => rows.reduce((acc, r) => acc + (r.totalMt || 0), 0), [rows]);
 
-  if (rows.length === 0) {
+  const planVsBilling = useMemo(
+    () =>
+      buildDailyPlanVsBillingReport({
+        archive,
+        demandMeta,
+        fgStock,
+        fgDeductionMode,
+        fgBaselineAt,
+        dateFilter: selectedDate,
+        defaultBagWeightKg,
+      }),
+    [archive, demandMeta, fgStock, fgDeductionMode, fgBaselineAt, selectedDate, defaultBagWeightKg]
+  );
+
+  const activeDateIso = useMemo(
+    () =>
+      planVsBilling.dateFilter && planVsBilling.dateFilter !== 'ALL'
+        ? planVsBilling.dateFilter
+        : planVsBilling.availableDates[0] || localDateIso(),
+    [planVsBilling.dateFilter, planVsBilling.availableDates]
+  );
+
+  const activeDayRecord = dayCloseRecords[activeDateIso];
+  const [targetBagsDraft, setTargetBagsDraft] = useState<string>('');
+  const [targetTrucksDraft, setTargetTrucksDraft] = useState<string>('');
+
+  useEffect(() => {
+    setTargetBagsDraft(
+      activeDayRecord?.hardCopyTargetBags ? String(activeDayRecord.hardCopyTargetBags) : ''
+    );
+    setTargetTrucksDraft(
+      activeDayRecord?.hardCopyTargetTrucks ? String(activeDayRecord.hardCopyTargetTrucks) : ''
+    );
+    setCloseDayNote(activeDayRecord?.note || '');
+  }, [activeDateIso, activeDayRecord?.hardCopyTargetBags, activeDayRecord?.hardCopyTargetTrucks, activeDayRecord?.note]);
+
+  const reconciliationStats = useMemo(() => {
+    const hardCopyTargetBags = Math.max(0, Number(targetBagsDraft) || activeDayRecord?.hardCopyTargetBags || 0);
+    const hardCopyTargetTrucks = Math.max(0, Number(targetTrucksDraft) || activeDayRecord?.hardCopyTargetTrucks || 0);
+    const enteredPlannedBags = planVsBilling.totalPlannedBags;
+    const billedBags = planVsBilling.totalActualBilledBags;
+    const entryShortBags = hardCopyTargetBags > 0 ? Math.max(0, hardCopyTargetBags - enteredPlannedBags) : 0;
+    const planToBillingCutBags = Math.max(0, enteredPlannedBags - billedBags);
+    const totalCarryForwardShort =
+      hardCopyTargetBags > 0
+        ? Math.max(0, hardCopyTargetBags - billedBags)
+        : planToBillingCutBags;
+
+    const queueRows = planVsBilling.rows.filter((r) => {
+      const m = getDemandMetaEntry(demandMeta, r.demandId);
+      return (
+        !r.isPunched ||
+        isHoldPlaceholderVehicle(r.vehicleNo) ||
+        m?.carryForwardStatus === 'POSTPONED_HOLD' ||
+        r.varianceBags < 0
+      );
+    });
+
+    const clearedDemandIds = new Set<string>();
+    let yesterdayClearedBags = 0;
+    for (const rec of archive) {
+      const m = getDemandMetaEntry(demandMeta, rec.demandId);
+      if (m?.carryForwardStatus === 'CLEARED_NEXT_DAY') {
+        const cIso = normalizeDateIso(m.clearedDateIso) || normalizeDateIso(rec.dateTime);
+        if (!selectedDate || selectedDate === 'ALL' || cIso === activeDateIso) {
+          clearedDemandIds.add(rec.demandId.trim().toUpperCase());
+          yesterdayClearedBags += Number(rec.qty) || 0;
+        }
+      }
+    }
+
+    return {
+      hardCopyTargetBags,
+      hardCopyTargetTrucks,
+      enteredPlannedBags,
+      billedBags,
+      entryShortBags,
+      planToBillingCutBags,
+      totalCarryForwardShort,
+      queueRows,
+      yesterdayClearedDemands: clearedDemandIds.size,
+      yesterdayClearedBags,
+      unpunchedHoldIds: planVsBilling.rows.filter((r) => !r.isPunched).map((r) => r.demandId),
+    };
+  }, [targetBagsDraft, targetTrucksDraft, activeDayRecord, planVsBilling, demandMeta, archive, selectedDate, activeDateIso]);
+
+  const visibleReportRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return planVsBilling.rows.filter((r) => {
+      if (reasonFilter === 'VARIANCE_ONLY' && r.varianceBags === 0 && r.isPunched) return false;
+      if (reasonFilter === 'SHORT_ONLY' && r.totalVariantShortBags === 0) return false;
+      if (!q) return true;
+      return (
+        r.demandId.toLowerCase().includes(q) ||
+        r.vehicleNo.toLowerCase().includes(q) ||
+        r.colorCode.toLowerCase().includes(q) ||
+        r.route.toLowerCase().includes(q) ||
+        r.sapObdNo.toLowerCase().includes(q) ||
+        r.varianceReason.toLowerCase().includes(q) ||
+        r.varianceNote.toLowerCase().includes(q) ||
+        r.variantShortItems.some(
+          (v) =>
+            v.materialCode.toLowerCase().includes(q) ||
+            v.productDescription.toLowerCase().includes(q)
+        )
+      );
+    });
+  }, [planVsBilling.rows, reasonFilter, search]);
+
+  if (rows.length === 0 && archive.length === 0) {
     return (
       <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
         <h2 className="text-lg font-semibold text-slate-900">No Vehicle Dispatches Recorded</h2>
         <p className="text-sm text-slate-500 mt-1.5">
-          Generate at least one demand to populate the Daily Vehicle Summary.
+          Generate at least one demand to populate Daily Planning vs Actual Billing and Vehicle Summary.
         </p>
       </div>
     );
@@ -1881,13 +2389,42 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
     <div className="space-y-4">
       <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-base font-semibold text-slate-900">Daily Vehicle Summary</h1>
+          <h1 className="text-base font-semibold text-slate-900 flex items-center gap-2">
+            <BarChart3 className="w-4 h-4 text-blue-700" />
+            Daily Demand Planning vs Actual Billing &amp; Vehicle Summary
+          </h1>
           <p className="text-xs text-slate-500 mt-0.5">
             {rows.length} vehicles · Grand Total {grandTotal.toLocaleString()} units ·{' '}
-            {grandMt.toFixed(2)} MT
+            {grandMt.toFixed(2)} MT · Billing Eff: {planVsBilling.billingEfficiencyPct}%
           </p>
         </div>
+
         <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-md">
+            <button
+              type="button"
+              onClick={() => setSubTab('plan_vs_billing')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
+                subTab === 'plan_vs_billing'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Planning vs Actual Billing ({planVsBilling.totalDemands})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('vehicle_summary')}
+              className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
+                subTab === 'vehicle_summary'
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              Vehicle-Wise Summary ({rows.length})
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={onClearQuickInputAndGo}
@@ -1896,20 +2433,104 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
             <RotateCcw className="w-3.5 h-3.5" />
             Clear Quick Input for Next Gaadi
           </button>
-          <QuickCopyButton
-            getText={() => {
-              const hdr = ['SR', 'Vehicle No', 'Colour Codes', 'Demands Count', 'Routes', 'Total Qty', 'Est. Weight (MT)', 'Status', 'SAP OBD'].join('\t');
-              const body = rows
-                .map((r) =>
-                  [r.sr, r.vehicleNo, r.colorCodes.join(', '), r.demandsCount, r.routes.join(', '), r.totalQty, (r.totalMt || 0).toFixed(2), r.status, r.sapObdNo].join('\t')
-                )
-                .join('\n');
-              return `${hdr}\n${body}`;
-            }}
-            label="Copy Table"
-            copiedLabel="Copied"
-            toastLabel="Daily Vehicle Summary (TSV)"
-          />
+
+          {subTab === 'plan_vs_billing' ? (
+            <>
+              <QuickCopyButton
+                getText={() => {
+                  const hdr = [
+                    'Date',
+                    'Demand ID',
+                    'Vehicle No',
+                    'Colour',
+                    'Route',
+                    'SAP OBD',
+                    'Order Qty',
+                    'Planned Demand',
+                    'Actual SAP Billed',
+                    'Variance (Bags)',
+                    'Planned MT',
+                    'Actual Billed MT',
+                    'Reason',
+                    'Note',
+                    'Variant Short',
+                  ].join('\t');
+                  const body = visibleReportRows
+                    .map((r) =>
+                      [
+                        r.dateIso,
+                        r.demandId,
+                        r.vehicleNo,
+                        r.colorCode,
+                        r.route,
+                        r.sapObdNo || '-',
+                        r.originalOrderBags,
+                        r.plannedBags,
+                        r.actualBilledBags,
+                        r.varianceBags,
+                        r.plannedMt.toFixed(2),
+                        r.actualBilledMt.toFixed(2),
+                        r.varianceReason,
+                        r.varianceNote,
+                        r.variantShortItems
+                          .map((v) => `${v.materialCode}:-${v.shortBags}`)
+                          .join(', ') || '-',
+                      ].join('\t')
+                    )
+                    .join('\n');
+                  return `${hdr}\n${body}`;
+                }}
+                label="Copy Report TSV"
+                copiedLabel="Copied TSV"
+                toastLabel="Daily Planning vs Billing (TSV)"
+              />
+              <button
+                type="button"
+                onClick={() => void exportDailyPlanVsBillingExcel(planVsBilling)}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md transition-colors whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Export Plan vs Billing .xlsx
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  exportManagerShiftSummaryPdf({
+                    dateIso: activeDateIso,
+                    report: planVsBilling,
+                    archive,
+                    demandMeta,
+                    dayClose: activeDayRecord,
+                    yesterdayClearedBags: reconciliationStats.yesterdayClearedBags,
+                    yesterdayClearedCount: reconciliationStats.yesterdayClearedDemands,
+                    defaultBagWeightKg,
+                    branding,
+                  })
+                }
+                title="1-Page Executive Shift Summary PDF for Manager / WhatsApp"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-rose-700 hover:bg-rose-800 rounded-md transition-colors whitespace-nowrap"
+              >
+                <FileText className="w-3.5 h-3.5" />
+                Manager Shift PDF
+              </button>
+            </>
+          ) : (
+            <QuickCopyButton
+              getText={() => {
+                const hdr = ['SR', 'Vehicle No', 'Colour Codes', 'Demands Count', 'Routes', 'Total Qty', 'Est. Weight (MT)', 'Status', 'SAP OBD'].join('\t');
+                const body = rows
+                  .map((r) =>
+                    [r.sr, r.vehicleNo, r.colorCodes.join(', '), r.demandsCount, r.routes.join(', '), r.totalQty, (r.totalMt || 0).toFixed(2), r.status, r.sapObdNo].join('\t')
+                  )
+                  .join('\n');
+                return `${hdr}\n${body}`;
+              }}
+              label="Copy Table"
+              copiedLabel="Copied"
+              toastLabel="Daily Vehicle Summary (TSV)"
+            />
+          )}
+
           <button
             type="button"
             onClick={() => window.print()}
@@ -1918,9 +2539,6 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
           >
             <Printer className="w-3.5 h-3.5" />
             <span>Print B&amp;W</span>
-            <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
-              Ctrl+P
-            </kbd>
           </button>
           <button
             type="button"
@@ -1929,64 +2547,729 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
             className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-            <span>Export .xlsx</span>
-            <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
-              Alt+E
-            </kbd>
+            <span>Full Workbook</span>
           </button>
         </div>
       </div>
 
-      <div className="print-bw bg-white border border-slate-200 rounded-lg overflow-x-auto">
-        <table className="w-full border-collapse text-xs">
-          <thead>
-            <tr className="bg-[#1F4E78] text-white">
-              <th className="px-3 py-2.5 text-center font-semibold border-r border-white/15">SR</th>
-              <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15">Vehicle No</th>
-              <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15">Colour Codes</th>
-              <th className="px-3 py-2.5 text-right font-semibold border-r border-white/15">Demands Count</th>
-              <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15">Routes</th>
-              <th className="px-3 py-2.5 text-right font-semibold border-r border-white/15">Total Qty</th>
-              <th className="px-3 py-2.5 text-right font-semibold border-r border-white/15">Est. Weight (MT)</th>
-              <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15">Status</th>
-              <th className="px-3 py-2.5 text-left font-semibold">SAP OBD / Billing No</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-200">
-            {rows.map((r) => (
-              <tr key={r.vehicleNo} className="hover:bg-slate-50">
-                <td className="px-3 py-2 text-center font-mono-num text-slate-500">{r.sr}</td>
-                <td className="px-3 py-2 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
-                  <CopyableValue value={r.vehicleNo} label="Vehicle No" />
-                </td>
-                <td className="px-3 py-2 font-mono-num text-slate-700">{r.colorCodes.join(', ')}</td>
-                <td className="px-3 py-2 text-right font-mono-num text-slate-800">{r.demandsCount}</td>
-                <td className="px-3 py-2 font-mono-num text-slate-700">{r.routes.join(', ')}</td>
-                <td className="px-3 py-2 text-right font-mono-num font-bold text-slate-900">
-                  {r.totalQty}
-                </td>
-                <td className="px-3 py-2 text-right font-mono-num font-semibold text-slate-800">
-                  {(r.totalMt || 0).toFixed(2)} MT
-                </td>
-                <td className="px-3 py-2 text-slate-700">{r.status}</td>
-                <td className="px-3 py-2 font-mono-num text-slate-700 whitespace-nowrap">
-                  <CopyableValue value={r.sapObdNo} label="SAP OBD" />
-                </td>
+      {subTab === 'plan_vs_billing' ? (
+        <div className="space-y-4">
+          {/* Date & Reason Filter Bar */}
+          <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 font-semibold text-slate-700">
+                <Calendar className="w-3.5 h-3.5 text-blue-700" />
+                Dispatch Date:
+              </span>
+              <select
+                aria-label="Filter Plan vs Billing Date"
+                value={planVsBilling.dateFilter}
+                onChange={(e) => setSelectedDate(e.target.value)}
+                className="px-2.5 py-1 border border-slate-300 rounded-md bg-white font-mono-num font-semibold text-slate-900"
+              >
+                <option value="ALL">All Dates ({archive.length} lines)</option>
+                {planVsBilling.availableDates.map((d) => (
+                  <option key={d} value={d}>
+                    {formatDisplayDate(d)} ({d})
+                  </option>
+                ))}
+              </select>
+
+              <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-md">
+                {(
+                  [
+                    ['ALL', 'All Demands'],
+                    ['VARIANCE_ONLY', 'Variance / Pending OBD'],
+                    ['SHORT_ONLY', 'Variant Short Only'],
+                  ] as const
+                ).map(([fid, flbl]) => (
+                  <button
+                    key={fid}
+                    type="button"
+                    onClick={() => setReasonFilter(fid)}
+                    className={`px-2.5 py-1 text-[11px] font-semibold rounded whitespace-nowrap ${
+                      reasonFilter === fid
+                        ? 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {flbl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="relative min-w-[210px] max-w-xs flex-1">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search Vehicle, Reason, OBD, SKU..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md"
+              />
+            </div>
+          </div>
+
+          {/* 5 KPI Cards */}
+          <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 lg:grid-cols-5 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Original Order / Planned</div>
+              <div className="text-lg font-bold font-mono-num text-slate-900 mt-0.5">
+                {planVsBilling.totalPlannedBags.toLocaleString()}{' '}
+                <span className="text-xs font-normal text-slate-500">
+                  / {planVsBilling.totalOriginalOrderBags.toLocaleString()} b
+                </span>
+              </div>
+              <div className="text-[11px] font-mono-num text-slate-500">
+                {planVsBilling.totalPlannedMt.toFixed(2)} MT ({planVsBilling.totalDemands} demands)
+              </div>
+            </div>
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Actual SAP Billed (OBD)</div>
+              <div className="text-lg font-bold font-mono-num text-emerald-700 mt-0.5">
+                {planVsBilling.totalActualBilledBags.toLocaleString()} b
+              </div>
+              <div className="text-[11px] font-mono-num text-emerald-700">
+                {planVsBilling.totalActualBilledMt.toFixed(2)} MT · {planVsBilling.punchedDemands}/{planVsBilling.totalDemands} punched
+              </div>
+            </div>
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Billing Variance vs Order</div>
+              <div
+                className={`text-lg font-bold font-mono-num mt-0.5 ${
+                  planVsBilling.totalVarianceBags < 0 ? 'text-red-700' : 'text-emerald-700'
+                }`}
+              >
+                {planVsBilling.totalVarianceBags > 0 ? `+${planVsBilling.totalVarianceBags}` : planVsBilling.totalVarianceBags} b
+              </div>
+              <div className="text-[11px] font-mono-num text-slate-500">
+                {planVsBilling.totalVarianceMt > 0 ? `+${planVsBilling.totalVarianceMt}` : planVsBilling.totalVarianceMt} MT · {planVsBilling.pendingPunchDemands} OBD pending
+              </div>
+            </div>
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Kanta Net Weight</div>
+              <div className="text-lg font-bold font-mono-num text-slate-900 mt-0.5">
+                {planVsBilling.totalKantaNetMt > 0 ? `${planVsBilling.totalKantaNetMt.toFixed(2)} MT` : '—'}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                Billing Efficiency: <strong className="font-mono-num">{planVsBilling.billingEfficiencyPct}%</strong>
+              </div>
+            </div>
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Variant Short Total</div>
+              <div
+                className={`text-lg font-bold font-mono-num mt-0.5 ${
+                  planVsBilling.totalVariantShortBags > 0 ? 'text-red-700' : 'text-emerald-700'
+                }`}
+              >
+                {planVsBilling.totalVariantShortBags > 0
+                  ? `−${planVsBilling.totalVariantShortBags.toLocaleString()} b`
+                  : '0 Short'}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {planVsBilling.skuShorts.filter((s) => s.shortVsOrderBags > 0 || s.fgAvailable < 0).length} SKU(s) affected
+              </div>
+            </div>
+          </div>
+
+          {/* Hard-Copy Target (e.g. 9000 -> 8500 -> 8400 = 600 Short) + Next-Day Carry-Forward & Day Close */}
+          <div className="no-print bg-white border border-slate-200 rounded-lg p-3.5 space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-xs font-bold uppercase tracking-wide text-slate-800 flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-indigo-700" />
+                  Hard-Copy Reconciliation &amp; Carry-Forward ({activeDateIso})
+                </h2>
+                {activeDayRecord?.locked ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-rose-100 border border-rose-300 text-rose-900 font-bold text-[10px]">
+                    <Lock className="w-3 h-3" />
+                    DAY CLOSED &amp; LOCKED
+                  </span>
+                ) : (
+                  <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-emerald-800 font-semibold text-[10px]">
+                    OPEN SHIFT
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <label className="inline-flex items-center gap-1 text-[11px] text-slate-700">
+                  <span className="font-semibold">Hard-Copy Bags:</span>
+                  <input
+                    type="number"
+                    min={0}
+                    disabled={Boolean(activeDayRecord?.locked)}
+                    value={targetBagsDraft}
+                    onChange={(e) => setTargetBagsDraft(e.target.value)}
+                    onBlur={() => {
+                      if (onSaveDayCloseTarget && !activeDayRecord?.locked) {
+                        onSaveDayCloseTarget(
+                          activeDateIso,
+                          Math.max(0, Number(targetBagsDraft) || 0),
+                          Math.max(0, Number(targetTrucksDraft) || 0)
+                        );
+                      }
+                    }}
+                    placeholder="e.g. 9000"
+                    className="w-24 px-2 py-1 border border-slate-300 rounded font-mono-num font-bold bg-white disabled:bg-slate-100"
+                  />
+                </label>
+                <label className="inline-flex items-center gap-1 text-[11px] text-slate-700">
+                  <span className="font-semibold">Trucks:</span>
+                  <input
+                    type="number"
+                    min={0}
+                    disabled={Boolean(activeDayRecord?.locked)}
+                    value={targetTrucksDraft}
+                    onChange={(e) => setTargetTrucksDraft(e.target.value)}
+                    onBlur={() => {
+                      if (onSaveDayCloseTarget && !activeDayRecord?.locked) {
+                        onSaveDayCloseTarget(
+                          activeDateIso,
+                          Math.max(0, Number(targetBagsDraft) || 0),
+                          Math.max(0, Number(targetTrucksDraft) || 0)
+                        );
+                      }
+                    }}
+                    placeholder="e.g. 18"
+                    className="w-16 px-2 py-1 border border-slate-300 rounded font-mono-num bg-white disabled:bg-slate-100"
+                  />
+                </label>
+                {onSaveDayCloseTarget && !activeDayRecord?.locked && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onSaveDayCloseTarget(
+                        activeDateIso,
+                        Math.max(0, Number(targetBagsDraft) || 0),
+                        Math.max(0, Number(targetTrucksDraft) || 0)
+                      )
+                    }
+                    className="px-2.5 py-1 text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded text-slate-800"
+                  >
+                    Save Target
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+              <div className="px-3 py-2 rounded border border-slate-200 bg-slate-50">
+                <div className="text-[10px] font-semibold uppercase text-slate-500">Hard-Copy Target</div>
+                <div className="text-sm font-bold font-mono-num text-slate-900 mt-0.5">
+                  {reconciliationStats.hardCopyTargetBags > 0
+                    ? `${reconciliationStats.hardCopyTargetBags.toLocaleString()} b`
+                    : 'Not Set'}
+                </div>
+              </div>
+              <div className="px-3 py-2 rounded border border-blue-200 bg-blue-50/70">
+                <div className="text-[10px] font-semibold uppercase text-blue-700">Entered in App</div>
+                <div className="text-sm font-bold font-mono-num text-blue-950 mt-0.5">
+                  {reconciliationStats.enteredPlannedBags.toLocaleString()} b
+                </div>
+                {reconciliationStats.entryShortBags > 0 && (
+                  <div className="text-[10px] font-mono-num text-amber-800">
+                    Entry Gap: {reconciliationStats.entryShortBags.toLocaleString()} b
+                  </div>
+                )}
+              </div>
+              <div className="px-3 py-2 rounded border border-emerald-200 bg-emerald-50/70">
+                <div className="text-[10px] font-semibold uppercase text-emerald-700">SAP Billed (OBD)</div>
+                <div className="text-sm font-bold font-mono-num text-emerald-950 mt-0.5">
+                  {reconciliationStats.billedBags.toLocaleString()} b
+                </div>
+                {reconciliationStats.planToBillingCutBags > 0 && (
+                  <div className="text-[10px] font-mono-num text-amber-800">
+                    Plan Cut / Unpunched: {reconciliationStats.planToBillingCutBags.toLocaleString()} b
+                  </div>
+                )}
+              </div>
+              <div className="px-3 py-2 rounded border border-amber-300 bg-amber-50">
+                <div className="text-[10px] font-semibold uppercase text-amber-800">Total Short / Carry-Fwd</div>
+                <div className="text-sm font-bold font-mono-num text-red-700 mt-0.5">
+                  {reconciliationStats.totalCarryForwardShort.toLocaleString()} b
+                </div>
+                <div className="text-[10px] text-amber-900">
+                  {reconciliationStats.unpunchedHoldIds.length} unpunched / hold truck(s)
+                </div>
+              </div>
+              <div className="px-3 py-2 rounded border border-indigo-200 bg-indigo-50/70">
+                <div className="text-[10px] font-semibold uppercase text-indigo-800">Yesterday CF Cleared</div>
+                <div className="text-sm font-bold font-mono-num text-indigo-950 mt-0.5">
+                  {reconciliationStats.yesterdayClearedBags.toLocaleString()} b
+                </div>
+                <div className="text-[10px] text-indigo-800">
+                  {reconciliationStats.yesterdayClearedDemands} carry-fwd demand(s)
+                </div>
+              </div>
+            </div>
+
+            {/* Day Close & Rollover Controls */}
+            <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
+              <input
+                type="text"
+                disabled={Boolean(activeDayRecord?.locked)}
+                value={closeDayNote}
+                onChange={(e) => setCloseDayNote(e.target.value)}
+                placeholder="Shift Closing Remark (e.g. 500 b hold for truck arrival, 100 b PA50 short)..."
+                className="flex-1 min-w-[240px] px-2.5 py-1.5 text-xs border border-slate-300 rounded bg-white disabled:bg-slate-100"
+              />
+              {activeDayRecord?.locked ? (
+                onUnlockDayClose && (
+                  <button
+                    type="button"
+                    onClick={() => onUnlockDayClose(activeDateIso)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-rose-900 bg-rose-50 hover:bg-rose-100 border border-rose-300 rounded-md"
+                  >
+                    <Unlock className="w-3.5 h-3.5" />
+                    Unlock Closed Day (PIN)
+                  </button>
+                )
+              ) : (
+                onCloseDayAndRollover && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onCloseDayAndRollover({
+                        dateIso: activeDateIso,
+                        targetBags: Math.max(0, Number(targetBagsDraft) || 0),
+                        targetTrucks: Math.max(0, Number(targetTrucksDraft) || 0),
+                        autoPostponeIds: reconciliationStats.unpunchedHoldIds,
+                        notes: closeDayNote.trim(),
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md whitespace-nowrap"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    Close Day &amp; Rollover ({reconciliationStats.unpunchedHoldIds.length} Pending)
+                  </button>
+                )
+              )}
+            </div>
+
+            {/* Exact Queue of Unpunched / Postponed / Cut Demands for Next-Day Action */}
+            {reconciliationStats.queueRows.length > 0 && (
+              <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                <div className="text-[11px] font-bold text-slate-800">
+                  Carry-Forward / Pending / Cut Demands ({reconciliationStats.queueRows.length}) — Kis Party / Gaadi ka Kitna Baki Hai:
+                </div>
+                <div className="max-h-44 overflow-y-auto border border-slate-200 rounded divide-y divide-slate-100">
+                  {reconciliationStats.queueRows.map((qr) => {
+                    const m = getDemandMetaEntry(demandMeta, qr.demandId);
+                    const isHold = isHoldPlaceholderVehicle(qr.vehicleNo);
+                    const isPostponed = m?.carryForwardStatus === 'POSTPONED_HOLD';
+                    const cutBags = Math.max(0, qr.plannedBags - qr.actualBilledBags);
+                    return (
+                      <div
+                        key={qr.demandId}
+                        className="px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] hover:bg-slate-50"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono-num font-bold text-slate-900">{qr.demandId}</span>
+                          <span className="font-mono-num font-semibold text-blue-900">{qr.vehicleNo}</span>
+                          <span className="text-slate-500">Route {qr.route || 'ALL'}</span>
+                          {isPostponed && (
+                            <span className="px-1.5 py-0.2 rounded bg-amber-100 border border-amber-300 text-amber-950 font-bold text-[10px]">
+                              POSTPONED · {m?.carryForwardReason || 'Next Day'}
+                            </span>
+                          )}
+                          {!qr.isPunched && (
+                            <span className="font-mono-num font-bold text-red-700">
+                              Unpunched: {qr.plannedBags.toLocaleString()} b
+                            </span>
+                          )}
+                          {qr.isPunched && cutBags > 0 && (
+                            <span className="font-mono-num font-bold text-amber-800">
+                              Billing Cut: −{cutBags.toLocaleString()} b
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {cfReassignId === qr.demandId && onReassignHoldVehicle ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                const clean = cfReassignVeh.trim().toUpperCase().replace(/\s+/g, '');
+                                if (!clean) return;
+                                onReassignHoldVehicle(qr.demandId, clean);
+                                setCfReassignId(null);
+                                setCfReassignVeh('');
+                              }}
+                              className="inline-flex items-center gap-1"
+                            >
+                              <input
+                                type="text"
+                                autoFocus
+                                value={cfReassignVeh}
+                                onChange={(e) => setCfReassignVeh(e.target.value.toUpperCase())}
+                                placeholder="Real Gaadi No"
+                                className="w-28 px-1.5 py-0.5 border border-emerald-500 rounded font-mono-num uppercase bg-white"
+                              />
+                              <button
+                                type="submit"
+                                className="px-2 py-0.5 bg-emerald-700 text-white rounded font-semibold"
+                              >
+                                Assign
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setCfReassignId(null)}
+                                className="text-slate-500 p-0.5"
+                              >
+                                <X className="w-3 h-3" />
+                              </button>
+                            </form>
+                          ) : (
+                            <>
+                              {(isHold || isPostponed) && onReassignHoldVehicle && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setCfReassignId(qr.demandId);
+                                    setCfReassignVeh('');
+                                  }}
+                                  className="px-2 py-0.5 font-semibold text-emerald-900 bg-emerald-50 border border-emerald-300 rounded hover:bg-emerald-100"
+                                >
+                                  <Truck className="w-3 h-3 inline mr-1" />
+                                  Assign Real Gaadi
+                                </button>
+                              )}
+                              {!qr.isPunched && onTogglePostponeDemand && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onTogglePostponeDemand(
+                                      qr.demandId,
+                                      isPostponed ? 'ACTIVE' : 'POSTPONED_HOLD',
+                                      isPostponed ? undefined : 'Postponed Next Day'
+                                    )
+                                  }
+                                  className="px-2 py-0.5 font-semibold text-amber-900 bg-amber-50 border border-amber-300 rounded hover:bg-amber-100"
+                                >
+                                  {isPostponed ? 'Resume Active' : 'Postpone'}
+                                </button>
+                              )}
+                              {onLoadDemand && (
+                                <button
+                                  type="button"
+                                  onClick={() => onLoadDemand(qr.demandId)}
+                                  className="px-2 py-0.5 font-semibold text-blue-800 bg-blue-50 border border-blue-200 rounded hover:bg-blue-100"
+                                >
+                                  Open
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Demand-by-Demand Planning vs Actual Billing Table */}
+          <div className="print-bw bg-white border border-slate-200 rounded-lg overflow-x-auto">
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="bg-[#1F4E78] text-white">
+                  <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15">Date / Demand</th>
+                  <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15">Gaadi / Route</th>
+                  <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15">SAP OBD</th>
+                  <th className="px-2.5 py-2.5 text-right font-semibold border-r border-white/15">Order Qty</th>
+                  <th className="px-2.5 py-2.5 text-right font-semibold border-r border-white/15">Planned</th>
+                  <th className="px-2.5 py-2.5 text-right font-semibold border-r border-white/15">Actual Billed</th>
+                  <th className="px-2.5 py-2.5 text-right font-semibold border-r border-white/15">Variance</th>
+                  <th className="px-2.5 py-2.5 text-left font-semibold border-r border-white/15">Variance Reason &amp; Note</th>
+                  <th className="px-2.5 py-2.5 text-left font-semibold">Variant Short Details</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {visibleReportRows.map((r) => {
+                  const theme = getDemandColorTheme(r.colorCode);
+                  const presetHit = (DAILY_VARIANCE_REASON_PRESETS as readonly string[]).includes(
+                    r.varianceReason
+                  );
+                  return (
+                    <tr key={r.demandId} className="hover:bg-slate-50 align-top">
+                      <td className="px-2.5 py-2 whitespace-nowrap border-r border-slate-200">
+                        <div className="font-mono-num text-[10px] text-slate-500">{r.dateIso}</div>
+                        {onLoadDemand ? (
+                          <button
+                            type="button"
+                            onClick={() => onLoadDemand(r.demandId)}
+                            className="font-mono-num font-bold text-blue-700 hover:underline"
+                          >
+                            {r.demandId}
+                          </button>
+                        ) : (
+                          <span className="font-mono-num font-bold text-slate-900">{r.demandId}</span>
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2 whitespace-nowrap border-r border-slate-200">
+                        <div className="flex items-center gap-1.5">
+                          <span
+                            className="px-1.5 py-0.5 rounded text-[10px] font-bold font-mono-num"
+                            style={{ backgroundColor: theme.rowFill, color: theme.rowFont }}
+                          >
+                            {r.colorCode}
+                          </span>
+                          <span className="font-mono-num font-semibold text-slate-900">{r.vehicleNo}</span>
+                        </div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          Route {r.route}
+                          {r.freightAmount > 0 ? ` · ₹${r.freightAmount.toLocaleString()}` : ''}
+                        </div>
+                      </td>
+                      <td className="px-2.5 py-2 font-mono-num whitespace-nowrap border-r border-slate-200">
+                        {r.sapObdNo ? (
+                          <CopyableValue value={r.sapObdNo} label="SAP OBD" nowrap />
+                        ) : (
+                          <span className="text-[11px] font-semibold text-amber-700">OBD Pending</span>
+                        )}
+                        <div className="text-[10px] text-slate-500">{r.status}</div>
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono-num border-r border-slate-200 whitespace-nowrap">
+                        <div className="font-semibold text-slate-900">{r.originalOrderBags} b</div>
+                        <div className="text-[10px] text-slate-500">{r.originalOrderMt.toFixed(2)} MT</div>
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono-num border-r border-slate-200 whitespace-nowrap">
+                        <div className="font-semibold text-blue-800">{r.plannedBags} b</div>
+                        <div className="text-[10px] text-slate-500">{r.plannedMt.toFixed(2)} MT</div>
+                      </td>
+                      <td className="px-2.5 py-2 text-right font-mono-num border-r border-slate-200 whitespace-nowrap">
+                        <div
+                          className={`font-bold ${
+                            r.actualBilledBags > 0 ? 'text-emerald-700' : 'text-amber-700'
+                          }`}
+                        >
+                          {r.actualBilledBags} b
+                        </div>
+                        <div className="text-[10px] text-slate-500">
+                          {r.actualBilledMt.toFixed(2)} MT
+                          {r.kantaNetMt > 0 ? ` · K:${r.kantaNetMt.toFixed(2)}T` : ''}
+                        </div>
+                      </td>
+                      <td
+                        className={`px-2.5 py-2 text-right font-mono-num font-bold border-r border-slate-200 whitespace-nowrap ${
+                          r.varianceBags < 0
+                            ? 'text-red-700'
+                            : r.varianceBags > 0
+                            ? 'text-blue-700'
+                            : 'text-emerald-700'
+                        }`}
+                      >
+                        <div>
+                          {r.varianceBags > 0 ? `+${r.varianceBags}` : r.varianceBags} b
+                        </div>
+                        <div className="text-[10px] font-normal">
+                          {r.varianceMt > 0 ? `+${r.varianceMt.toFixed(2)}` : r.varianceMt.toFixed(2)} MT
+                        </div>
+                      </td>
+                      <td className="px-2.5 py-2 border-r border-slate-200 min-w-[220px]">
+                        {onUpdateLogisticsMeta ? (
+                          <div className="space-y-1">
+                            <select
+                              aria-label={`Variance reason for ${r.demandId}`}
+                              value={presetHit ? r.varianceReason : 'CUSTOM'}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                onUpdateLogisticsMeta(r.demandId, {
+                                  varianceReason: val === 'CUSTOM' ? r.varianceReason : val,
+                                });
+                              }}
+                              className="w-full px-2 py-1 text-[11px] font-semibold border border-slate-300 rounded bg-white text-slate-800"
+                            >
+                              {DAILY_VARIANCE_REASON_PRESETS.map((p) => (
+                                <option key={p} value={p}>
+                                  {p}
+                                </option>
+                              ))}
+                              {!presetHit && <option value="CUSTOM">{r.varianceReason}</option>}
+                            </select>
+                            <input
+                              type="text"
+                              value={r.varianceNote}
+                              onChange={(e) =>
+                                onUpdateLogisticsMeta(r.demandId, { varianceNote: e.target.value })
+                              }
+                              placeholder="Optional remark / party or SKU short note..."
+                              className="w-full px-2 py-1 text-[11px] border border-slate-200 rounded bg-amber-50/40 text-slate-700"
+                            />
+                          </div>
+                        ) : (
+                          <div>
+                            <div className="font-semibold text-slate-800">{r.varianceReason}</div>
+                            {r.varianceNote && (
+                              <div className="text-[10px] text-slate-500">{r.varianceNote}</div>
+                            )}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-2.5 py-2 min-w-[190px]">
+                        {r.variantShortItems.length === 0 ? (
+                          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                            <CheckCircle2 className="w-3 h-3" />
+                            No Variant Short
+                          </span>
+                        ) : (
+                          <div className="space-y-1">
+                            {r.variantShortItems.map((vs) => (
+                              <div
+                                key={vs.materialCode}
+                                className="px-2 py-1 rounded bg-red-50 border border-red-200 text-[10px] text-red-950 flex items-center justify-between gap-2"
+                              >
+                                <span className="truncate font-medium">
+                                  <span className="font-mono-num font-bold">{vs.materialCode}</span> ·{' '}
+                                  {vs.productDescription}
+                                </span>
+                                <span className="font-mono-num font-bold text-red-700 whitespace-nowrap">
+                                  −{vs.shortBags}b
+                                </span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+
+          {/* Daily SKU-Level Variant Short Summary */}
+          {planVsBilling.skuShorts.length > 0 && (
+            <div className="print-bw bg-white border border-slate-200 rounded-lg overflow-hidden">
+              <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-800 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                  Daily SKU-Wise Variant Short &amp; Billed Summary ({planVsBilling.skuShorts.length} SKUs)
+                </h2>
+                <span className="text-[11px] text-slate-500">
+                  Shows Demand cuts (Order vs Planned) + Live FG Stock balance per variant
+                </span>
+              </div>
+              <div className="overflow-x-auto max-h-[300px]">
+                <table className="w-full border-collapse text-xs">
+                  <thead className="sticky top-0 bg-slate-100 text-slate-700 border-b border-slate-200">
+                    <tr>
+                      <th className="px-3 py-2 text-left font-semibold">Material Code</th>
+                      <th className="px-3 py-2 text-left font-semibold">Product Description</th>
+                      <th className="px-3 py-2 text-right font-semibold">Demands</th>
+                      <th className="px-3 py-2 text-right font-semibold">Order Qty</th>
+                      <th className="px-3 py-2 text-right font-semibold">Planned</th>
+                      <th className="px-3 py-2 text-right font-semibold">Actual Billed</th>
+                      <th className="px-3 py-2 text-right font-semibold">Cut / Short</th>
+                      <th className="px-3 py-2 text-right font-semibold">FG Bal</th>
+                      <th className="px-3 py-2 text-left font-semibold">Status</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {planVsBilling.skuShorts.map((s) => {
+                      const isShortRow = s.shortVsOrderBags > 0 || (fgStock.length > 0 && s.fgAvailable < 0);
+                      return (
+                        <tr key={s.materialCode} className={isShortRow ? 'bg-red-50/50' : 'hover:bg-slate-50'}>
+                          <td className="px-3 py-1.5 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
+                            {s.materialCode}
+                          </td>
+                          <td className="px-3 py-1.5 text-slate-800">{s.productDescription}</td>
+                          <td className="px-3 py-1.5 text-right font-mono-num text-slate-600">
+                            {s.demandsCount}
+                          </td>
+                          <td className="px-3 py-1.5 text-right font-mono-num font-semibold">
+                            {s.originalOrderBags.toLocaleString()}
+                          </td>
+                          <td className="px-3 py-1.5 text-right font-mono-num text-blue-800 font-semibold">
+                            {s.plannedBags.toLocaleString()}
+                          </td>
+                          <td className="px-3 py-1.5 text-right font-mono-num text-emerald-700 font-bold">
+                            {s.actualBilledBags.toLocaleString()}
+                          </td>
+                          <td
+                            className={`px-3 py-1.5 text-right font-mono-num font-bold ${
+                              s.shortVsOrderBags > 0 ? 'text-red-700' : 'text-slate-400'
+                            }`}
+                          >
+                            {s.shortVsOrderBags > 0 ? `−${s.shortVsOrderBags}` : '0'}
+                          </td>
+                          <td
+                            className={`px-3 py-1.5 text-right font-mono-num font-semibold ${
+                              fgStock.length > 0 && s.fgAvailable < 0 ? 'text-red-700' : 'text-slate-600'
+                            }`}
+                          >
+                            {fgStock.length > 0 ? s.fgAvailable.toLocaleString() : '—'}
+                          </td>
+                          <td
+                            className={`px-3 py-1.5 font-semibold whitespace-nowrap ${
+                              isShortRow ? 'text-red-700' : 'text-emerald-700'
+                            }`}
+                          >
+                            {s.statusLabel}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div className="print-bw bg-white border border-slate-200 rounded-lg overflow-x-auto">
+          <table className="w-full border-collapse text-xs">
+            <thead>
+              <tr className="bg-[#1F4E78] text-white">
+                <th className="px-3 py-2.5 text-center font-semibold border-r border-white/15">SR</th>
+                <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15">Vehicle No</th>
+                <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15">Colour Codes</th>
+                <th className="px-3 py-2.5 text-right font-semibold border-r border-white/15">Demands Count</th>
+                <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15">Routes</th>
+                <th className="px-3 py-2.5 text-right font-semibold border-r border-white/15">Total Qty</th>
+                <th className="px-3 py-2.5 text-right font-semibold border-r border-white/15">Est. Weight (MT)</th>
+                <th className="px-3 py-2.5 text-left font-semibold border-r border-white/15">Status</th>
+                <th className="px-3 py-2.5 text-left font-semibold">SAP OBD / Billing No</th>
               </tr>
-            ))}
-            <tr className="bg-slate-50 font-bold border-t-2 border-slate-300">
-              <td colSpan={5} className="px-3 py-2.5 text-right text-slate-800">
-                GRAND TOTAL
-              </td>
-              <td className="px-3 py-2.5 text-right font-mono-num text-slate-900">{grandTotal}</td>
-              <td className="px-3 py-2.5 text-right font-mono-num text-slate-900">
-                {grandMt.toFixed(2)} MT
-              </td>
-              <td colSpan={2} />
-            </tr>
-          </tbody>
-        </table>
-      </div>
+            </thead>
+            <tbody className="divide-y divide-slate-200">
+              {rows.map((r) => (
+                <tr key={r.vehicleNo} className="hover:bg-slate-50">
+                  <td className="px-3 py-2 text-center font-mono-num text-slate-500">{r.sr}</td>
+                  <td className="px-3 py-2 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
+                    <CopyableValue value={r.vehicleNo} label="Vehicle No" />
+                  </td>
+                  <td className="px-3 py-2 font-mono-num text-slate-700">{r.colorCodes.join(', ')}</td>
+                  <td className="px-3 py-2 text-right font-mono-num text-slate-800">{r.demandsCount}</td>
+                  <td className="px-3 py-2 font-mono-num text-slate-700">{r.routes.join(', ')}</td>
+                  <td className="px-3 py-2 text-right font-mono-num font-bold text-slate-900">
+                    {r.totalQty}
+                  </td>
+                  <td className="px-3 py-2 text-right font-mono-num font-semibold text-slate-800">
+                    {(r.totalMt || 0).toFixed(2)} MT
+                  </td>
+                  <td className="px-3 py-2 text-slate-700">{r.status}</td>
+                  <td className="px-3 py-2 font-mono-num text-slate-700 whitespace-nowrap">
+                    <CopyableValue value={r.sapObdNo} label="SAP OBD" />
+                  </td>
+                </tr>
+              ))}
+              <tr className="bg-slate-50 font-bold border-t-2 border-slate-300">
+                <td colSpan={5} className="px-3 py-2.5 text-right text-slate-800">
+                  GRAND TOTAL
+                </td>
+                <td className="px-3 py-2.5 text-right font-mono-num text-slate-900">{grandTotal}</td>
+                <td className="px-3 py-2.5 text-right font-mono-num text-slate-900">
+                  {grandMt.toFixed(2)} MT
+                </td>
+                <td colSpan={2} />
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 };

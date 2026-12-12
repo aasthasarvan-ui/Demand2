@@ -1691,6 +1691,15 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
                         }
                         className="w-24 px-1.5 py-1 border border-slate-300 rounded font-mono-num text-right font-semibold bg-white"
                       />
+                      {r.freightRate && r.freightRate > 0 ? (
+                        <div className="text-[10px] font-mono-num text-indigo-700 font-semibold mt-0.5 whitespace-nowrap">
+                          {r.freightMode === 'PER_BAG'
+                            ? `Rate ₹${r.freightRate}/Bag`
+                            : r.freightMode === 'PER_MT'
+                            ? `Rate ₹${r.freightRate}/MT`
+                            : `Fixed ₹${r.freightRate}`}
+                        </div>
+                      ) : null}
                     </td>
                     <td className="py-2 px-2 text-right">
                       <input

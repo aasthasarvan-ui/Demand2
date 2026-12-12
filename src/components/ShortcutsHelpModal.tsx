@@ -17,7 +17,9 @@ const SHORTCUT_GROUPS: Array<{ title: string; items: ShortcutItem[] }> = [
     title: 'Core Dispatch Actions & Quick Input',
     items: [
       { keys: 'Ctrl + Enter  /  Alt + G', action: '1. Generate Demand', detail: 'Create demand from typed Parties & Gaadi No' },
-      { keys: 'Ctrl + Alt + W', action: 'Focus Gaadi Number', detail: 'Jump to Quick Input & focus Gaadi No field with truck suggestions' },
+      { keys: 'Ctrl + Alt + W', action: 'Focus Gaadi Number', detail: 'Jump to Quick Input & focus Gaadi No field with truck suggestions (Enter → Rate)' },
+      { keys: 'Ctrl + Alt + A', action: 'Focus Freight Rate', detail: 'Focus Gaadi Freight Rate beside Vehicle No (press B/M/F for ₹/Bag, ₹/MT, Fixed ₹, Enter → DR)' },
+      { keys: 'Ctrl + Alt + Z', action: 'Focus Parties / DR Code', detail: 'Jump cursor directly into Parties (DR / AG / POS) box for fast code entry' },
       { keys: 'Ctrl + Alt + N', action: 'Queue All Unplanned Parties', detail: 'Append all remaining unplanned parties in Quick Input picker' },
       { keys: 'Ctrl + Alt + S', action: 'Fast Skipped Orders Drawer', detail: 'Open global Skipped/Unplanned orders drawer & + Add to truck in 1 click' },
       { keys: 'Ctrl + Alt + V', action: 'Master Sheet (Vehicle & DR/AG/Route)', detail: 'Open permanent Vehicle Directory & Party/Agency/Route master catalog' },

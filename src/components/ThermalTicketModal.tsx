@@ -1,15 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Printer, Receipt, Tag, X } from 'lucide-react';
+import { Download, Printer, Receipt, Tag, X } from 'lucide-react';
 import {
   ArchiveRecord,
   DemandLogisticsMeta,
   DemandMatrixData,
+  ShortNameAliases,
   WorkspaceBrandingConfig,
 } from '../types/demand';
 import { computeMatrixWeightSummary, formatDisplayDateTime } from '../utils/demandEngine';
 import { generateDemandDownloadQr, renderModulesToSvgDataUrl } from '../utils/demandQr';
 import { getDisplayBrandName } from '../utils/documentBranding';
+import { getMaterialShortLabel, getPartyShortLabel } from '../utils/dispatchExtras';
+import { exportBatchThermalSlipsPdf } from '../utils/shiftReportsPdf';
 
 interface ThermalTicketModalProps {
   open: boolean;
@@ -19,6 +22,12 @@ interface ThermalTicketModalProps {
   logisticsMeta?: DemandLogisticsMeta;
   defaultBagWeightKg: number;
   branding?: WorkspaceBrandingConfig;
+  shortNameAliases?: ShortNameAliases;
+  onToast?: (
+    tone: 'success' | 'info' | 'warning' | 'error',
+    title: string,
+    detail?: string
+  ) => void;
 }
 
 type SlipPrinterType = 'thermal_80mm' | 'a4_printer';
@@ -32,8 +41,11 @@ export const ThermalTicketModal: React.FC<ThermalTicketModalProps> = ({
   logisticsMeta,
   defaultBagWeightKg,
   branding,
+  shortNameAliases,
+  onToast,
 }) => {
   const [ticketMode, setTicketMode] = useState<'gate_pass' | 'bundle_tags'>('gate_pass');
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
   const [printerType, setPrinterType] = useState<SlipPrinterType>(() => {
     try {
       const saved = localStorage.getItem(PRINTER_TYPE_KEY);
@@ -179,12 +191,18 @@ export const ThermalTicketModal: React.FC<ThermalTicketModalProps> = ({
 
       <div className="border-t border-b border-dashed border-black py-1.5">
         <div className="font-bold text-[10px] mb-1">MATERIAL SUMMARY:</div>
-        {skuTotals.map((s) => (
-          <div key={s.materialCode} className="flex justify-between gap-2 text-[10px]">
-            <span className="truncate">{s.productDescription}</span>
-            <strong className="shrink-0">{s.qty} b</strong>
-          </div>
-        ))}
+        {skuTotals.map((s) => {
+          const matShort = getMaterialShortLabel(s.materialCode, shortNameAliases);
+          return (
+            <div key={s.materialCode} className="flex justify-between gap-2 text-[10px]">
+              <span className="truncate">
+                {matShort ? `[${matShort}] ` : ''}
+                {s.productDescription}
+              </span>
+              <strong className="shrink-0">{s.qty} b</strong>
+            </div>
+          );
+        })}
         <div className="border-t border-dotted border-black mt-1 pt-1 flex justify-between font-bold">
           <span>TOTAL ({matrix.rows.length} PARTIES):</span>
           <span>
@@ -228,6 +246,11 @@ export const ThermalTicketModal: React.FC<ThermalTicketModalProps> = ({
 
   const renderBundleTagCard = (row: (typeof matrix.rows)[number], idx: number) => {
     const rowBags = matrix.products.reduce((s, p) => s + (Number(row.quantities[p.key]) || 0), 0);
+    const partyNick = getPartyShortLabel(
+      row.drCode || '',
+      row.agNo,
+      shortNameAliases
+    );
     return (
       <div
         key={`${row.orderKey}_${idx}`}
@@ -239,7 +262,10 @@ export const ThermalTicketModal: React.FC<ThermalTicketModalProps> = ({
           </span>
           <span>{matrix.vehicleNo}</span>
         </div>
-        <div className="font-bold text-xs">{row.partyName}</div>
+        <div className="font-bold text-xs">
+          {partyNick ? `[${partyNick}] ` : ''}
+          {row.partyName}
+        </div>
         <div className="text-[10px] flex justify-between">
           <span>DR: {row.drCode || row.agNo || '—'}</span>
           <span>SO: {row.salesOrder || '—'}</span>
@@ -248,9 +274,13 @@ export const ThermalTicketModal: React.FC<ThermalTicketModalProps> = ({
           {matrix.products.map((prod) => {
             const q = Number(row.quantities[prod.key]) || 0;
             if (q <= 0) return null;
+            const matShort = getMaterialShortLabel(prod.materialCode, shortNameAliases);
             return (
               <div key={prod.key} className="flex justify-between gap-2">
-                <span className="truncate">{prod.productDescription}</span>
+                <span className="truncate">
+                  {matShort ? `[${matShort}] ` : ''}
+                  {prod.productDescription}
+                </span>
                 <strong>{q}</strong>
               </div>
             );
@@ -283,6 +313,41 @@ export const ThermalTicketModal: React.FC<ThermalTicketModalProps> = ({
             </h2>
           </div>
           <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={downloadingPdf}
+              onClick={async () => {
+                if (!matrix || downloadingPdf) return;
+                setDownloadingPdf(true);
+                try {
+                  await exportBatchThermalSlipsPdf({
+                    matrices: [matrix],
+                    archive,
+                    demandMeta: logisticsMeta ? { [matrix.demandId]: logisticsMeta } : {},
+                    defaultBagWeightKg,
+                    branding,
+                    shortNameAliases,
+                  });
+                  onToast?.(
+                    'success',
+                    '80mm Slip PDF Downloaded',
+                    `${matrix.vehicleNo} (${matrix.demandId}) 80mm thermal PDF ready.`
+                  );
+                } catch (err) {
+                  onToast?.(
+                    'error',
+                    '80mm PDF Failed',
+                    err instanceof Error ? err.message : 'Thermal PDF export failed'
+                  );
+                } finally {
+                  setDownloadingPdf(false);
+                }
+              }}
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-300 rounded disabled:opacity-50"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {downloadingPdf ? 'Saving...' : '80mm PDF'}
+            </button>
             <button
               type="button"
               onClick={() => window.print()}

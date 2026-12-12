@@ -455,22 +455,31 @@ export function filterVehicleSuggestions(
 export function filterPartySuggestions(
   all: KnownPartySuggestion[],
   query: string,
-  limit = 8
+  limit = 8,
+  shortNameAliases?: { parties?: Record<string, string> }
 ): KnownPartySuggestion[] {
   const q = query.trim().toUpperCase();
   if (!q) return all.slice(0, limit);
   const qNoDash = q.replace(/[\s-]+/g, '');
+  const partyAliasMap = shortNameAliases?.parties || {};
   const scored = all
     .map((p) => {
-      const ag = p.agNo.toUpperCase();
-      const dr = p.drCode.toUpperCase();
-      const pos = p.posCode.toUpperCase();
-      const name = p.partyName.toUpperCase();
-      const so = p.latestSalesOrder.toUpperCase();
+      const ag = String(p.agNo || '').toUpperCase();
+      const dr = String(p.drCode || '').toUpperCase();
+      const pos = String(p.posCode || '').toUpperCase();
+      const name = String(p.partyName || '').toUpperCase();
+      const so = String(p.latestSalesOrder || '').toUpperCase();
+      const nick = ((dr && partyAliasMap[dr]) || (ag && partyAliasMap[ag]) || '')
+        .trim()
+        .toUpperCase()
+        .replace(/\s+/g, '');
       let score = 0;
       if (ag === q || dr === q || pos === q || so === q) score = 100;
+      else if (nick && nick === qNoDash) score = 95;
+      else if (nick && nick.startsWith(qNoDash)) score = 85;
       else if (ag.startsWith(q) || dr.startsWith(q) || pos.startsWith(qNoDash)) score = 80;
       else if (dr.includes(q) || ag.includes(q) || pos.includes(qNoDash) || so.includes(q)) score = 65;
+      else if (nick && nick.includes(qNoDash)) score = 60;
       else if (name.includes(q)) score = 50;
       if (score > 0 && p.inPending) score += 15;
       return { p, score };

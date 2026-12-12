@@ -17,7 +17,13 @@ import {
   RowWiseDemandLine,
 } from '../types/demand';
 import { copyTextToClipboard, uniqueNonEmpty } from '../utils/clipboard';
-import { getDemandColorTheme } from '../utils/colorEngine';
+import {
+  buildDemandDistChannelStyleMap,
+  buildDemandPlantStyleMap,
+  getDemandColorTheme,
+  normalizeBadgePlantCode,
+  normalizeDistChannelCode,
+} from '../utils/colorEngine';
 import {
   buildRowWiseLinesFromArchive,
   buildRowWiseLinesFromMatrix,
@@ -61,6 +67,8 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
   );
   const [vehicleFilter, setVehicleFilter] = useState('ALL');
   const [routeFilter, setRouteFilter] = useState('ALL');
+  const [plantFilter, setPlantFilter] = useState('ALL');
+  const [distFilter, setDistFilter] = useState('ALL');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [page, setPage] = useState(1);
@@ -72,7 +80,7 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
 
   useEffect(() => {
     setPage(1);
-  }, [scope, vehicleFilter, routeFilter, deferredSearch]);
+  }, [scope, vehicleFilter, routeFilter, plantFilter, distFilter, deferredSearch]);
 
   const currentLines = useMemo(
     () => buildRowWiseLinesFromMatrix(currentMatrix, archive),
@@ -99,11 +107,28 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
     return Array.from(s).sort();
   }, [baseLines]);
 
+  const plantStyleMap = useMemo(() => buildDemandPlantStyleMap(baseLines), [baseLines]);
+  const distStyleMap = useMemo(() => buildDemandDistChannelStyleMap(baseLines), [baseLines]);
+
+  const plants = useMemo(
+    () => Array.from(plantStyleMap.keys()),
+    [plantStyleMap]
+  );
+
+  const distChannels = useMemo(
+    () => Array.from(distStyleMap.keys()),
+    [distStyleMap]
+  );
+
   const filtered = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
     return baseLines.filter((l) => {
       if (vehicleFilter !== 'ALL' && l.vehicleNo !== vehicleFilter) return false;
       if (routeFilter !== 'ALL' && l.route !== routeFilter) return false;
+      if (plantFilter !== 'ALL' && normalizeBadgePlantCode(l.plantCode) !== plantFilter) return false;
+      if (distFilter !== 'ALL' && normalizeDistChannelCode(l.distributionChannel) !== distFilter) {
+        return false;
+      }
       if (!q) return true;
       return (
         l.demandId.toLowerCase().includes(q) ||
@@ -125,7 +150,7 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
         l.sapObdNo.toLowerCase().includes(q)
       );
     });
-  }, [baseLines, vehicleFilter, routeFilter, deferredSearch]);
+  }, [baseLines, vehicleFilter, routeFilter, plantFilter, distFilter, deferredSearch]);
 
   const PAGE_SIZE = 100;
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
@@ -479,6 +504,41 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
               ))}
             </select>
           )}
+
+          {plants.length > 1 && (
+            <select
+              aria-label="Filter by plant"
+              value={plantFilter}
+              onChange={(e) => setPlantFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="ALL">All Plants ({plants.length})</option>
+              {plants.map((p) => {
+                const st = plantStyleMap.get(p);
+                return (
+                  <option key={p} value={p}>
+                    {st ? `${st.shortCode} · ${p}` : p}
+                  </option>
+                );
+              })}
+            </select>
+          )}
+
+          {distChannels.length > 1 && (
+            <select
+              aria-label="Filter by distribution channel"
+              value={distFilter}
+              onChange={(e) => setDistFilter(e.target.value)}
+              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-blue-600"
+            >
+              <option value="ALL">All Dist. Chl ({distChannels.length})</option>
+              {distChannels.map((dc) => (
+                <option key={dc} value={dc}>
+                  DC {dc}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
 
         {/* Sales Order Copy Progress & Next-SO Highlight Tracker */}
@@ -691,10 +751,52 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
                     {line.orderDate ? formatDisplayDate(line.orderDate) : '—'}
                   </td>
                   <td className="px-2.5 py-1.5 text-center font-mono-num border-r border-slate-300/70 whitespace-nowrap">
-                    {line.distributionChannel || '—'}
+                    {(() => {
+                      const dKey = normalizeDistChannelCode(line.distributionChannel);
+                      const dStyle = dKey ? distStyleMap.get(dKey) : undefined;
+                      if (!line.distributionChannel) return <span className="opacity-50">—</span>;
+                      return dStyle ? (
+                        <span
+                          style={{
+                            backgroundColor: dStyle.bgCss,
+                            color: dStyle.textCss,
+                            borderColor: dStyle.borderCss,
+                          }}
+                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[11px] font-bold leading-none"
+                        >
+                          <span
+                            className="inline-block w-1.5 h-1.5 rounded-xs shrink-0"
+                            style={{ backgroundColor: dStyle.dotCss }}
+                          />
+                          <span>{line.distributionChannel}</span>
+                        </span>
+                      ) : (
+                        line.distributionChannel
+                      );
+                    })()}
                   </td>
                   <td className="px-2.5 py-1.5 text-center font-mono-num font-semibold border-r border-slate-300/70 whitespace-nowrap">
-                    {line.plantCode || '—'}
+                    {(() => {
+                      const pKey = normalizeBadgePlantCode(line.plantCode);
+                      const pStyle = pKey ? plantStyleMap.get(pKey) : undefined;
+                      if (!pKey) return <span className="opacity-50">—</span>;
+                      return pStyle ? (
+                        <span
+                          style={{
+                            backgroundColor: pStyle.bgCss,
+                            color: pStyle.textCss,
+                            borderColor: pStyle.borderCss,
+                          }}
+                          title={`Plant ${pKey} · Code ${pStyle.shortCode}`}
+                          className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border text-[10.5px] font-bold leading-none"
+                        >
+                          <span className="opacity-85">{pStyle.shortCode}:</span>
+                          <span>{pKey}</span>
+                        </span>
+                      ) : (
+                        pKey
+                      );
+                    })()}
                   </td>
                   <td className="px-2.5 py-1.5 font-medium border-r border-slate-300/70">
                     <CopyableValue value={line.partyName} label="Party Name" />

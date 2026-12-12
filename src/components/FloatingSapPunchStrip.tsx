@@ -1,0 +1,1052 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ClipboardList,
+  Copy,
+  ExternalLink,
+  GripHorizontal,
+  Maximize2,
+  Minimize2,
+  PictureInPicture2,
+  Pin,
+  RotateCcw,
+  Undo2,
+  X,
+} from 'lucide-react';
+import { DemandMatrixData } from '../types/demand';
+import {
+  buildSapVl01nGridText,
+  normalizePlantCode,
+  normalizeSkuKey,
+} from '../utils/demandEngine';
+import { copyTextToClipboard } from '../utils/clipboard';
+import {
+  getSoCopyProgress,
+  normalizeSalesOrderKey,
+  useCopiedSalesOrders,
+} from '../utils/soCopyTracker';
+import { playSoundFx } from '../utils/soundFx';
+
+interface DocumentPictureInPictureApi {
+  requestWindow: (opts?: { width?: number; height?: number }) => Promise<Window>;
+  window?: Window | null;
+}
+
+function getDocPipApi(): DocumentPictureInPictureApi | undefined {
+  if (typeof window === 'undefined') return undefined;
+  return (window as unknown as { documentPictureInPicture?: DocumentPictureInPictureApi })
+    .documentPictureInPicture;
+}
+
+function cloneStylesToPipWindow(targetWin: Window): void {
+  const targetDoc = targetWin.document;
+  try {
+    Array.from(document.styleSheets).forEach((sheet) => {
+      try {
+        if (sheet.cssRules) {
+          const styleEl = targetDoc.createElement('style');
+          const cssText = Array.from(sheet.cssRules)
+            .map((rule) => rule.cssText)
+            .join('\n');
+          styleEl.textContent = cssText;
+          targetDoc.head.appendChild(styleEl);
+        }
+      } catch {
+        if (sheet.href) {
+          const linkEl = targetDoc.createElement('link');
+          linkEl.rel = 'stylesheet';
+          linkEl.href = sheet.href;
+          targetDoc.head.appendChild(linkEl);
+        }
+      }
+    });
+  } catch {
+    // ignore stylesheet sync errors
+  }
+
+  const baseStyle = targetDoc.createElement('style');
+  baseStyle.textContent = `
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: #f8fafc;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    * { box-sizing: border-box; }
+  `;
+  targetDoc.head.appendChild(baseStyle);
+}
+
+interface FloatingSapPunchStripProps {
+  open: boolean;
+  onClose: () => void;
+  matrix: DemandMatrixData | null;
+  materialSlocs?: Record<string, string>;
+  onOpenMarkObd?: () => void;
+  onOpenDemandView?: () => void;
+  onOpenSapPunchSheet?: () => void;
+}
+
+interface SoPunchGroup {
+  soKey: string;
+  salesOrder: string;
+  partyLabel: string;
+  agNo: string;
+  drCode: string;
+  totalQty: number;
+  lines: Array<{
+    itemNo: string;
+    materialCode: string;
+    productDescription: string;
+    qty: number;
+    sloc: string;
+    plant: string;
+  }>;
+}
+
+const POS_STORAGE_KEY = 'gaadidispatch_floating_sap_strip_pos_v1';
+const DEFAULT_WIDTH = 384;
+const DEFAULT_MIN_HEIGHT = 120;
+const HEADER_VISIBLE_HEIGHT = 52;
+
+function clampStripPosition(
+  x: number,
+  y: number,
+  widgetWidth = DEFAULT_WIDTH,
+  _widgetHeight = DEFAULT_MIN_HEIGHT,
+  viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280,
+  viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 720
+): { x: number; y: number } {
+  const pad = 8;
+  const effW = Math.min(
+    Math.max(240, widgetWidth || DEFAULT_WIDTH),
+    Math.max(240, viewportWidth - pad * 2)
+  );
+  const minX = pad;
+  const maxX = Math.max(pad, viewportWidth - effW - pad);
+  const maxY = Math.max(pad, viewportHeight - HEADER_VISIBLE_HEIGHT);
+  return {
+    x: Math.min(maxX, Math.max(minX, Math.round(x))),
+    y: Math.min(maxY, Math.max(pad, Math.round(y))),
+  };
+}
+
+function getDefaultPosition(): { x: number; y: number } {
+  if (typeof window === 'undefined') return { x: 24, y: 140 };
+  try {
+    const raw = window.localStorage.getItem(POS_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { x?: number; y?: number };
+      if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+        return clampStripPosition(parsed.x, parsed.y);
+      }
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return clampStripPosition(window.innerWidth - DEFAULT_WIDTH - 24, 140);
+}
+
+export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
+  open,
+  onClose,
+  matrix,
+  materialSlocs = {},
+  onOpenMarkObd,
+  onOpenDemandView,
+  onOpenSapPunchSheet,
+}) => {
+  const [pos, setPos] = useState<{ x: number; y: number }>(() => getDefaultPosition());
+  const [minimized, setMinimized] = useState(false);
+  const [manualSoKey, setManualSoKey] = useState<string>('');
+  const [recentCopyTag, setRecentCopyTag] = useState<string>('');
+  const [pipTarget, setPipTarget] = useState<{ win: Window; container: HTMLElement } | null>(null);
+  const [pipNotice, setPipNotice] = useState<string>('');
+
+  const { copiedSos, markCopied, markManyCopied, resetCopied } = useCopiedSalesOrders();
+
+  const widgetRef = useRef<HTMLDivElement | null>(null);
+  const pipWindowRef = useRef<Window | null>(null);
+  const livePosRef = useRef<{ x: number; y: number }>(pos);
+  livePosRef.current = pos;
+
+  const isDraggingRef = useRef<boolean>(false);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  const pipSupported = Boolean(getDocPipApi()?.requestWindow);
+
+  const soGroups = useMemo<SoPunchGroup[]>(() => {
+    if (!matrix || matrix.rows.length === 0) return [];
+    const map = new Map<string, SoPunchGroup>();
+    const order: string[] = [];
+
+    for (const row of matrix.rows) {
+      const rawSo = (row.salesOrder || '').trim();
+      const soKey = normalizeSalesOrderKey(rawSo);
+      if (!soKey) continue;
+
+      let group = map.get(soKey);
+      if (!group) {
+        group = {
+          soKey,
+          salesOrder: rawSo,
+          partyLabel: row.partyName || row.drCode || rawSo,
+          agNo: row.agNo || '',
+          drCode: row.drCode || '',
+          totalQty: 0,
+          lines: [],
+        };
+        map.set(soKey, group);
+        order.push(soKey);
+      }
+
+      for (const prod of matrix.products) {
+        const qty = Number(row.quantities[prod.key]) || 0;
+        if (qty <= 0) continue;
+        const matUp = prod.materialCode.trim().toUpperCase();
+        const sloc = materialSlocs[matUp] || materialSlocs[normalizeSkuKey(matUp)] || 'FG01';
+        const plant = normalizePlantCode(row.plantCodes?.[prod.key] || row.plantCode);
+        group.totalQty += qty;
+        group.lines.push({
+          itemNo: (row.lineItemNos?.[prod.key] || '').trim(),
+          materialCode: prod.materialCode || '',
+          productDescription: prod.productDescription || prod.materialCode || '',
+          qty,
+          sloc,
+          plant,
+        });
+      }
+    }
+
+    return order.map((k) => map.get(k)!);
+  }, [matrix, materialSlocs]);
+
+  const orderedSoKeys = useMemo(() => soGroups.map((g) => g.soKey), [soGroups]);
+  const progress = useMemo(
+    () => getSoCopyProgress(orderedSoKeys, copiedSos),
+    [orderedSoKeys, copiedSos]
+  );
+
+  // Reset manual selection whenever active matrix changes
+  useEffect(() => {
+    setManualSoKey('');
+  }, [matrix?.demandId]);
+
+  const activeGroupIndex = useMemo(() => {
+    if (soGroups.length === 0) return -1;
+    if (manualSoKey) {
+      const found = soGroups.findIndex((g) => g.soKey === manualSoKey);
+      if (found >= 0) return found;
+    }
+    if (progress.nextSo) {
+      const nextIdx = soGroups.findIndex((g) => g.soKey === progress.nextSo);
+      if (nextIdx >= 0) return nextIdx;
+    }
+    return 0;
+  }, [soGroups, manualSoKey, progress.nextSo]);
+
+  const activeGroup = activeGroupIndex >= 0 ? soGroups[activeGroupIndex] : null;
+
+  // Viewport clamping on open / minimize / resize
+  useEffect(() => {
+    if (!open) return;
+    const clampToWidget = () => {
+      if (isDraggingRef.current) return;
+      const el = widgetRef.current;
+      const w = el?.offsetWidth || DEFAULT_WIDTH;
+      const h = el?.offsetHeight || DEFAULT_MIN_HEIGHT;
+      setPos((prev) => {
+        const next = clampStripPosition(prev.x, prev.y, w, h);
+        livePosRef.current = next;
+        if (next.x === prev.x && next.y === prev.y) return prev;
+        return next;
+      });
+    };
+    const rafId = window.requestAnimationFrame(clampToWidget);
+    window.addEventListener('resize', clampToWidget);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.removeEventListener('resize', clampToWidget);
+    };
+  }, [open, minimized]);
+
+  useEffect(() => {
+    if (!open && dragCleanupRef.current) {
+      dragCleanupRef.current();
+    }
+    return () => {
+      if (dragCleanupRef.current) {
+        dragCleanupRef.current();
+      }
+    };
+  }, [open]);
+
+  const closePipWindow = () => {
+    const win = pipWindowRef.current;
+    pipWindowRef.current = null;
+    setPipTarget(null);
+    if (win && !win.closed) {
+      try {
+        win.close();
+      } catch {
+        // ignore close errors
+      }
+    }
+  };
+
+  useEffect(() => {
+    if (!open && pipWindowRef.current) {
+      closePipWindow();
+    }
+  }, [open]);
+
+  useEffect(() => {
+    return () => {
+      if (pipWindowRef.current && !pipWindowRef.current.closed) {
+        try {
+          pipWindowRef.current.close();
+        } catch {
+          // ignore
+        }
+      }
+      pipWindowRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (pipTarget?.win && !pipTarget.win.closed) {
+      pipTarget.win.document.title =
+        matrix && !matrix.isMultiDemand
+          ? `SAP Quick-Punch · ${matrix.colorCode} (${matrix.vehicleNo})`
+          : 'SAP Quick-Punch (Always on Top)';
+    }
+  }, [pipTarget, matrix]);
+
+  const handleTogglePip = async () => {
+    setPipNotice('');
+    if (pipTarget && !pipTarget.win.closed) {
+      closePipWindow();
+      return;
+    }
+
+    const api = getDocPipApi();
+    if (!api || typeof api.requestWindow !== 'function') {
+      setPipNotice(
+        'Always-on-Top Pop-Out sirf desktop Chrome/Edge (v116+) me chalta hai. Standalone Chrome tab me app kholein.'
+      );
+      return;
+    }
+
+    try {
+      const pipWin = await api.requestWindow({ width: 410, height: 530 });
+      pipWin.document.title =
+        matrix && !matrix.isMultiDemand
+          ? `SAP Quick-Punch · ${matrix.colorCode} (${matrix.vehicleNo})`
+          : 'SAP Quick-Punch (Always on Top)';
+      cloneStylesToPipWindow(pipWin);
+      const container = pipWin.document.createElement('div');
+      container.id = 'gd-pip-sap-strip-root';
+      container.className = 'w-full min-h-screen bg-white text-xs';
+      pipWin.document.body.appendChild(container);
+
+      const handlePageHide = () => {
+        pipWindowRef.current = null;
+        setPipTarget(null);
+      };
+      pipWin.addEventListener('pagehide', handlePageHide, { once: true });
+
+      pipWindowRef.current = pipWin;
+      setMinimized(false);
+      setPipTarget({ win: pipWin, container });
+      playSoundFx('scanner_beep');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      const inIframe = typeof window !== 'undefined' && window.self !== window.top;
+      setPipNotice(
+        inIframe
+          ? 'Preview iframe me browser ne Pop-Out block kiya hai. Is app ko direct Chrome/Edge tab me kholne par "Always on Top" window SAP HANA ke upar chipak kar khulegi.'
+          : msg
+          ? `Pop-Out open nahi ho paya (${msg}). Direct Chrome/Edge tab me try karein.`
+          : 'Pop-Out browser policy se blocked hai. Direct Chrome/Edge tab me kholein.'
+      );
+    }
+  };
+
+  const beginDragSession = (
+    startClientX: number,
+    startClientY: number,
+    mode: 'pointer' | 'mouse',
+    pointerId?: number
+  ) => {
+    if (dragCleanupRef.current) {
+      dragCleanupRef.current();
+    }
+    isDraggingRef.current = true;
+    const startPosX = livePosRef.current.x;
+    const startPosY = livePosRef.current.y;
+    const elWidth = widgetRef.current?.offsetWidth || DEFAULT_WIDTH;
+    const elHeight = widgetRef.current?.offsetHeight || DEFAULT_MIN_HEIGHT;
+    let rafId = 0;
+    let pendingTarget = { x: startPosX, y: startPosY };
+
+    const applyTransformNow = () => {
+      rafId = 0;
+      livePosRef.current = pendingTarget;
+      if (widgetRef.current) {
+        widgetRef.current.style.transform = `translate3d(${pendingTarget.x}px, ${pendingTarget.y}px, 0)`;
+      }
+      setPos(pendingTarget);
+    };
+
+    const handleMoveCoords = (clientX: number, clientY: number) => {
+      pendingTarget = clampStripPosition(
+        startPosX + (clientX - startClientX),
+        startPosY + (clientY - startClientY),
+        elWidth,
+        elHeight
+      );
+      if (!rafId) rafId = window.requestAnimationFrame(applyTransformNow);
+    };
+
+    const onPointerMove = (ev: PointerEvent) => {
+      if (pointerId !== undefined && ev.pointerId !== pointerId) return;
+      handleMoveCoords(ev.clientX, ev.clientY);
+    };
+    const onMouseMove = (ev: MouseEvent) => handleMoveCoords(ev.clientX, ev.clientY);
+
+    let dragFinished = false;
+    const detachAll = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        applyTransformNow();
+      }
+      isDraggingRef.current = false;
+      dragCleanupRef.current = null;
+      window.removeEventListener('pointermove', onPointerMove, true);
+      window.removeEventListener('pointerup', onPointerEnd, true);
+      window.removeEventListener('pointercancel', onPointerEnd, true);
+      document.removeEventListener('pointermove', onPointerMove, true);
+      document.removeEventListener('pointerup', onPointerEnd, true);
+      document.removeEventListener('pointercancel', onPointerEnd, true);
+      window.removeEventListener('mousemove', onMouseMove, true);
+      window.removeEventListener('mouseup', onMouseEnd, true);
+      document.removeEventListener('mousemove', onMouseMove, true);
+      document.removeEventListener('mouseup', onMouseEnd, true);
+      window.removeEventListener('blur', onWindowBlur);
+      document.body.style.userSelect = '';
+    };
+
+    const finishAndPersist = () => {
+      if (dragFinished) return;
+      dragFinished = true;
+      detachAll();
+      const committed = livePosRef.current;
+      setPos(committed);
+      try {
+        window.localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(committed));
+      } catch {
+        // ignore
+      }
+    };
+
+    function onPointerEnd(ev: PointerEvent) {
+      if (pointerId !== undefined && ev.pointerId !== pointerId) return;
+      finishAndPersist();
+    }
+    function onMouseEnd() {
+      finishAndPersist();
+    }
+    function onWindowBlur() {
+      finishAndPersist();
+    }
+
+    dragCleanupRef.current = () => {
+      dragFinished = true;
+      detachAll();
+    };
+
+    document.body.style.userSelect = 'none';
+    if (mode === 'pointer') {
+      window.addEventListener('pointermove', onPointerMove, true);
+      window.addEventListener('pointerup', onPointerEnd, true);
+      window.addEventListener('pointercancel', onPointerEnd, true);
+      document.addEventListener('pointermove', onPointerMove, true);
+      document.addEventListener('pointerup', onPointerEnd, true);
+      document.addEventListener('pointercancel', onPointerEnd, true);
+    } else {
+      window.addEventListener('mousemove', onMouseMove, true);
+      window.addEventListener('mouseup', onMouseEnd, true);
+      document.addEventListener('mousemove', onMouseMove, true);
+      document.addEventListener('mouseup', onMouseEnd, true);
+    }
+    window.addEventListener('blur', onWindowBlur);
+  };
+
+  const handleStartDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if ((e.target as HTMLElement).closest('button, input, select, a, label')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    e.preventDefault();
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // ignore
+    }
+    beginDragSession(e.clientX, e.clientY, 'pointer', e.pointerId);
+  };
+
+  const handleStartMouseDragFallback = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (isDraggingRef.current) return;
+    if ((e.target as HTMLElement).closest('button, input, select, a, label')) return;
+    if (e.button !== 0) return;
+    e.preventDefault();
+    beginDragSession(e.clientX, e.clientY, 'mouse');
+  };
+
+  const resetPosition = () => {
+    const elWidth = widgetRef.current?.offsetWidth || DEFAULT_WIDTH;
+    const elHeight = widgetRef.current?.offsetHeight || DEFAULT_MIN_HEIGHT;
+    const next = clampStripPosition(window.innerWidth - elWidth - 24, 140, elWidth, elHeight);
+    livePosRef.current = next;
+    setPos(next);
+    try {
+      window.localStorage.setItem(POS_STORAGE_KEY, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+  };
+
+  const flashCopied = (tag: string) => {
+    setRecentCopyTag(tag);
+    window.setTimeout(() => {
+      setRecentCopyTag((cur) => (cur === tag ? '' : cur));
+    }, 1500);
+  };
+
+  const copyFromActiveContext = async (text: string, label: string): Promise<boolean> => {
+    const pipWin = pipTarget?.win;
+    if (pipWin && !pipWin.closed) {
+      try {
+        if (pipWin.navigator?.clipboard && typeof pipWin.navigator.clipboard.writeText === 'function') {
+          await pipWin.navigator.clipboard.writeText(text);
+          return true;
+        }
+      } catch {
+        // fallback to pip document execCommand below
+      }
+      try {
+        const ta = pipWin.document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        pipWin.document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        const copied = pipWin.document.execCommand('copy');
+        pipWin.document.body.removeChild(ta);
+        if (copied) return true;
+      } catch {
+        // fallback to parent helper
+      }
+    }
+    return copyTextToClipboard(text, label);
+  };
+
+  const handleCopyOneSo = async (group: SoPunchGroup, advanceNext = true) => {
+    const ok = await copyFromActiveContext(group.salesOrder, `SO ${group.salesOrder}`);
+    if (!ok) return;
+    markCopied(group.soKey);
+    if (advanceNext) {
+      setManualSoKey('');
+    }
+    playSoundFx('scanner_beep');
+    flashCopied(`so:${group.soKey}`);
+  };
+
+  const handleCopyGroupLines = async (group: SoPunchGroup) => {
+    if (group.lines.length === 0) return;
+    const tsv = group.lines
+      .map((l) => [l.materialCode, String(l.qty), l.sloc].join('\t'))
+      .join('\n');
+    const ok = await copyFromActiveContext(
+      tsv,
+      `VL01N Items (${group.salesOrder} · ${group.lines.length} lines)`
+    );
+    if (ok) {
+      playSoundFx('scanner_beep');
+      flashCopied(`lines:${group.soKey}`);
+    }
+  };
+
+  const handleCopyAllSos = async () => {
+    if (soGroups.length === 0) return;
+    const list = soGroups.map((g) => g.salesOrder);
+    const ok = await copyFromActiveContext(list.join('\n'), `All Sales Orders (${list.length})`);
+    if (ok) {
+      markManyCopied(list);
+      setManualSoKey('');
+      playSoundFx('scanner_beep');
+      flashCopied('all_sos');
+    }
+  };
+
+  const handleCopyFullVl01n = async () => {
+    if (!matrix) return;
+    const text = buildSapVl01nGridText(matrix, materialSlocs);
+    const ok = await copyFromActiveContext(text, 'SAP VL01N Grid');
+    if (ok) {
+      playSoundFx('scanner_beep');
+      flashCopied('vl01n');
+    }
+  };
+
+  const handleCopyAppUrl = async () => {
+    if (typeof window === 'undefined') return;
+    const url = window.location.href;
+    const ok = await copyFromActiveContext(url, 'App URL');
+    if (ok) {
+      flashCopied('app_url');
+    }
+  };
+
+  if (!open) return null;
+
+  const isPipActive = Boolean(pipTarget && !pipTarget.win.closed);
+
+  const renderStripBody = (insidePip: boolean) => (
+    <div className="p-3 space-y-2.5">
+      {pipNotice && (
+        <div className="p-2 rounded-md border border-amber-300 bg-amber-50 text-[11px] text-amber-950 space-y-1.5">
+          <div>{pipNotice}</div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void handleCopyAppUrl()}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 text-amber-950 font-semibold text-[10px]"
+            >
+              <Copy className="w-3 h-3" />
+              {recentCopyTag === 'app_url' ? 'URL Copied!' : 'Copy App URL'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setPipNotice('')}
+              className="px-2 py-0.5 text-[10px] font-medium text-amber-800 hover:underline"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+          {!matrix || matrix.isMultiDemand || soGroups.length === 0 ? (
+            <div className="p-3 rounded-lg border border-dashed border-slate-300 bg-slate-50 text-center space-y-2">
+              <div className="text-slate-700 font-medium">
+                {matrix?.isMultiDemand
+                  ? 'All-Merged view active. Single Demand open karein to punch SOs.'
+                  : 'Koi active Demand load nahi hai (Quick Input ya Archive se ek gaadi kholein).'}
+              </div>
+              {onOpenDemandView && (
+                <button
+                  type="button"
+                  onClick={onOpenDemandView}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded"
+                >
+                  Open Demand View
+                  <ExternalLink className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          ) : (
+            <>
+              {/* Progress Bar + Prev / Next SO Stepper */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 font-mono-num text-[11px]">
+                  <span className="font-semibold text-slate-700">
+                    Copied{' '}
+                    <strong className="text-emerald-700">
+                      {progress.copiedCount}/{progress.totalCount}
+                    </strong>
+                  </span>
+                  {progress.copiedCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => resetCopied(orderedSoKeys)}
+                      title="Reset copied SO marks for this demand"
+                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:text-slate-900 bg-slate-100 border border-slate-200 rounded"
+                    >
+                      <Undo2 className="w-2.5 h-2.5" />
+                      Reset
+                    </button>
+                  )}
+                </div>
+
+                <div className="inline-flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={soGroups.length <= 1}
+                    onClick={() => {
+                      const prevIdx =
+                        (activeGroupIndex - 1 + soGroups.length) % soGroups.length;
+                      setManualSoKey(soGroups[prevIdx].soKey);
+                    }}
+                    title="Previous Sales Order"
+                    className="p-1 rounded border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="font-mono-num text-[11px] text-slate-600 px-1">
+                    {activeGroupIndex + 1}/{soGroups.length}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={soGroups.length <= 1}
+                    onClick={() => {
+                      const nextIdx = (activeGroupIndex + 1) % soGroups.length;
+                      setManualSoKey(soGroups[nextIdx].soKey);
+                    }}
+                    title="Next Sales Order"
+                    className="p-1 rounded border border-slate-300 bg-white hover:bg-slate-50 disabled:opacity-40"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Active / Next SO Spotlight */}
+              {activeGroup && (
+                <div
+                  className={`p-2.5 rounded-lg border space-y-2 ${
+                    copiedSos.has(activeGroup.soKey)
+                      ? 'bg-emerald-50/70 border-emerald-300'
+                      : 'bg-amber-50/75 border-amber-300'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono-num text-sm font-bold text-slate-900">
+                          {activeGroup.salesOrder}
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.2 rounded text-[10px] font-semibold border ${
+                            copiedSos.has(activeGroup.soKey)
+                              ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                              : 'bg-amber-200 text-amber-950 border-amber-400'
+                          }`}
+                        >
+                          {copiedSos.has(activeGroup.soKey) ? 'Copied' : 'Next'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-700 font-medium truncate mt-0.5">
+                        {activeGroup.agNo ? `AG ${activeGroup.agNo} · ` : ''}
+                        {activeGroup.drCode ? `${activeGroup.drCode} · ` : ''}
+                        {activeGroup.partyLabel}
+                      </div>
+                    </div>
+                    <span className="font-mono-num text-xs font-bold text-slate-900 shrink-0">
+                      {activeGroup.totalQty} bags
+                    </span>
+                  </div>
+
+                  {/* Line-item breakdown for SAP VL01N */}
+                  {activeGroup.lines.length > 0 && (
+                    <div className="bg-white border border-slate-200 rounded divide-y divide-slate-100 max-h-28 overflow-y-auto">
+                      {activeGroup.lines.map((ln, idx) => (
+                        <div
+                          key={`${ln.materialCode}_${idx}`}
+                          className="px-2 py-1 flex items-center justify-between gap-2 text-[11px]"
+                        >
+                          <div className="min-w-0 truncate">
+                            <span className="font-mono-num font-semibold text-slate-900">
+                              {ln.materialCode}
+                            </span>
+                            <span className="text-slate-500 ml-1.5 truncate">
+                              {ln.productDescription}
+                            </span>
+                          </div>
+                          <div className="font-mono-num shrink-0 flex items-center gap-1.5">
+                            <strong className="text-slate-900">{ln.qty}</strong>
+                            <span className="text-[10px] px-1 rounded bg-slate-100 text-slate-600 border border-slate-200">
+                              {ln.sloc}
+                            </span>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* 1-Click Copy SO & Copy VL01N Items */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyOneSo(activeGroup, true)}
+                      className="py-1.5 px-2 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
+                    >
+                      {recentCopyTag === `so:${activeGroup.soKey}` ? (
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {recentCopyTag === `so:${activeGroup.soKey}`
+                          ? 'SO Copied!'
+                          : progress.nextSo
+                          ? 'Copy Next SO'
+                          : 'Copy SO'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={activeGroup.lines.length === 0}
+                      onClick={() => void handleCopyGroupLines(activeGroup)}
+                      title="Copy Material + Qty + SLoc TSV for this Sales Order"
+                      className="py-1.5 px-2 rounded bg-blue-700 hover:bg-blue-800 text-white font-semibold flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-45 transition-colors"
+                    >
+                      {recentCopyTag === `lines:${activeGroup.soKey}` ? (
+                        <Check className="w-3.5 h-3.5" />
+                      ) : (
+                        <Copy className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {recentCopyTag === `lines:${activeGroup.soKey}`
+                          ? 'Items Copied!'
+                          : `VL01N Lines (${activeGroup.lines.length})`}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Quick SO List Pills/Chips for jumping directly */}
+              <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto">
+                {soGroups.map((g, idx) => {
+                  const isCur = idx === activeGroupIndex;
+                  const isDone = copiedSos.has(g.soKey);
+                  return (
+                    <button
+                      key={g.soKey}
+                      type="button"
+                      onClick={() => setManualSoKey(g.soKey)}
+                      title={`${g.partyLabel} (${g.totalQty} bags)`}
+                      className={`px-1.5 py-0.5 rounded font-mono-num text-[10px] font-semibold border transition-colors ${
+                        isCur
+                          ? 'bg-slate-900 text-white border-slate-900'
+                          : isDone
+                          ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      {isDone ? '✓ ' : ''}
+                      {g.salesOrder}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Bottom SAP Actions */}
+              <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => void handleCopyAllSos()}
+                  className="flex-1 py-1 px-2 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 font-semibold whitespace-nowrap text-[11px]"
+                >
+                  {recentCopyTag === 'all_sos'
+                    ? '✓ Copied All SOs'
+                    : `All SOs (${soGroups.length})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyFullVl01n()}
+                  className="flex-1 py-1 px-2 rounded border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 font-semibold whitespace-nowrap text-[11px]"
+                >
+                  {recentCopyTag === 'vl01n' ? '✓ Grid Copied' : 'Full VL01N'}
+                </button>
+                {onOpenMarkObd && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (insidePip) {
+                        try {
+                          window.focus();
+                        } catch {
+                          // ignore
+                        }
+                      }
+                      onOpenMarkObd();
+                    }}
+                    className="py-1 px-2 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-semibold inline-flex items-center gap-1 whitespace-nowrap text-[11px]"
+                  >
+                    <CheckCircle2 className="w-3 h-3" />
+                    Mark OBD
+                  </button>
+                )}
+                {onOpenSapPunchSheet && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (insidePip) {
+                        try {
+                          window.focus();
+                        } catch {
+                          // ignore
+                        }
+                      }
+                      onOpenSapPunchSheet();
+                    }}
+                    title="Open Full SAP Punch List Tab"
+                    className="py-1 px-2 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-medium whitespace-nowrap text-[11px]"
+                  >
+                    Sheet →
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+    </div>
+  );
+
+  return (
+    <>
+      {!isPipActive ? (
+        <div
+          ref={widgetRef}
+          style={{
+            left: 0,
+            top: 0,
+            transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
+            willChange: 'transform',
+          }}
+          className="no-print fixed z-50 w-96 max-w-[95vw] bg-white border border-slate-300 rounded-xl shadow-2xl overflow-hidden text-xs"
+        >
+          {/* Draggable Header */}
+          <div
+            onPointerDown={handleStartDrag}
+            onMouseDown={handleStartMouseDragFallback}
+            onDoubleClick={resetPosition}
+            title="Drag anywhere on screen · Double-click to reset corner"
+            className="px-3 py-2 bg-slate-900 text-white flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing select-none touch-none"
+          >
+            <div className="flex items-center gap-1.5 font-semibold min-w-0">
+              <GripHorizontal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              <ClipboardList className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+              <span className="truncate">SAP Quick-Punch</span>
+              {matrix && !matrix.isMultiDemand && (
+                <span className="ml-1 font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 truncate max-w-[115px]">
+                  {matrix.colorCode} · {matrix.vehicleNo}
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleTogglePip()}
+                title={
+                  pipSupported
+                    ? 'Pop-out Always-on-Top window (SAP S/4HANA ke upar float rahega)'
+                    : 'Pop-out Always-on-Top (Chrome/Edge v116+)'
+                }
+                aria-label="Pop-out Always on Top"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-semibold bg-sky-600 hover:bg-sky-500 text-white rounded whitespace-nowrap"
+              >
+                <PictureInPicture2 className="w-3 h-3" />
+                <span>Pop-out</span>
+              </button>
+              <button
+                type="button"
+                onClick={resetPosition}
+                title="Reset corner position"
+                aria-label="Reset SAP Strip position"
+                className="p-1 text-slate-400 hover:text-white hover:bg-slate-800 rounded"
+              >
+                <RotateCcw className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setMinimized((v) => !v)}
+                title={minimized ? 'Expand SAP Strip' : 'Minimize SAP Strip'}
+                aria-label={minimized ? 'Expand SAP Strip' : 'Minimize SAP Strip'}
+                className="p-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded"
+              >
+                {minimized ? <Maximize2 className="w-3 h-3" /> : <Minimize2 className="w-3 h-3" />}
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                title="Close SAP Strip (Esc)"
+                aria-label="Close SAP Quick-Punch Strip"
+                className="p-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+
+          {!minimized && renderStripBody(false)}
+        </div>
+      ) : (
+        <div
+          ref={widgetRef}
+          style={{
+            left: 0,
+            top: 0,
+            transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
+            willChange: 'transform',
+          }}
+          className="no-print fixed z-50 w-72 bg-slate-900 text-white border border-sky-500/60 rounded-xl shadow-xl px-3 py-2 text-xs flex items-center justify-between gap-2"
+        >
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Pin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+            <span className="font-semibold truncate">Popped Out (Always on Top)</span>
+          </div>
+          <div className="flex items-center gap-1 shrink-0">
+            <button
+              type="button"
+              onClick={closePipWindow}
+              className="px-2 py-0.5 text-[10px] font-semibold bg-slate-700 hover:bg-slate-600 text-white rounded whitespace-nowrap"
+            >
+              Dock Back
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close SAP Quick-Punch Strip"
+              className="p-1 text-slate-300 hover:text-white hover:bg-slate-800 rounded"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {isPipActive &&
+        pipTarget &&
+        createPortal(
+          <div className="w-full min-h-screen bg-white text-xs">
+            <div className="px-3 py-2 bg-slate-900 text-white flex items-center justify-between gap-2 border-b border-slate-800">
+              <div className="flex items-center gap-1.5 font-semibold min-w-0">
+                <Pin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                <span className="truncate">SAP Quick-Punch</span>
+                {matrix && !matrix.isMultiDemand && (
+                  <span className="ml-1 font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 truncate max-w-[140px]">
+                    {matrix.colorCode} · {matrix.vehicleNo}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={closePipWindow}
+                title="Dock window back inside app"
+                className="px-2 py-0.5 text-[10px] font-semibold bg-slate-700 hover:bg-slate-600 text-white rounded whitespace-nowrap shrink-0"
+              >
+                Dock Back
+              </button>
+            </div>
+            {renderStripBody(true)}
+          </div>,
+          pipTarget.container
+        )}
+    </>
+  );
+};

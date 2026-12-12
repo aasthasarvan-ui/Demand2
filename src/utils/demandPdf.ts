@@ -1,6 +1,13 @@
 import { jsPDF } from 'jspdf';
 import QRCode from 'qrcode';
 import { DemandLogisticsMeta, DemandMatrixData, WorkspaceBrandingConfig } from '../types/demand';
+import {
+  buildDemandDistChannelStyleMap,
+  buildDemandPlantStyleMap,
+  normalizeBadgePlantCode,
+  normalizeDistChannelCode,
+  splitRowPlantCodes,
+} from './colorEngine';
 import { getDisplayBrandName } from './documentBranding';
 import {
   computeMatrixWeightSummary,
@@ -59,6 +66,7 @@ export interface DemandPdfOptions {
   showRemarkCol?: boolean;
   boldNumbers?: boolean;
   branding?: WorkspaceBrandingConfig;
+  existingDoc?: jsPDF;
 }
 
 export async function generateQrImageDataUrlSafe(text: string): Promise<string | undefined> {
@@ -132,12 +140,17 @@ export function buildDemandPdfDoc(
   const fontFamilyCompactMul =
     resolvedFontFamily === 'condensed' ? 0.92 : resolvedFontFamily === 'mono' ? 0.94 : 1;
 
-  const doc = new jsPDF({
-    orientation,
-    unit: 'mm',
-    format: 'a4',
-    compress: true,
-  });
+  const doc = options.existingDoc
+    ? (() => {
+        options.existingDoc.addPage('a4', orientation);
+        return options.existingDoc;
+      })()
+    : new jsPDF({
+        orientation,
+        unit: 'mm',
+        format: 'a4',
+        compress: true,
+      });
 
   const pageWidth = doc.internal.pageSize.getWidth();
   const pageHeight = doc.internal.pageSize.getHeight();
@@ -233,6 +246,39 @@ export function buildDemandPdfDoc(
     meta && (meta.driverName || meta.transporterName || meta.lrChallanNo || meta.kantaNetMt)
   );
 
+  const fitMaterialCodeCell = (
+    rawCode: string,
+    cellW: number,
+    preferredPt: number
+  ): { fontPt: number; lines: string[] } => {
+    const codeStr = toPdfAscii(rawCode).trim();
+    if (!codeStr) return { fontPt: preferredPt, lines: [''] };
+    const innerW = Math.max(4.6, cellW - 0.7);
+    doc.setFont(pdfFontName, 'bold');
+
+    // Step 1: Try keeping full material code on 1 crisp line by scaling font size down smoothly
+    const startPt = Math.min(preferredPt, 7.2);
+    for (let pt = startPt; pt >= 3.1; pt -= 0.25) {
+      doc.setFontSize(pt);
+      if (doc.getTextWidth(codeStr) <= innerW) {
+        return { fontPt: pt, lines: [codeStr] };
+      }
+    }
+
+    // Step 2: Very narrow SKU column with extra-long code -> cleanly wrap into 2 full lines (never drop characters)
+    for (let pt = Math.min(preferredPt, 4.4); pt >= 2.7; pt -= 0.25) {
+      doc.setFontSize(pt);
+      const wrapped = doc.splitTextToSize(codeStr, innerW) as string[];
+      if (wrapped.length <= 2) {
+        return { fontPt: pt, lines: wrapped };
+      }
+    }
+
+    doc.setFontSize(2.8);
+    const mid = Math.ceil(codeStr.length / 2);
+    return { fontPt: 2.8, lines: [codeStr.slice(0, mid), codeStr.slice(mid)] };
+  };
+
   // Compute complete vertical layout at a given vertical compression multiplier `vComp` (1.0 = full natural)
   const measureLayout = (vComp: number) => {
     const baseSkuPt =
@@ -248,7 +294,13 @@ export function buildDemandPdfDoc(
     const bannerH = Math.max(9.2, bannerRawH * (halfPage ? Math.min(0.76, vComp + 0.08) : Math.max(0.66, vComp)));
     const bannerGap = Math.max(1.0, (halfPage ? 1.4 : 2.3) * Math.max(0.55, vComp));
 
-    const matH = Math.max(3.1, (halfPage ? 4.0 : 5.2) * Math.max(0.62, vComp));
+    const matLayouts = products.map((p) => fitMaterialCodeCell(p.materialCode, wSku, skuFontPt));
+    const maxMatLines = Math.max(1, ...matLayouts.map((m) => m.lines.length));
+    const matH =
+      maxMatLines >= 2
+        ? Math.max(5.4, (halfPage ? 5.8 : 7.4) * Math.max(0.68, vComp))
+        : Math.max(3.4, (halfPage ? 4.0 : 5.2) * Math.max(0.62, vComp));
+
     doc.setFont(pdfFontName, 'bold');
     doc.setFontSize(skuFontPt);
     const maxDescLineCount = vComp < 0.6 ? 2 : halfPage ? 3 : 4;
@@ -317,6 +369,7 @@ export function buildDemandPdfDoc(
       bannerH,
       bannerGap,
       matH,
+      matLayouts,
       descLinesByProd,
       maxDescLines,
       descStep,
@@ -438,22 +491,37 @@ export function buildDemandPdfDoc(
 
     doc.rect(x, y, wParty, matH, 'FD');
     doc.setTextColor(71, 85, 105);
-    doc.text('Material Code ->', x + wParty - 1.2, y + matH * 0.72, { align: 'right' });
+    doc.text('Material Code ->', x + wParty - 1.2, y + matH * 0.68, { align: 'right' });
     x += wParty;
 
-    products.forEach((p) => {
+    products.forEach((p, idx) => {
       doc.setFillColor(241, 245, 249);
       doc.rect(x, y, wSku, matH, 'FD');
       doc.setTextColor(30, 41, 59);
-      const codeStr = toPdfAscii(p.materialCode);
-      const lines = doc.splitTextToSize(codeStr, Math.max(4, wSku - 1.0)) as string[];
-      doc.text(lines[0] || codeStr, x + wSku / 2, y + matH * 0.72, {
-        align: 'center',
-        maxWidth: Math.max(4, wSku - 0.8),
-      });
+      const fitted = layout.matLayouts[idx] || fitMaterialCodeCell(p.materialCode, wSku, layout.skuFontPt);
+      doc.setFont(pdfFontName, 'bold');
+      doc.setFontSize(fitted.fontPt);
+      if (fitted.lines.length <= 1) {
+        const lineText = fitted.lines[0] || toPdfAscii(p.materialCode);
+        const baselineY = y + matH / 2 + fitted.fontPt * 0.13;
+        doc.text(lineText, x + wSku / 2, baselineY, {
+          align: 'center',
+        });
+      } else {
+        const step = Math.max(1.85, fitted.fontPt * 0.42);
+        const blockH = fitted.lines.length * step;
+        const firstLineY = y + (matH - blockH) / 2 + step * 0.72;
+        fitted.lines.forEach((ln, lIdx) => {
+          doc.text(ln, x + wSku / 2, firstLineY + lIdx * step, {
+            align: 'center',
+          });
+        });
+      }
       x += wSku;
     });
 
+    doc.setFont(pdfFontName, 'bold');
+    doc.setFontSize(layout.skuFontPt);
     doc.setFillColor(248, 250, 252);
     doc.rect(x, y, wTot, matH, 'FD');
     x += wTot;
@@ -558,6 +626,8 @@ export function buildDemandPdfDoc(
   };
 
   const lineStep = layout.lineStep;
+  const plantStyleMap = buildDemandPlantStyleMap(matrix.rows);
+  const distStyleMap = buildDemandDistChannelStyleMap(matrix.rows);
 
   matrix.rows.forEach((row, rIdx) => {
     const rLayout = layout.rowLayouts[rIdx];
@@ -580,14 +650,21 @@ export function buildDemandPdfDoc(
       txt: string | string[],
       align: 'center' | 'left' | 'right',
       bold = false,
-      subLineTag?: string
+      subLineTag?: string,
+      cellColors?: {
+        fillRgb?: [number, number, number];
+        textRgb?: [number, number, number];
+        subTagTextRgb?: [number, number, number];
+      }
     ) => {
-      doc.setFillColor(fillRgb[0], fillRgb[1], fillRgb[2]);
+      const cFill = cellColors?.fillRgb || fillRgb;
+      const cText = cellColors?.textRgb || [15, 23, 42];
+      doc.setFillColor(cFill[0], cFill[1], cFill[2]);
       doc.setDrawColor(148, 163, 184);
       doc.rect(x, curY, w, rowH, 'FD');
       doc.setFont(pdfFontName, bold ? 'bold' : 'normal');
       doc.setFontSize(layout.bodyFontPt);
-      doc.setTextColor(15, 23, 42);
+      doc.setTextColor(cText[0], cText[1], cText[2]);
       const arr = Array.isArray(txt) ? txt : [txt];
       const hasSub = Boolean(subLineTag);
       const totalLines = arr.length + (hasSub ? 1 : 0);
@@ -602,9 +679,10 @@ export function buildDemandPdfDoc(
         });
       });
       if (hasSub && subLineTag) {
+        const subRgb = cellColors?.subTagTextRgb || [71, 85, 105];
         doc.setFont(pdfFontName, 'normal');
         doc.setFontSize(Math.max(4.0, layout.bodyFontPt - 1.2));
-        doc.setTextColor(71, 85, 105);
+        doc.setTextColor(subRgb[0], subRgb[1], subRgb[2]);
         const tx = align === 'center' ? x + w / 2 : align === 'right' ? x + w - 1.0 : x + 1.0;
         doc.text(toPdfAscii(subLineTag), tx, startTxtY + arr.length * lineStep, {
           align,
@@ -623,13 +701,40 @@ export function buildDemandPdfDoc(
     if (wSoDate > 0) {
       drawCell(wSoDate, row.orderDate ? formatDisplayDate(row.orderDate) : '-', 'center');
     }
-    if (wDistCh > 0) drawCell(wDistCh, row.distributionChannel || '-', 'center');
+    if (wDistCh > 0) {
+      const distCode = normalizeDistChannelCode(row.distributionChannel);
+      const distStyle = distCode ? distStyleMap.get(distCode) : undefined;
+      drawCell(
+        wDistCh,
+        row.distributionChannel || '-',
+        'center',
+        Boolean(distStyle),
+        undefined,
+        distStyle ? { fillRgb: distStyle.rgbFill, textRgb: distStyle.rgbText } : undefined
+      );
+    }
     if (wPlant > 0) {
+      const plantSummary = summarizeRowPlants(row.plantCodes, row.quantities, row.plantCode);
+      const rowPlantCodes = splitRowPlantCodes(plantSummary);
+      const formattedPlants =
+        rowPlantCodes.length > 0
+          ? rowPlantCodes
+              .map((p) => {
+                const st = plantStyleMap.get(p);
+                return st ? `${st.shortCode}:${p}` : p;
+              })
+              .join(' / ')
+          : '-';
+      const firstPlantStyle = rowPlantCodes.length > 0 ? plantStyleMap.get(rowPlantCodes[0]) : undefined;
       drawCell(
         wPlant,
-        summarizeRowPlants(row.plantCodes, row.quantities, row.plantCode) || '-',
+        formattedPlants,
         'center',
-        true
+        true,
+        undefined,
+        firstPlantStyle
+          ? { fillRgb: firstPlantStyle.rgbFill, textRgb: firstPlantStyle.rgbText }
+          : undefined
       );
     }
     drawCell(wParty, rLayout.partyLines, 'left', true);
@@ -640,13 +745,24 @@ export function buildDemandPdfDoc(
       rowSum += q;
       const li = showLineItemNo ? (row.lineItemNos?.[p.key] || '').trim() : '';
       const itemPlant = showPlantCode
-        ? normalizePlantCode(row.plantCodes?.[p.key] || row.plantCode)
+        ? normalizeBadgePlantCode(normalizePlantCode(row.plantCodes?.[p.key] || row.plantCode))
         : '';
+      const itemPlantStyle =
+        itemPlant && !itemPlant.includes('/') ? plantStyleMap.get(itemPlant) : undefined;
       const subParts: string[] = [];
       if (q > 0 && li) subParts.push(`#${li}`);
-      if (q > 0 && itemPlant) subParts.push(`P:${itemPlant}`);
+      if (q > 0 && itemPlant) {
+        subParts.push(itemPlantStyle ? `${itemPlantStyle.shortCode}:${itemPlant}` : `P:${itemPlant}`);
+      }
       const subTag = subParts.length > 0 ? subParts.join(' ') : undefined;
-      drawCell(wSku, q > 0 ? String(q) : '', 'center', q > 0 && boldNumbers, subTag);
+      drawCell(
+        wSku,
+        q > 0 ? String(q) : '',
+        'center',
+        q > 0 && boldNumbers,
+        subTag,
+        itemPlantStyle ? { subTagTextRgb: itemPlantStyle.rgbText } : undefined
+      );
     });
 
     drawCell(wTot, String(rowSum), 'right', true);
