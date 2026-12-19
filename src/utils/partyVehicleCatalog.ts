@@ -260,6 +260,8 @@ export function buildSyncedPartyMasterEntries(
     posCode: string;
     vehicleNo?: string;
     creditNote?: string;
+    salesman?: string;
+    salesManager?: string;
   }) => {
     const dr = cand.drCode.trim().toUpperCase();
     const ag = cand.agNo.trim().toUpperCase();
@@ -270,6 +272,8 @@ export function buildSyncedPartyMasterEntries(
     const rule = ruleKey ? agencyRules[ruleKey] : undefined;
     const k = makeKey(dr, ag, party);
     const prev = byKey.get(k);
+    const candSalesman = (cand.salesman || '').trim();
+    const candManager = (cand.salesManager || '').trim();
     if (!prev) {
       addedCount += 1;
       byKey.set(k, {
@@ -283,6 +287,8 @@ export function buildSyncedPartyMasterEntries(
         defaultVehicleNo: (cand.vehicleNo || '').trim().toUpperCase(),
         status: rule?.status || 'NORMAL',
         creditNote: (rule?.note || cand.creditNote || '').trim(),
+        salesman: candSalesman || undefined,
+        salesManager: candManager || undefined,
         updatedAt: nowIso,
       });
     } else {
@@ -315,6 +321,14 @@ export function buildSyncedPartyMasterEntries(
         prev.creditNote = (rule?.note || cand.creditNote || '').trim();
         changed = true;
       }
+      if (!prev.salesman && candSalesman) {
+        prev.salesman = candSalesman;
+        changed = true;
+      }
+      if (!prev.salesManager && candManager) {
+        prev.salesManager = candManager;
+        changed = true;
+      }
       if (changed) {
         prev.updatedAt = nowIso;
         updatedCount += 1;
@@ -335,6 +349,8 @@ export function buildSyncedPartyMasterEntries(
       channel: row.channel || (row.posCode ? 'POS' : 'STANDARD'),
       posCode: row.posCode || '',
       creditNote: noteParts.join(' · '),
+      salesman: row.salesman,
+      salesManager: row.salesManager,
     });
   });
 
@@ -348,6 +364,8 @@ export function buildSyncedPartyMasterEntries(
       channel: rec.channel || (rec.posCode ? 'POS' : 'STANDARD'),
       posCode: rec.posCode || '',
       vehicleNo: rec.vehicleNo || '',
+      salesman: rec.salesman,
+      salesManager: rec.salesManager,
     });
   });
 

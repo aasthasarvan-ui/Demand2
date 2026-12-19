@@ -532,7 +532,7 @@ export const SelfBuilderView: React.FC<SelfBuilderViewProps> = ({
             <button
               type="button"
               onClick={() => onChangeConfig(createEmptyCustomBuilderConfig())}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-md whitespace-nowrap"
+              className="gd-ui-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-red-700 bg-red-50 border border-red-200 hover:bg-red-100 rounded-md whitespace-nowrap"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Clear All
@@ -556,7 +556,7 @@ export const SelfBuilderView: React.FC<SelfBuilderViewProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setSection(tab.id)}
-              className={`inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
+              className={`gd-subtab-btn inline-flex items-center gap-2 px-3 py-1.5 text-xs font-semibold rounded-md transition-colors whitespace-nowrap ${
                 active
                   ? 'bg-slate-900 text-white'
                   : 'text-slate-700 hover:bg-slate-100'

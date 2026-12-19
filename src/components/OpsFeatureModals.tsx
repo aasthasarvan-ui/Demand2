@@ -7,12 +7,14 @@ import {
   ClipboardCheck,
   Copy,
   DatabaseBackup,
+  Download,
   GitFork,
   Layers,
   PackagePlus,
   Printer,
   QrCode,
   Scale,
+  Scissors,
   Truck,
   X,
 } from 'lucide-react';
@@ -35,6 +37,7 @@ import {
   formatDisplayDateTime,
   getDemandMetaEntry,
   localDateIso,
+  normalizeDateIso,
   parseUnitWeightKg,
 } from '../utils/demandEngine';
 import {
@@ -48,6 +51,10 @@ import {
   todayDateIso,
 } from '../utils/opsEngine';
 import { generateDemandDownloadQr, renderModulesToSvgDataUrl } from '../utils/demandQr';
+import {
+  buildPartyDeliverySlipItems,
+  downloadDeliveryProofSlipsPdf,
+} from '../utils/deliverySlipsPdf';
 
 function triggerIsolatedModalPrint(): void {
   if (typeof document === 'undefined' || typeof window === 'undefined') return;
@@ -593,6 +600,264 @@ export const A5DriverChallanModal: React.FC<A5DriverChallanModalProps> = ({
 };
 
 /* =========================================================
+   2B. DRIVER DELIVERY PROOF SLIPS (1-PAGE WITH CUT-LINES)
+   ========================================================= */
+interface DeliveryProofSlipsModalProps {
+  open: boolean;
+  onClose: () => void;
+  matrix: DemandMatrixData | null;
+  logisticsMeta?: DemandLogisticsMeta;
+  archive: ArchiveRecord[];
+  defaultBagWeightKg: number;
+  branding?: WorkspaceBrandingConfig;
+}
+
+export const DeliveryProofSlipsModal: React.FC<DeliveryProofSlipsModalProps> = ({
+  open,
+  onClose,
+  matrix,
+  logisticsMeta,
+  archive,
+  defaultBagWeightKg,
+  branding,
+}) => {
+  const [layoutMode, setLayoutMode] = useState<'auto_one_page' | 'two_col' | 'single_col'>(
+    'auto_one_page'
+  );
+
+  const slips = useMemo(() => {
+    if (!open || !matrix) return [];
+    return buildPartyDeliverySlipItems({
+      matrix,
+      archive,
+      defaultBagWeightKg,
+    });
+  }, [open, matrix, archive, defaultBagWeightKg]);
+
+  if (!open || !matrix) return null;
+
+  const firmTitle =
+    (branding?.companyLegalName || '').trim() || getDisplayBrandName(branding);
+  const effectiveCols =
+    layoutMode === 'single_col'
+      ? 1
+      : layoutMode === 'two_col'
+      ? 2
+      : slips.length <= 2
+      ? 1
+      : 2;
+
+  const isCompactOnePage = layoutMode === 'auto_one_page' && slips.length >= 5;
+
+  const modalContent = (
+    <div className="gd-print-modal-root fixed inset-0 z-50 bg-slate-900/55 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-4">
+      <div className="gd-print-modal-dialog bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-5xl max-h-[93vh] flex flex-col overflow-hidden">
+        <div className="no-print px-4 sm:px-5 py-3 border-b border-slate-200 bg-slate-50 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Scissors className="w-4 h-4 text-blue-700 shrink-0" />
+            <div className="min-w-0">
+              <h2 className="text-sm font-semibold text-slate-900 truncate">
+                Driver Delivery Proof Slips ({slips.length}{' '}
+                {slips.length === 1 ? 'Party' : 'Parties'})
+              </h2>
+              <p className="text-[11px] text-slate-500">
+                Dashed cut-lines ke sath party-wise POD / signature slips · Print ya 1-Page PDF download karein
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="inline-flex rounded-md border border-slate-300 bg-white p-0.5 text-[11px] font-semibold">
+              {(
+                [
+                  ['auto_one_page', 'Auto 1-Page Fit'],
+                  ['two_col', '2-Col Cut Grid'],
+                  ['single_col', '1-Col Full'],
+                ] as const
+              ).map(([modeKey, lbl]) => (
+                <button
+                  key={modeKey}
+                  type="button"
+                  onClick={() => setLayoutMode(modeKey)}
+                  className={`px-2 py-1 rounded transition-colors ${
+                    layoutMode === modeKey
+                      ? 'bg-slate-900 text-white'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {lbl}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={() =>
+                downloadDeliveryProofSlipsPdf({
+                  matrix,
+                  archive,
+                  logisticsMeta,
+                  defaultBagWeightKg,
+                  branding,
+                  layoutMode,
+                })
+              }
+              disabled={slips.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-40"
+            >
+              <Download className="w-3.5 h-3.5" />
+              Download PDF
+            </button>
+
+            <button
+              type="button"
+              onClick={triggerIsolatedModalPrint}
+              disabled={slips.length === 0}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-40"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              Print Slips
+            </button>
+
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 text-slate-500 hover:text-slate-900 rounded"
+              aria-label="Close Delivery Proof Slips"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        <div className="gd-print-modal-scroll p-4 sm:p-5 overflow-y-auto bg-slate-100/70">
+          {slips.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-slate-300 bg-white p-8 text-center text-xs text-slate-500">
+              Is demand me koi active non-zero party slip nahi hai.
+            </div>
+          ) : (
+            <div className="bg-white border border-slate-200 rounded-lg p-3 sm:p-4 print:border-0 print:p-0">
+              <div
+                className={`grid ${
+                  effectiveCols === 2
+                    ? 'grid-cols-1 md:grid-cols-2 print:grid-cols-2 gap-3'
+                    : 'grid-cols-1 gap-3'
+                }`}
+              >
+                {slips.map((slip) => (
+                  <div
+                    key={`${slip.stopNo}-${slip.drCode}-${slip.salesOrder}`}
+                    className="relative border-2 border-dashed border-slate-400 rounded-md p-2.5 bg-white text-slate-900 break-inside-avoid flex flex-col justify-between"
+                  >
+                    <div>
+                      {/* Top Header Strip */}
+                      <div className="flex items-center justify-between gap-2 bg-slate-100 border-b border-slate-300 -mx-2.5 -mt-2.5 px-2.5 py-1.5 rounded-t">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-slate-800 truncate">
+                          {firmTitle} · DELIVERY PROOF SLIP
+                        </span>
+                        <span className="font-mono-num text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-900 text-white shrink-0">
+                          STOP {slip.stopNo}/{slips.length}
+                        </span>
+                      </div>
+
+                      {/* Truck / Demand / Date Row */}
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-[11px] font-mono-num">
+                        <div className="font-bold text-slate-900">
+                          {matrix.vehicleNo || '—'}{' '}
+                          <span className="px-1.5 py-0.2 rounded border border-slate-300 text-[10px] font-semibold">
+                            {matrix.colorCode}
+                          </span>
+                        </div>
+                        <div className="text-slate-600 text-[10px]">
+                          {matrix.demandId} · {formatDisplayDate(matrix.dateTime)}
+                        </div>
+                      </div>
+
+                      {/* Party Identity */}
+                      <div className="mt-1.5 border-b border-slate-200 pb-1.5">
+                        <div className="font-bold text-xs text-slate-950 leading-snug">
+                          {slip.partyName}
+                        </div>
+                        <div className="text-[10px] font-mono-num text-slate-600 flex flex-wrap gap-x-2 gap-y-0.5 mt-0.5">
+                          {slip.agNo && <span>AG {slip.agNo}</span>}
+                          {slip.drCode && <span>DR {slip.drCode}</span>}
+                          {slip.posCode && <span>POS {slip.posCode}</span>}
+                          {slip.route && <span>Route {slip.route}</span>}
+                          {slip.salesOrder && <span>SO {slip.salesOrder}</span>}
+                          {slip.sapObdNo && (
+                            <span className="font-semibold text-emerald-800">
+                              OBD {slip.sapObdNo}
+                            </span>
+                          )}
+                          {logisticsMeta?.lrChallanNo && (
+                            <span>LR {logisticsMeta.lrChallanNo}</span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* SKU Table */}
+                      <table
+                        className={`w-full border-collapse mt-1.5 ${
+                          isCompactOnePage ? 'text-[10px]' : 'text-[11px]'
+                        }`}
+                      >
+                        <thead>
+                          <tr className="bg-slate-50 border-y border-slate-300 text-slate-700">
+                            <th className="py-1 px-1.5 text-left font-semibold">Material / SKU</th>
+                            <th className="py-1 px-1.5 text-right font-semibold">Bags</th>
+                            <th className="py-1 px-1.5 text-right font-semibold">MT</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-100">
+                          {slip.skus.map((sk) => (
+                            <tr key={`${sk.materialCode}-${sk.description}`}>
+                              <td className="py-0.5 px-1.5 text-slate-800 truncate max-w-[230px]">
+                                {sk.description}
+                              </td>
+                              <td className="py-0.5 px-1.5 text-right font-mono-num font-bold text-slate-900">
+                                {sk.bags}
+                              </td>
+                              <td className="py-0.5 px-1.5 text-right font-mono-num text-slate-600">
+                                {sk.mt.toFixed(2)}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                        <tfoot>
+                          <tr className="bg-slate-100 border-t border-slate-300 font-bold text-slate-950 font-mono-num">
+                            <td className="py-1 px-1.5">TOTAL</td>
+                            <td className="py-1 px-1.5 text-right">{slip.totalBags} Bags</td>
+                            <td className="py-1 px-1.5 text-right">{slip.totalMt.toFixed(2)} MT</td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+
+                    {/* Receiver Stamp & Shortage Footer */}
+                    <div className="mt-2 pt-1.5 border-t border-slate-300 grid grid-cols-2 gap-2 text-[10px] text-slate-600">
+                      <div className="border-r border-slate-200 pr-2 min-h-[34px] flex flex-col justify-between">
+                        <span>Shortage / Cut / Remarks:</span>
+                        <span className="border-b border-dotted border-slate-400 h-3" />
+                      </div>
+                      <div className="min-h-[34px] flex flex-col justify-between pl-1">
+                        <span>Receiver Stamp &amp; Sign:</span>
+                        <span className="text-[9px] text-slate-400">Date / Time: __________</span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
+};
+
+/* =========================================================
    3. WHAT-IF TRUCK DOWNGRADE / RESIZE SIMULATOR MODAL
    ========================================================= */
 interface TruckDowngradeModalProps {
@@ -1084,7 +1349,8 @@ interface EodClosingWizardModalProps {
   onCopyHandoverSummary: () => void;
   onDownloadArchiveBackup: () => void;
   onSaveBackupSnapshot: (name: string) => void;
-  onOpenMarkObd: () => void;
+  onOpenMarkObd: (demandId?: string) => void;
+  onOpenSapReconciler?: () => void;
 }
 
 export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
@@ -1101,20 +1367,32 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
   onDownloadArchiveBackup,
   onSaveBackupSnapshot,
   onOpenMarkObd,
+  onOpenSapReconciler,
 }) => {
   const [snapName, setSnapName] = useState(
     () => `EOD Closing ${new Date().toLocaleDateString('en-IN')}`
   );
 
   const stats = useMemo(() => {
+    const todayIso = localDateIso();
     const demandMap = new Map<
       string,
-      { vehicleNo: string; route: string; qty: number; punched: boolean; stage: string }
+      {
+        vehicleNo: string;
+        route: string;
+        qty: number;
+        punched: boolean;
+        stage: string;
+        dateIso: string;
+        isPostponed: boolean;
+      }
     >();
     for (const r of archive) {
       const rowPunched =
-        Boolean(r.sapObdNo?.trim()) ||
-        (r.status || '').trim().toUpperCase().startsWith('SAP PUNCHED');
+        Boolean(r.sapObdNo?.trim()) || /SAP\s*PUNCHED|BILLED/i.test(r.status || '');
+      const metaEntry = getDemandMetaEntry(demandMeta, r.demandId);
+      const isPostponed = metaEntry?.carryForwardStatus === 'POSTPONED_HOLD';
+      const dIso = normalizeDateIso(r.dateTime) || todayIso;
       let d = demandMap.get(r.demandId);
       if (!d) {
         d = {
@@ -1122,7 +1400,9 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
           route: r.route,
           qty: 0,
           punched: rowPunched,
-          stage: getDemandMetaEntry(demandMeta, r.demandId)?.dockStage || 'PLANNED',
+          stage: metaEntry?.dockStage || 'PLANNED',
+          dateIso: dIso,
+          isPostponed,
         };
         demandMap.set(r.demandId, d);
       } else {
@@ -1131,6 +1411,11 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
       d.qty += Number(r.qty) || 0;
     }
     const entries = Array.from(demandMap.entries());
+    const todayEntries = entries.filter(([, d]) => d.dateIso === todayIso && !d.isPostponed);
+    const todayUnpunched = todayEntries.filter(([, d]) => !d.punched);
+    const olderOrHoldUnpunched = entries.filter(
+      ([, d]) => !d.punched && (d.dateIso !== todayIso || d.isPostponed)
+    );
     const unpunched = entries.filter(([, d]) => !d.punched);
     const inPlant = entries.filter(([, d]) => d.stage !== 'OUT');
     const openBags = cleanedData.reduce((s, r) => s + (Number(r.openQuantity) || 0), 0);
@@ -1147,7 +1432,11 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
     });
 
     return {
+      todayIso,
       totalDemands: entries.length,
+      todayTotalDemands: todayEntries.length,
+      todayUnpunched,
+      olderOrHoldUnpunched,
       unpunched,
       inPlant,
       openBags,
@@ -1166,6 +1455,11 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
   ]);
 
   if (!open) return null;
+
+  const displayTotal = stats.todayTotalDemands > 0 ? stats.todayTotalDemands : stats.totalDemands;
+  const displayUnpunched =
+    stats.todayTotalDemands > 0 ? stats.todayUnpunched : stats.unpunched;
+  const displayPunchedCount = Math.max(0, displayTotal - displayUnpunched.length);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-[1px] flex items-center justify-center p-4">
@@ -1194,37 +1488,87 @@ export const EodClosingWizardModal: React.FC<EodClosingWizardModalProps> = ({
         <div className="p-5 space-y-4 text-xs overflow-y-auto flex-1">
           {/* Step 1: SAP OBD Check */}
           <div className="border border-slate-200 rounded-lg p-3.5 space-y-2">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <strong className="text-slate-900">
-                Step 1 · SAP OBD Status ({stats.totalDemands - stats.unpunched.length}/
-                {stats.totalDemands} Punched)
+                Step 1 · {stats.todayTotalDemands > 0 ? "Today's SAP OBD Status" : 'SAP OBD Status'} ({displayPunchedCount}/
+                {displayTotal} Punched)
               </strong>
-              {stats.unpunched.length > 0 && (
+              <div className="flex items-center gap-3">
+                {onOpenSapReconciler && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenSapReconciler();
+                    }}
+                    className="text-emerald-700 font-semibold hover:underline"
+                  >
+                    VL06O Auto-Reco →
+                  </button>
+                )}
+                {displayUnpunched.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenMarkObd(displayUnpunched[0]?.[0] || '');
+                    }}
+                    className="text-blue-700 font-semibold hover:underline"
+                  >
+                    Mark OBD Now →
+                  </button>
+                )}
+              </div>
+            </div>
+            {displayUnpunched.length === 0 ? (
+              <div className="text-emerald-700 font-medium">
+                {stats.todayTotalDemands > 0
+                  ? 'Aaj ki sabhi active demands me SAP OBD punched hai!'
+                  : 'All archived demands have SAP OBD punched!'}
+              </div>
+            ) : (
+              <div className="text-amber-900 bg-amber-50 border border-amber-200 rounded px-3 py-2 space-y-1.5">
+                <div>
+                  {displayUnpunched.length} {stats.todayTotalDemands > 0 ? 'today ' : ''}demand(s) still SAP Pending (click Gaadi to Mark OBD):
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {displayUnpunched.slice(0, 8).map(([demId, d]) => (
+                    <button
+                      key={demId}
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenMarkObd(demId);
+                      }}
+                      className="px-2 py-0.5 rounded bg-white border border-amber-300 hover:bg-amber-100 font-mono-num font-semibold text-amber-950"
+                      title={`${demId} (${d.qty} bags)`}
+                    >
+                      {d.vehicleNo} ({d.qty}b)
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+            {stats.todayTotalDemands > 0 && stats.olderOrHoldUnpunched.length > 0 && (
+              <div className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  Note: {stats.olderOrHoldUnpunched.length} backdate / postponed-hold demand(s) abhi OBD pending hain (
+                  {stats.olderOrHoldUnpunched
+                    .slice(0, 4)
+                    .map(([, d]) => `${d.vehicleNo} [${formatDisplayDate(d.dateIso)}]`)
+                    .join(', ')}
+                  {stats.olderOrHoldUnpunched.length > 4 ? '…' : ''}).
+                </span>
                 <button
                   type="button"
                   onClick={() => {
                     onClose();
-                    onOpenMarkObd();
+                    onOpenMarkObd(stats.olderOrHoldUnpunched[0]?.[0] || '');
                   }}
-                  className="text-blue-700 font-semibold hover:underline"
+                  className="text-blue-700 font-semibold hover:underline shrink-0"
                 >
-                  Mark OBD Now →
+                  Punch Old/Hold →
                 </button>
-              )}
-            </div>
-            {stats.unpunched.length === 0 ? (
-              <div className="text-emerald-700 font-medium">
-                All archived demands have SAP OBD punched!
-              </div>
-            ) : (
-              <div className="text-amber-800 bg-amber-50 border border-amber-200 rounded px-3 py-2">
-                {stats.unpunched.length} demand(s) still SAP Pending:{' '}
-                <span className="font-mono-num font-semibold">
-                  {stats.unpunched
-                    .slice(0, 6)
-                    .map(([, d]) => d.vehicleNo)
-                    .join(', ')}
-                </span>
               </div>
             )}
           </div>

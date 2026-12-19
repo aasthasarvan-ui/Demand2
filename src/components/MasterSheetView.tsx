@@ -24,6 +24,7 @@ import {
   DemandLogisticsMeta,
   DispatchChannel,
   PartyRouteMasterEntry,
+  RouteFreightRateCard,
   ShortNameAliases,
   VehicleDirectoryEntry,
   VehicleWarningEntry,
@@ -48,10 +49,12 @@ interface MasterSheetViewProps {
   demandMeta: Record<string, DemandLogisticsMeta>;
   shortNameAliases?: ShortNameAliases;
   vehicleWarnings?: Record<string, VehicleWarningEntry>;
+  routeRateCards?: RouteFreightRateCard[];
   onSaveShortNameAliases?: (next: ShortNameAliases) => void;
   onAutoGenerateAliases?: (scope: 'missing' | 'all' | 'materials_all' | 'parties_all') => void;
   onDeleteShortNameAlias?: (kind: 'materials' | 'parties', key: string) => void;
   onSaveVehicleWarnings?: (next: Record<string, VehicleWarningEntry>) => void;
+  onSaveRouteRateCards?: (cards: RouteFreightRateCard[]) => void;
   onSaveVehicleDirectory: (entries: VehicleDirectoryEntry[]) => void;
   onSavePartyRouteMaster: (entries: PartyRouteMasterEntry[]) => void;
   onQueuePartyInQuickInput?: (tokens: string, vehicleNo?: string) => void;
@@ -71,16 +74,18 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
   demandMeta,
   shortNameAliases = { materials: {}, parties: {} },
   vehicleWarnings = {},
+  routeRateCards = [],
   onSaveShortNameAliases,
   onAutoGenerateAliases,
   onDeleteShortNameAlias,
   onSaveVehicleWarnings,
+  onSaveRouteRateCards,
   onSaveVehicleDirectory,
   onSavePartyRouteMaster,
   onQueuePartyInQuickInput,
   onToast,
 }) => {
-  const [subTab, setSubTab] = useState<'vehicles' | 'parties' | 'aliases'>('parties');
+  const [subTab, setSubTab] = useState<'vehicles' | 'parties' | 'aliases' | 'rate_cards'>('parties');
   const [search, setSearch] = useState('');
   const [routeFilter, setRouteFilter] = useState('ALL');
   const importRef = useRef<HTMLInputElement | null>(null);
@@ -103,6 +108,23 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
   const [vehMaxBags, setVehMaxBags] = useState('');
   const [vehFreightMode, setVehFreightMode] = useState<'FIXED' | 'PER_MT' | 'PER_BAG'>('FIXED');
   const [vehFreightRate, setVehFreightRate] = useState('');
+  const [vehBlacklisted, setVehBlacklisted] = useState(false);
+  const [vehHoldReason, setVehHoldReason] = useState('');
+  const [vehRcExp, setVehRcExp] = useState('');
+  const [vehInsExp, setVehInsExp] = useState('');
+  const [vehFitExp, setVehFitExp] = useState('');
+  const [vehPermitExp, setVehPermitExp] = useState('');
+  const [vehDlExp, setVehDlExp] = useState('');
+
+  // Route Freight Rate Card form state
+  const [editRateId, setEditRateId] = useState<string | null>(null);
+  const [rcRoute, setRcRoute] = useState('');
+  const [rcMode, setRcMode] = useState<'PER_MT' | 'PER_BAG' | 'FIXED'>('PER_BAG');
+  const [rcRate, setRcRate] = useState('');
+  const [rcTolPct, setRcTolPct] = useState('5');
+  const [rcCapMt, setRcCapMt] = useState('');
+  const [rcTransporter, setRcTransporter] = useState('');
+  const [rcNotes, setRcNotes] = useState('');
 
   // Party / DR / AG / Route form state
   const [editPartyId, setEditPartyId] = useState<string | null>(null);
@@ -114,6 +136,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
   const [pPosCode, setPPosCode] = useState('');
   const [pDefaultVeh, setPDefaultVeh] = useState('');
   const [pStatus, setPStatus] = useState<AgencyRuleStatus>('NORMAL');
+  const [pSalesman, setPSalesman] = useState('');
+  const [pSalesManager, setPSalesManager] = useState('');
   const [pCreditNote, setPCreditNote] = useState('');
 
   const allRoutes = useMemo(() => {
@@ -148,6 +172,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
         p.route.toLowerCase().includes(q) ||
         p.posCode.toLowerCase().includes(q) ||
         p.defaultVehicleNo.toLowerCase().includes(q) ||
+        (p.salesman || '').toLowerCase().includes(q) ||
+        (p.salesManager || '').toLowerCase().includes(q) ||
         p.creditNote.toLowerCase().includes(q)
       );
     });
@@ -165,6 +191,13 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
     setVehFreightRate('');
     setVehWarnLevel('');
     setVehWarnNote('');
+    setVehBlacklisted(false);
+    setVehHoldReason('');
+    setVehRcExp('');
+    setVehInsExp('');
+    setVehFitExp('');
+    setVehPermitExp('');
+    setVehDlExp('');
   };
 
   const resetPartyForm = () => {
@@ -177,6 +210,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
     setPPosCode('');
     setPDefaultVeh('');
     setPStatus('NORMAL');
+    setPSalesman('');
+    setPSalesManager('');
     setPCreditNote('');
   };
 
@@ -234,6 +269,13 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
       maxBags: Math.max(0, Number(vehMaxBags) || 0),
       freightMode: vehFreightMode,
       freightRate: Math.max(0, Number(vehFreightRate) || 0),
+      isBlacklisted: vehBlacklisted,
+      holdReason: vehBlacklisted ? vehHoldReason.trim() || 'Blacklisted / Held' : undefined,
+      rcExpiryIso: vehRcExp || undefined,
+      insuranceExpiryIso: vehInsExp || undefined,
+      fitnessExpiryIso: vehFitExp || undefined,
+      permitExpiryIso: vehPermitExp || undefined,
+      driverLicenseExpiryIso: vehDlExp || undefined,
     };
     const withoutDup = vehicleDirectory.filter(
       (v) => v.id !== editVehId && v.vehicleNo.toUpperCase() !== cleanVeh
@@ -277,6 +319,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
       defaultVehicleNo: pDefaultVeh.trim().toUpperCase().replace(/\s+/g, ''),
       status: pStatus,
       creditNote: pCreditNote.trim(),
+      salesman: pSalesman.trim() || undefined,
+      salesManager: pSalesManager.trim() || undefined,
       updatedAt: new Date().toISOString(),
     };
     const withoutPrev = partyRouteMaster.filter((p) => {
@@ -382,7 +426,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
             type="button"
             onClick={handleSyncBothFromData}
             title="Auto-import all Vehicles, DR Codes, Agencies & Routes from Pending Orders & Demand Archive"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-300 rounded-md transition-colors whitespace-nowrap"
+            className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 hover:bg-indigo-100 border border-indigo-300 rounded-md transition-colors whitespace-nowrap"
           >
             <RefreshCw className="w-3.5 h-3.5" />
             Sync from Pending &amp; Archive
@@ -390,7 +434,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
           <button
             type="button"
             onClick={() => importRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+            className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
           >
             <Upload className="w-3.5 h-3.5" />
             Import .xlsx
@@ -406,7 +450,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
               );
             }}
             title="Export Master Sheet (.xlsx) [Ctrl+Alt+E]"
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md whitespace-nowrap"
+            className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md whitespace-nowrap"
           >
             <Download className="w-3.5 h-3.5" />
             Export Master .xlsx
@@ -423,7 +467,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('parties')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
+            className={`gd-subtab-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
               subTab === 'parties'
                 ? 'bg-white text-indigo-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -435,7 +479,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('vehicles')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
+            className={`gd-subtab-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
               subTab === 'vehicles'
                 ? 'bg-white text-indigo-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -447,7 +491,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('aliases')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
+            className={`gd-subtab-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
               subTab === 'aliases'
                 ? 'bg-white text-indigo-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -458,6 +502,18 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
             {Object.keys(shortNameAliases.materials || {}).length +
               Object.keys(shortNameAliases.parties || {}).length}
             )
+          </button>
+          <button
+            type="button"
+            onClick={() => setSubTab('rate_cards')}
+            className={`gd-subtab-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
+              subTab === 'rate_cards'
+                ? 'bg-white text-indigo-900 shadow-xs'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
+          >
+            <Database className="w-3.5 h-3.5" />
+            Route Rate Cards ({routeRateCards.length})
           </button>
         </div>
 
@@ -608,7 +664,27 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                   <option value="HOLD">HOLD (Credit/Stop)</option>
                 </select>
               </div>
-              <div className="flex items-end gap-2">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Salesman</label>
+                <input
+                  type="text"
+                  value={pSalesman}
+                  onChange={(e) => setPSalesman(e.target.value)}
+                  placeholder="e.g. Rajesh Kumar"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Sales Manager</label>
+                <input
+                  type="text"
+                  value={pSalesManager}
+                  onChange={(e) => setPSalesManager(e.target.value)}
+                  placeholder="e.g. Amit Sharma"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                />
+              </div>
+              <div className="lg:col-span-3 flex items-end gap-2">
                 <div className="flex-1">
                   <label className="block text-[11px] font-medium text-slate-600 mb-1">Credit / Route Note</label>
                   <input
@@ -641,6 +717,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                   <th className="py-2 px-2.5 text-center border-r border-white/15">Route</th>
                   <th className="py-2 px-2.5 text-left border-r border-white/15">Channel / POS</th>
                   <th className="py-2 px-2.5 text-left border-r border-white/15">Default Truck</th>
+                  <th className="py-2 px-2.5 text-left border-r border-white/15">Salesman</th>
+                  <th className="py-2 px-2.5 text-left border-r border-white/15">Sales Manager</th>
                   <th className="py-2 px-2.5 text-center border-r border-white/15">Status</th>
                   <th className="py-2 px-2.5 text-left border-r border-white/15">Note</th>
                   <th className="no-print py-2 px-2.5 text-center">Actions</th>
@@ -649,7 +727,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
               <tbody className="divide-y divide-slate-200">
                 {filteredParties.length === 0 ? (
                   <tr>
-                    <td colSpan={10} className="py-8 text-center text-slate-500">
+                    <td colSpan={12} className="py-8 text-center text-slate-500">
                       Master sheet khaali hai — upar <strong>&ldquo;Sync from Pending &amp; Archive&rdquo;</strong> dabayein ya naya record add karein.
                     </td>
                   </tr>
@@ -675,6 +753,12 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                         ) : (
                           '—'
                         )}
+                      </td>
+                      <td className="py-1.5 px-2.5 text-slate-700 whitespace-nowrap">
+                        {p.salesman || <span className="text-slate-300">—</span>}
+                      </td>
+                      <td className="py-1.5 px-2.5 text-slate-700 whitespace-nowrap">
+                        {p.salesManager || <span className="text-slate-300">—</span>}
                       </td>
                       <td className="py-1.5 px-2.5 text-center">
                         <span
@@ -719,6 +803,8 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                               setPPosCode(p.posCode);
                               setPDefaultVeh(p.defaultVehicleNo);
                               setPStatus(p.status);
+                              setPSalesman(p.salesman || '');
+                              setPSalesManager(p.salesManager || '');
                               setPCreditNote(p.creditNote);
                             }}
                             title="Edit Party Master"
@@ -872,6 +958,74 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                 </button>
               </div>
             </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5 pt-2 border-t border-slate-200">
+              <div className="lg:col-span-2 flex items-end gap-2">
+                <label className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded border border-red-200 bg-red-50/70 text-red-900 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={vehBlacklisted}
+                    onChange={(e) => setVehBlacklisted(e.target.checked)}
+                    className="rounded border-red-400 text-red-700"
+                  />
+                  <span>Hold / Blacklist Truck</span>
+                </label>
+                {vehBlacklisted && (
+                  <input
+                    type="text"
+                    value={vehHoldReason}
+                    onChange={(e) => setVehHoldReason(e.target.value)}
+                    placeholder="Reason (e.g. Shortage dispute)"
+                    className="flex-1 px-2 py-1.5 border border-red-300 rounded text-xs bg-white"
+                  />
+                )}
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">RC Expiry</label>
+                <input
+                  type="date"
+                  value={vehRcExp}
+                  onChange={(e) => setVehRcExp(e.target.value)}
+                  className="w-full px-2 py-1 border border-slate-300 rounded font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Insurance Exp</label>
+                <input
+                  type="date"
+                  value={vehInsExp}
+                  onChange={(e) => setVehInsExp(e.target.value)}
+                  className="w-full px-2 py-1 border border-slate-300 rounded font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Fitness / Permit</label>
+                <div className="grid grid-cols-2 gap-1">
+                  <input
+                    type="date"
+                    title="Fitness Expiry"
+                    value={vehFitExp}
+                    onChange={(e) => setVehFitExp(e.target.value)}
+                    className="w-full px-1 py-1 border border-slate-300 rounded font-mono-num text-[10px]"
+                  />
+                  <input
+                    type="date"
+                    title="Permit Expiry"
+                    value={vehPermitExp}
+                    onChange={(e) => setVehPermitExp(e.target.value)}
+                    className="w-full px-1 py-1 border border-slate-300 rounded font-mono-num text-[10px]"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Driver DL Exp</label>
+                <input
+                  type="date"
+                  value={vehDlExp}
+                  onChange={(e) => setVehDlExp(e.target.value)}
+                  className="w-full px-2 py-1 border border-slate-300 rounded font-mono-num"
+                />
+              </div>
+            </div>
             {onSaveVehicleWarnings && (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-200">
                 <div>
@@ -969,22 +1123,59 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                           : '—'}
                       </td>
                       <td className="py-1.5 px-2.5">
-                        {vw ? (
-                          <span
-                            title={vw.note}
-                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                              vw.level === 'HOLD'
-                                ? 'bg-red-600 text-white'
-                                : 'bg-amber-200 text-amber-950'
-                            }`}
-                          >
-                            <AlertTriangle className="w-2.5 h-2.5" />
-                            {vw.level}
-                            {vw.note ? ` · ${vw.note}` : ''}
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">OK</span>
-                        )}
+                        <div className="flex flex-wrap items-center gap-1">
+                          {v.isBlacklisted && (
+                            <span
+                              title={v.holdReason || 'Vehicle Blacklisted / Held'}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-700 text-white"
+                            >
+                              BLACKLISTED
+                              {v.holdReason ? ` · ${v.holdReason}` : ''}
+                            </span>
+                          )}
+                          {[
+                            { lbl: 'RC', dt: v.rcExpiryIso },
+                            { lbl: 'INS', dt: v.insuranceExpiryIso },
+                            { lbl: 'FIT', dt: v.fitnessExpiryIso },
+                            { lbl: 'PRM', dt: v.permitExpiryIso },
+                            { lbl: 'DL', dt: v.driverLicenseExpiryIso },
+                          ]
+                            .filter((d) => Boolean(d.dt))
+                            .map((d) => {
+                              const days = Math.floor(
+                                (new Date(d.dt!).getTime() - Date.now()) / 86400000
+                              );
+                              if (Number.isNaN(days) || days > 15) return null;
+                              return (
+                                <span
+                                  key={d.lbl}
+                                  className={`px-1 py-0.5 rounded text-[10px] font-mono-num font-bold ${
+                                    days < 0
+                                      ? 'bg-red-100 text-red-800 border border-red-300'
+                                      : 'bg-amber-100 text-amber-900 border border-amber-300'
+                                  }`}
+                                >
+                                  {d.lbl} {days < 0 ? 'EXP' : `${days}d`}
+                                </span>
+                              );
+                            })}
+                          {vw ? (
+                            <span
+                              title={vw.note}
+                              className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                vw.level === 'HOLD'
+                                  ? 'bg-red-600 text-white'
+                                  : 'bg-amber-200 text-amber-950'
+                              }`}
+                            >
+                              <AlertTriangle className="w-2.5 h-2.5" />
+                              {vw.level}
+                              {vw.note ? ` · ${vw.note}` : ''}
+                            </span>
+                          ) : !v.isBlacklisted ? (
+                            <span className="text-slate-400">OK</span>
+                          ) : null}
+                        </div>
                       </td>
                       <td className="no-print py-1.5 px-2.5 text-center whitespace-nowrap">
                         <div className="inline-flex items-center gap-1">
@@ -1032,6 +1223,13 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
                               setVehFreightRate(v.freightRate ? String(v.freightRate) : '');
                               setVehWarnLevel(vw?.level || '');
                               setVehWarnNote(vw?.note || '');
+                              setVehBlacklisted(Boolean(v.isBlacklisted));
+                              setVehHoldReason(v.holdReason || '');
+                              setVehRcExp(v.rcExpiryIso || '');
+                              setVehInsExp(v.insuranceExpiryIso || '');
+                              setVehFitExp(v.fitnessExpiryIso || '');
+                              setVehPermitExp(v.permitExpiryIso || '');
+                              setVehDlExp(v.driverLicenseExpiryIso || '');
                             }}
                             title="Edit Vehicle"
                             className="p-1 text-blue-700 hover:bg-blue-50 rounded"
@@ -1418,6 +1616,206 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
               )}
             </div>
           </div>
+          </div>
+        </div>
+      )}
+
+      {/* SUB-TAB 4: ROUTE FREIGHT RATE CARDS */}
+      {subTab === 'rate_cards' && (
+        <div className="space-y-4 text-xs">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!onSaveRouteRateCards) return;
+              const cleanRoute = rcRoute.trim().toUpperCase();
+              const rate = Math.max(0, Number(rcRate) || 0);
+              if (!cleanRoute || rate <= 0) return;
+              const card: RouteFreightRateCard = {
+                id: editRateId || `rrc_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                route: cleanRoute,
+                rate,
+                rateUnit: rcMode,
+                maxOverRatePct: Math.max(0, Math.min(50, Number(rcTolPct) || 5)),
+                note: [rcTransporter.trim(), rcNotes.trim()].filter(Boolean).join(' · ') || undefined,
+                updatedAt: new Date().toISOString(),
+              };
+              const next = [card, ...routeRateCards.filter((c) => c.id !== editRateId)];
+              onSaveRouteRateCards(next);
+              onToast?.('success', 'Route Rate Card Saved', `${cleanRoute} approved rate ₹${rate} saved.`);
+              setEditRateId(null);
+              setRcRoute('');
+              setRcRate('');
+              setRcTolPct('5');
+              setRcCapMt('');
+              setRcTransporter('');
+              setRcNotes('');
+            }}
+            className="no-print bg-white border border-slate-200 rounded-lg p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <div className="font-semibold text-slate-900">
+                {editRateId ? 'Edit Route Freight Benchmark' : 'Add Route Freight Rate Card (Over-Rate Alert Benchmark)'}
+              </div>
+              {editRateId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditRateId(null);
+                    setRcRoute('');
+                    setRcRate('');
+                  }}
+                  className="text-slate-500 hover:text-slate-900"
+                >
+                  Cancel Edit
+                </button>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Route Code *</label>
+                <input
+                  type="text"
+                  required
+                  value={rcRoute}
+                  onChange={(e) => setRcRoute(e.target.value.toUpperCase())}
+                  placeholder="e.g. R01 or HISSAR"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num uppercase"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Rate Basis</label>
+                <select
+                  value={rcMode}
+                  onChange={(e) => setRcMode(e.target.value as 'PER_MT' | 'PER_BAG' | 'FIXED')}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+                >
+                  <option value="PER_BAG">₹ / 50kg Bag</option>
+                  <option value="PER_MT">₹ / MT</option>
+                  <option value="FIXED">Fixed ₹ / Trip</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Approved Rate (₹) *</label>
+                <input
+                  type="number"
+                  required
+                  min={1}
+                  step="0.5"
+                  value={rcRate}
+                  onChange={(e) => setRcRate(e.target.value)}
+                  placeholder="e.g. 32"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Tolerance %</label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  value={rcTolPct}
+                  onChange={(e) => setRcTolPct(e.target.value)}
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-slate-600 mb-1">Transporter (Opt.)</label>
+                <input
+                  type="text"
+                  value={rcTransporter}
+                  onChange={(e) => setRcTransporter(e.target.value)}
+                  placeholder="Optional"
+                  className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                />
+              </div>
+              <div className="flex items-end gap-2">
+                <div className="flex-1">
+                  <label className="block text-[11px] font-medium text-slate-600 mb-1">Notes</label>
+                  <input
+                    type="text"
+                    value={rcNotes}
+                    onChange={(e) => setRcNotes(e.target.value)}
+                    placeholder="Contract note"
+                    className="w-full px-2.5 py-1.5 border border-slate-300 rounded"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1 px-3 py-1.5 font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded whitespace-nowrap"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {editRateId ? 'Update' : 'Save'}
+                </button>
+              </div>
+            </div>
+          </form>
+
+          <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
+            <table className="w-full border-collapse text-xs">
+              <thead>
+                <tr className="bg-indigo-900 text-white">
+                  <th className="py-2 px-3 text-left">Route</th>
+                  <th className="py-2 px-3 text-left">Basis</th>
+                  <th className="py-2 px-3 text-right">Approved Rate ₹</th>
+                  <th className="py-2 px-3 text-right">Tolerance %</th>
+                  <th className="py-2 px-3 text-left">Transporter</th>
+                  <th className="py-2 px-3 text-left">Notes</th>
+                  <th className="py-2 px-3 text-center">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200">
+                {routeRateCards.length === 0 ? (
+                  <tr>
+                    <td colSpan={7} className="py-8 text-center text-slate-500">
+                      Koi Route Rate Card set nahi hai — upar route ka approved freight rate save karein taaki Quick Input aur Freight Ledger mein automatic Over-Rate alert mile.
+                    </td>
+                  </tr>
+                ) : (
+                  routeRateCards.map((c) => (
+                    <tr key={c.id} className="hover:bg-slate-50">
+                      <td className="py-2 px-3 font-mono-num font-bold text-indigo-900">{c.route}</td>
+                      <td className="py-2 px-3 font-mono-num">{c.rateUnit}</td>
+                      <td className="py-2 px-3 text-right font-mono-num font-bold">
+                        ₹{c.rate.toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono-num">±{c.maxOverRatePct ?? 5}%</td>
+                      <td className="py-2 px-3">—</td>
+                      <td className="py-2 px-3 text-slate-600">{c.note || '—'}</td>
+                      <td className="py-2 px-3 text-center whitespace-nowrap">
+                        <div className="inline-flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditRateId(c.id);
+                              setRcRoute(c.route);
+                              setRcMode(c.rateUnit);
+                              setRcRate(String(c.rate));
+                              setRcTolPct(String(c.maxOverRatePct ?? 5));
+                              setRcCapMt('');
+                              setRcTransporter('');
+                              setRcNotes(c.note || '');
+                            }}
+                            className="p-1 text-blue-700 hover:bg-blue-50 rounded"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onSaveRouteRateCards?.(routeRateCards.filter((x) => x.id !== c.id))
+                            }
+                            className="p-1 text-red-700 hover:bg-red-50 rounded"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
           </div>
         </div>
       )}

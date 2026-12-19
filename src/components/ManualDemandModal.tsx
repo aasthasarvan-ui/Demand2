@@ -1,5 +1,14 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { CheckCircle2, Plus, Sparkles, Trash2, Truck, X } from 'lucide-react';
+import {
+  CheckCircle2,
+  ClipboardPaste,
+  History,
+  Plus,
+  Sparkles,
+  Trash2,
+  Truck,
+  X,
+} from 'lucide-react';
 import {
   ArchiveRecord,
   CleanedOrderRow,
@@ -11,6 +20,7 @@ import {
 } from '../types/demand';
 import {
   formatDispatchChannelLabel,
+  formatDisplayDate,
   getUniqueCatalogProducts,
   lookupPartyMeta,
   lookupProductDescription,
@@ -48,6 +58,7 @@ interface ManualDemandModalProps {
   defaultDrCode?: string;
   onClose: () => void;
   onSubmit: (payload: ManualDemandEntryPayload, targetMode: 'create' | 'append') => boolean;
+  onOpenPasteVa05?: () => void;
 }
 
 const CHANNEL_OPTIONS: Array<{ value: DispatchChannel; label: string; hint: string }> = [
@@ -70,6 +81,7 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
   defaultDrCode = '',
   onClose,
   onSubmit,
+  onOpenPasteVa05,
 }) => {
   const canAppend = Boolean(activeMatrix && !activeMatrix.isMultiDemand);
   const [targetMode, setTargetMode] = useState<'create' | 'append'>(
@@ -84,7 +96,6 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
   const isPrefillPos = /^POS[\s\-_]*[A-Z0-9]+$/i.test(defaultDrCode.trim());
 
   const [channel, setChannel] = useState<DispatchChannel>(() => {
-    if (mode === 'append' && activeMatrix?.planChannel) return activeMatrix.planChannel;
     if (initialPartyMatch?.channel) return initialPartyMatch.channel;
     if (isPrefillPos) return 'POS';
     return defaultChannel || 'STANDARD';
@@ -92,14 +103,16 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
   const [vehicleNo, setVehicleNo] = useState(() =>
     (defaultVehicleNo || activeMatrix?.vehicleNo || '').toUpperCase()
   );
-  const [posCode, setPosCode] = useState(() =>
-    (
+  const [posCode, setPosCode] = useState(() => {
+    const resolvedChannel =
+      initialPartyMatch?.channel || (isPrefillPos ? 'POS' : defaultChannel || 'STANDARD');
+    if (resolvedChannel !== 'POS') return '';
+    return (
       defaultPosCode ||
-      (mode === 'append' ? activeMatrix?.posCode || '' : '') ||
       initialPartyMatch?.posCode ||
       (isPrefillPos ? defaultDrCode : '')
-    ).toUpperCase()
-  );
+    ).toUpperCase();
+  });
   const [drCode, setDrCode] = useState(() =>
     (initialPartyMatch?.drCode || (isPrefillPos ? '' : defaultDrCode) || '').toUpperCase()
   );
@@ -166,6 +179,116 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
         : [],
     [knownParties, partyQueryEffective]
   );
+
+  // Party Last-Order SKU Memory: lookup most recent archived dispatch lines for typed DR / AG / POS / Party Name
+  const lastPartyDispatch = useMemo(() => {
+    const cleanNumToken = (v: string) => {
+      const up = v
+        .trim()
+        .toUpperCase()
+        .replace(/^(DR|AG|POS)[-\s:_]*/i, '')
+        .replace(/[\s-]+/g, '');
+      if (!up || up === 'MANUAL' || up === 'NODR') return '';
+      return /^\d+$/.test(up) ? up.replace(/^0+/, '') || '0' : up;
+    };
+    const drT = cleanNumToken(drCode);
+    const agT = cleanNumToken(agNo);
+    const posT = cleanNumToken(posCode);
+    const nameT = partyName.trim().toUpperCase();
+    if (!drT && !agT && !posT && nameT.length < 4) return null;
+
+    const matchingRecs = archive.filter((rec) => {
+      if ((Number(rec.qty) || 0) <= 0) return false;
+      const rDr = cleanNumToken(rec.drCode || '');
+      const rAg = cleanNumToken(rec.agNo || '');
+      const rPos = cleanNumToken(rec.posCode || '');
+      const rName = (rec.partyName || '').trim().toUpperCase();
+      if (drT && rDr && drT === rDr) return true;
+      if (posT && rPos && posT === rPos) return true;
+      if (agT && rAg && agT === rAg) return true;
+      if (nameT.length >= 4 && rName && rName === nameT) return true;
+      return false;
+    });
+    if (matchingRecs.length === 0) return null;
+
+    // Pick newest demandId by dateTime
+    let bestDemandId = matchingRecs[0].demandId;
+    let bestMs = new Date(matchingRecs[0].dateTime).getTime() || 0;
+    for (const r of matchingRecs) {
+      const ms = new Date(r.dateTime).getTime() || 0;
+      if (ms > bestMs) {
+        bestMs = ms;
+        bestDemandId = r.demandId;
+      }
+    }
+
+    const bestLines = matchingRecs.filter(
+      (r) => r.demandId.trim().toUpperCase() === bestDemandId.trim().toUpperCase()
+    );
+    const skuMap = new Map<
+      string,
+      {
+        productCode: string;
+        productDescription: string;
+        lineItemNo: string;
+        plantCode: string;
+        qty: number;
+      }
+    >();
+    for (const l of bestLines) {
+      const code = (l.materialCode || '').trim().toUpperCase();
+      if (!code) continue;
+      const prev = skuMap.get(code);
+      if (prev) {
+        prev.qty += Number(l.qty) || 0;
+      } else {
+        skuMap.set(code, {
+          productCode: code,
+          productDescription: l.productDescription || code,
+          lineItemNo: l.lineItemNo || '',
+          plantCode: l.plantCode || '',
+          qty: Number(l.qty) || 0,
+        });
+      }
+    }
+    const lines = Array.from(skuMap.values());
+    if (lines.length === 0) return null;
+
+    const head = bestLines[0];
+    return {
+      demandId: bestDemandId,
+      dateLabel: formatDisplayDate(head.dateTime),
+      vehicleNo: head.vehicleNo || '',
+      route: head.route || '',
+      distributionChannel: head.distributionChannel || '',
+      plantCode: head.plantCode || '',
+      totalBags: lines.reduce((s, x) => s + x.qty, 0),
+      lines,
+    };
+  }, [archive, drCode, agNo, posCode, partyName]);
+
+  const handleApplyLastPartyDispatch = () => {
+    if (!lastPartyDispatch) return;
+    if (!route.trim() && lastPartyDispatch.route) setRoute(lastPartyDispatch.route);
+    if (!distributionChannel.trim() && lastPartyDispatch.distributionChannel) {
+      setDistributionChannel(lastPartyDispatch.distributionChannel);
+    }
+    if (!plantCode.trim() && lastPartyDispatch.plantCode) {
+      setPlantCode(lastPartyDispatch.plantCode);
+    }
+    setItems(
+      lastPartyDispatch.lines.map((l, idx) => ({
+        id: `mr_last_${Date.now()}_${idx}`,
+        productCode: l.productCode,
+        lineItemNo: l.lineItemNo || String((idx + 1) * 10),
+        plantCode: l.plantCode || plantCode.trim().toUpperCase(),
+        productDescription: l.productDescription,
+        qty: String(l.qty),
+        descAutoMatched: true,
+        matchSource: 'archive',
+      }))
+    );
+  };
 
   const handleApplyPartySuggestion = (sugg: KnownPartySuggestion) => {
     if (sugg.drCode) setDrCode(sugg.drCode);
@@ -674,6 +797,53 @@ export const ManualDemandModal: React.FC<ManualDemandModalProps> = ({
                     {ps.route ? <span className="text-slate-500"> ({ps.route})</span> : null}
                   </button>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {/* Last-Order SKU Memory + Paste VA05 Shortcut */}
+          {(lastPartyDispatch || onOpenPasteVa05) && (
+            <div className="p-2.5 bg-indigo-50/75 border border-indigo-200 rounded-md flex flex-wrap items-center justify-between gap-2 text-xs">
+              {lastPartyDispatch ? (
+                <div className="flex flex-wrap items-center gap-2 text-indigo-950">
+                  <History className="w-4 h-4 text-indigo-700 shrink-0" />
+                  <span>
+                    <strong>Last Order Memory:</strong> {lastPartyDispatch.dateLabel}
+                    {lastPartyDispatch.vehicleNo ? ` (${lastPartyDispatch.vehicleNo})` : ''} —{' '}
+                    <span className="font-mono-num font-semibold">
+                      {lastPartyDispatch.lines.length} SKU(s), {lastPartyDispatch.totalBags} bags
+                    </span>
+                  </span>
+                </div>
+              ) : (
+                <span className="text-[11px] text-indigo-900">
+                  SAP VA05 me naya order ban gaya ho to seedhe paste bhi kar sakte hain:
+                </span>
+              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {lastPartyDispatch && (
+                  <button
+                    type="button"
+                    onClick={handleApplyLastPartyDispatch}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded"
+                  >
+                    <Sparkles className="w-3 h-3" />
+                    1-Click Fill Last SKUs ({lastPartyDispatch.lines.length})
+                  </button>
+                )}
+                {onOpenPasteVa05 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenPasteVa05();
+                    }}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-blue-900 bg-white border border-blue-300 hover:bg-blue-50 rounded"
+                  >
+                    <ClipboardPaste className="w-3 h-3 text-blue-700" />
+                    Paste VA05 Row
+                  </button>
+                )}
               </div>
             </div>
           )}

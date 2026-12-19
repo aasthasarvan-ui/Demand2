@@ -9,6 +9,9 @@ export type AppThemeId =
 export type TableDensityMode = 'comfortable' | 'compact';
 export type SubWindowSizeMode = 'compact' | 'standard' | 'wide' | 'fullscreen';
 export type WorkspaceWidthMode = 'narrow' | 'standard' | 'wide' | 'full';
+export type TabBarSizeMode = 'compact' | 'normal' | 'large';
+export type TabBarLayoutMode = 'scroll' | 'wrap' | 'hidden';
+export type TabBarScopeMode = 'pinned' | 'all';
 
 export interface DisplaySizeSettings {
   uiScalePct: number; // 85 to 115 (100 = Actual Size)
@@ -16,6 +19,43 @@ export interface DisplaySizeSettings {
   sidebarCollapsed: boolean; // false = Expanded, true = Mini Rail
   subWindowSize: SubWindowSizeMode; // 'standard' = Actual Size
   workspaceWidth: WorkspaceWidthMode; // 'standard' (1600px) = Actual Size
+  tabBarSize: TabBarSizeMode; // 'normal' = Actual Size
+  tabBarLayout: TabBarLayoutMode; // 'scroll' = 1-row, 'wrap' = multi-row, 'hidden' = collapsed
+  tabBarScope: TabBarScopeMode; // 'pinned' = Quick-Pin tabs, 'all' = All Workbook tabs
+  tabBarHeightPx: number; // 28 to 64 (36 = Actual Size)
+  tabButtonFontPx: number; // 10 to 16 (12 = Actual Size)
+  tabButtonPadX: number; // 4 to 22 (8 = Actual Size)
+  sidebarTabFontPx: number; // 10 to 16 (12 = Actual Size)
+  sidebarTabPadX: number; // 6 to 18 (10 = Actual Size)
+  sidebarTabPadY: number; // 3 to 14 (7 = Actual Size)
+  subTabFontPx: number; // 10 to 16 (12 = Actual Size)
+  subTabPadX: number; // 6 to 24 (12 = Actual Size)
+  subTabPadY: number; // 3 to 14 (6 = Actual Size)
+  actionBtnFontPx: number; // 10 to 15 (12 = Actual Size)
+  actionBtnPadX: number; // 4 to 18 (8 = Actual Size)
+  actionBtnPadY: number; // 2 to 10 (6 = Actual Size)
+  kpiLabelFontPx: number; // 9 to 15 (12 = Actual Size)
+  kpiValueFontPx: number; // 14 to 34 (24 = Actual Size)
+  kpiCardPadPx: number; // 6 to 24 (16 = Actual Size)
+  uiBtnFontPx: number; // 10 to 16 (12 = Actual Size)
+  uiBtnPadX: number; // 4 to 20 (12 = Actual Size)
+  uiBtnPadY: number; // 2 to 12 (6 = Actual Size)
+  chipFontPx: number; // 9 to 15 (11 = Actual Size)
+  chipPadX: number; // 4 to 16 (8 = Actual Size)
+  chipPadY: number; // 1 to 10 (3 = Actual Size)
+  inputFontPx: number; // 11 to 17 (14 = Actual Size)
+  inputPadY: number; // 4 to 14 (10 = Actual Size)
+  cardPadPx: number; // 8 to 32 (24 = Actual Size)
+  tableFontPx: number; // 9 to 16 (12 = Actual Size)
+  tableCellPadY: number; // 2 to 12 (5 = Actual Size)
+  hideAllKbdBadges: boolean; // false = Show shortcut badges, true = Hide all <kbd> badges
+  showKpiStrip: boolean; // true = Show top 4 KPI cards
+  showQueueStrips: boolean; // true = Show Carry-Forward & Gate Queue strips
+  showOptimizerStrips: boolean; // true = Show Target Truck, Split Optimizer, Merger & Top-up chips
+  showVariantFgTable: boolean; // true = Show Variant-Wise Demand vs Live FG table
+  tabOrder: string[]; // Custom ordered SheetTabId list
+  hiddenTabs: string[]; // Hidden SheetTabIds
+  headerCompact: boolean; // false = Normal top bar, true = Compact top bar
 }
 
 export const ACTUAL_NATIVE_DISPLAY_SIZE: DisplaySizeSettings = {
@@ -24,6 +64,88 @@ export const ACTUAL_NATIVE_DISPLAY_SIZE: DisplaySizeSettings = {
   sidebarCollapsed: false,
   subWindowSize: 'standard',
   workspaceWidth: 'standard',
+  tabBarSize: 'normal',
+  tabBarLayout: 'scroll',
+  tabBarScope: 'all',
+  tabBarHeightPx: 36,
+  tabButtonFontPx: 12,
+  tabButtonPadX: 8,
+  sidebarTabFontPx: 12,
+  sidebarTabPadX: 10,
+  sidebarTabPadY: 7,
+  subTabFontPx: 12,
+  subTabPadX: 12,
+  subTabPadY: 6,
+  actionBtnFontPx: 12,
+  actionBtnPadX: 8,
+  actionBtnPadY: 6,
+  kpiLabelFontPx: 12,
+  kpiValueFontPx: 24,
+  kpiCardPadPx: 16,
+  uiBtnFontPx: 12,
+  uiBtnPadX: 12,
+  uiBtnPadY: 6,
+  chipFontPx: 11,
+  chipPadX: 8,
+  chipPadY: 3,
+  inputFontPx: 14,
+  inputPadY: 10,
+  cardPadPx: 24,
+  tableFontPx: 12,
+  tableCellPadY: 5,
+  hideAllKbdBadges: false,
+  showKpiStrip: true,
+  showQueueStrips: true,
+  showOptimizerStrips: true,
+  showVariantFgTable: true,
+  tabOrder: [],
+  hiddenTabs: [],
+  headerCompact: false,
+};
+
+export const LAPTOP_COMFORT_DISPLAY_SIZE: DisplaySizeSettings = {
+  uiScalePct: 100,
+  sidebarWidthPx: 216,
+  sidebarCollapsed: false,
+  subWindowSize: 'wide',
+  workspaceWidth: 'full',
+  tabBarSize: 'normal',
+  tabBarLayout: 'scroll',
+  tabBarScope: 'all',
+  tabBarHeightPx: 34,
+  tabButtonFontPx: 11.5,
+  tabButtonPadX: 8,
+  sidebarTabFontPx: 12,
+  sidebarTabPadX: 9,
+  sidebarTabPadY: 6,
+  subTabFontPx: 12,
+  subTabPadX: 11,
+  subTabPadY: 6,
+  actionBtnFontPx: 11.5,
+  actionBtnPadX: 8,
+  actionBtnPadY: 5,
+  kpiLabelFontPx: 11,
+  kpiValueFontPx: 20,
+  kpiCardPadPx: 12,
+  uiBtnFontPx: 12,
+  uiBtnPadX: 11,
+  uiBtnPadY: 6,
+  chipFontPx: 11,
+  chipPadX: 8,
+  chipPadY: 4,
+  inputFontPx: 13,
+  inputPadY: 7,
+  cardPadPx: 16,
+  tableFontPx: 12,
+  tableCellPadY: 6,
+  hideAllKbdBadges: false,
+  showKpiStrip: true,
+  showQueueStrips: true,
+  showOptimizerStrips: true,
+  showVariantFgTable: true,
+  tabOrder: [],
+  hiddenTabs: [],
+  headerCompact: true,
 };
 
 export interface AppThemeDefinition {
@@ -223,13 +345,26 @@ export function resolveScheduledThemeId(
 }
 
 export function normalizeDisplaySizeSettings(raw: Partial<DisplaySizeSettings> | null | undefined): DisplaySizeSettings {
-  const scale = Number(raw?.uiScalePct);
-  const sbWidth = Number(raw?.sidebarWidthPx);
+  const clamp = (val: unknown, min: number, max: number, fallback: number): number => {
+    const n = Number(val);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+  };
   const subWin = raw?.subWindowSize;
   const wsWidth = raw?.workspaceWidth;
+  const tabSize = raw?.tabBarSize;
+  const tabLayout = raw?.tabBarLayout;
+  const tabScope = raw?.tabBarScope;
+  const cleanTabOrder = Array.isArray(raw?.tabOrder)
+    ? Array.from(new Set(raw.tabOrder.map((t) => String(t || '').trim()).filter(Boolean)))
+    : [];
+  const cleanHiddenTabs = Array.isArray(raw?.hiddenTabs)
+    ? Array.from(new Set(raw.hiddenTabs.map((t) => String(t || '').trim()).filter(Boolean)))
+    : [];
+  const legacyTabFont = clamp(raw?.tabButtonFontPx, 10, 16, 12);
+  const legacyTabPadX = clamp(raw?.tabButtonPadX, 4, 22, 8);
   return {
-    uiScalePct: Number.isFinite(scale) ? Math.min(115, Math.max(85, Math.round(scale))) : 100,
-    sidebarWidthPx: Number.isFinite(sbWidth) ? Math.min(340, Math.max(190, Math.round(sbWidth))) : 248,
+    uiScalePct: clamp(raw?.uiScalePct, 85, 115, 100),
+    sidebarWidthPx: clamp(raw?.sidebarWidthPx, 190, 340, 248),
     sidebarCollapsed: Boolean(raw?.sidebarCollapsed),
     subWindowSize:
       subWin === 'compact' || subWin === 'standard' || subWin === 'wide' || subWin === 'fullscreen'
@@ -239,7 +374,97 @@ export function normalizeDisplaySizeSettings(raw: Partial<DisplaySizeSettings> |
       wsWidth === 'narrow' || wsWidth === 'standard' || wsWidth === 'wide' || wsWidth === 'full'
         ? wsWidth
         : 'standard',
+    tabBarSize:
+      tabSize === 'compact' || tabSize === 'normal' || tabSize === 'large' ? tabSize : 'normal',
+    tabBarLayout:
+      tabLayout === 'scroll' || tabLayout === 'wrap' || tabLayout === 'hidden'
+        ? tabLayout
+        : 'scroll',
+    tabBarScope: tabScope === 'pinned' || tabScope === 'all' ? tabScope : 'all',
+    tabBarHeightPx: clamp(raw?.tabBarHeightPx, 28, 64, 36),
+    tabButtonFontPx: legacyTabFont,
+    tabButtonPadX: legacyTabPadX,
+    sidebarTabFontPx: clamp(raw?.sidebarTabFontPx, 10, 16, legacyTabFont),
+    sidebarTabPadX: clamp(raw?.sidebarTabPadX, 6, 18, 10),
+    sidebarTabPadY: clamp(raw?.sidebarTabPadY, 3, 14, 7),
+    subTabFontPx: clamp(raw?.subTabFontPx, 10, 16, legacyTabFont),
+    subTabPadX: clamp(raw?.subTabPadX, 6, 24, 12),
+    subTabPadY: clamp(raw?.subTabPadY, 3, 14, 6),
+    actionBtnFontPx: clamp(raw?.actionBtnFontPx, 10, 15, 12),
+    actionBtnPadX: clamp(raw?.actionBtnPadX, 4, 18, 8),
+    actionBtnPadY: clamp(raw?.actionBtnPadY, 2, 10, 6),
+    kpiLabelFontPx: clamp(raw?.kpiLabelFontPx, 9, 15, 12),
+    kpiValueFontPx: clamp(raw?.kpiValueFontPx, 14, 34, 24),
+    kpiCardPadPx: clamp(raw?.kpiCardPadPx, 6, 24, 16),
+    uiBtnFontPx: clamp(raw?.uiBtnFontPx, 10, 16, 12),
+    uiBtnPadX: clamp(raw?.uiBtnPadX, 4, 20, 12),
+    uiBtnPadY: clamp(raw?.uiBtnPadY, 2, 12, 6),
+    chipFontPx: clamp(raw?.chipFontPx, 9, 15, 11),
+    chipPadX: clamp(raw?.chipPadX, 4, 16, 8),
+    chipPadY: clamp(raw?.chipPadY, 1, 10, 3),
+    inputFontPx: clamp(raw?.inputFontPx, 11, 17, 14),
+    inputPadY: clamp(raw?.inputPadY, 4, 14, 10),
+    cardPadPx: clamp(raw?.cardPadPx, 8, 32, 24),
+    tableFontPx: clamp(raw?.tableFontPx, 9, 16, 12),
+    tableCellPadY: clamp(raw?.tableCellPadY, 2, 12, 5),
+    hideAllKbdBadges: Boolean(raw?.hideAllKbdBadges),
+    showKpiStrip: raw?.showKpiStrip !== false,
+    showQueueStrips: raw?.showQueueStrips !== false,
+    showOptimizerStrips: raw?.showOptimizerStrips !== false,
+    showVariantFgTable: raw?.showVariantFgTable !== false,
+    tabOrder: cleanTabOrder,
+    hiddenTabs: cleanHiddenTabs,
+    headerCompact: Boolean(raw?.headerCompact),
   };
+}
+
+export function isDisplaySizeEqual(a: DisplaySizeSettings, b: DisplaySizeSettings): boolean {
+  const na = normalizeDisplaySizeSettings(a);
+  const nb = normalizeDisplaySizeSettings(b);
+  return (
+    na.uiScalePct === nb.uiScalePct &&
+    na.sidebarWidthPx === nb.sidebarWidthPx &&
+    na.sidebarCollapsed === nb.sidebarCollapsed &&
+    na.subWindowSize === nb.subWindowSize &&
+    na.workspaceWidth === nb.workspaceWidth &&
+    na.tabBarSize === nb.tabBarSize &&
+    na.tabBarLayout === nb.tabBarLayout &&
+    na.tabBarScope === nb.tabBarScope &&
+    na.tabBarHeightPx === nb.tabBarHeightPx &&
+    na.tabButtonFontPx === nb.tabButtonFontPx &&
+    na.tabButtonPadX === nb.tabButtonPadX &&
+    na.sidebarTabFontPx === nb.sidebarTabFontPx &&
+    na.sidebarTabPadX === nb.sidebarTabPadX &&
+    na.sidebarTabPadY === nb.sidebarTabPadY &&
+    na.subTabFontPx === nb.subTabFontPx &&
+    na.subTabPadX === nb.subTabPadX &&
+    na.subTabPadY === nb.subTabPadY &&
+    na.actionBtnFontPx === nb.actionBtnFontPx &&
+    na.actionBtnPadX === nb.actionBtnPadX &&
+    na.actionBtnPadY === nb.actionBtnPadY &&
+    na.kpiLabelFontPx === nb.kpiLabelFontPx &&
+    na.kpiValueFontPx === nb.kpiValueFontPx &&
+    na.kpiCardPadPx === nb.kpiCardPadPx &&
+    na.uiBtnFontPx === nb.uiBtnFontPx &&
+    na.uiBtnPadX === nb.uiBtnPadX &&
+    na.uiBtnPadY === nb.uiBtnPadY &&
+    na.chipFontPx === nb.chipFontPx &&
+    na.chipPadX === nb.chipPadX &&
+    na.chipPadY === nb.chipPadY &&
+    na.inputFontPx === nb.inputFontPx &&
+    na.inputPadY === nb.inputPadY &&
+    na.cardPadPx === nb.cardPadPx &&
+    na.tableFontPx === nb.tableFontPx &&
+    na.tableCellPadY === nb.tableCellPadY &&
+    na.hideAllKbdBadges === nb.hideAllKbdBadges &&
+    na.showKpiStrip === nb.showKpiStrip &&
+    na.showQueueStrips === nb.showQueueStrips &&
+    na.showOptimizerStrips === nb.showOptimizerStrips &&
+    na.showVariantFgTable === nb.showVariantFgTable &&
+    na.headerCompact === nb.headerCompact &&
+    JSON.stringify(na.tabOrder) === JSON.stringify(nb.tabOrder) &&
+    JSON.stringify(na.hiddenTabs) === JSON.stringify(nb.hiddenTabs)
+  );
 }
 
 export function getSavedDefaultDisplaySize(): DisplaySizeSettings {
@@ -366,6 +591,46 @@ export function applyThemeToDocument(
     root.style.setProperty('--gd-ui-scale', String(norm.uiScalePct / 100));
     root.setAttribute('data-modal-size', norm.subWindowSize);
     root.setAttribute('data-workspace-width', norm.workspaceWidth);
+    root.setAttribute('data-tab-size', norm.tabBarSize);
+    root.setAttribute('data-tab-layout', norm.tabBarLayout);
+    root.setAttribute('data-header-compact', norm.headerCompact ? '1' : '0');
+    root.setAttribute('data-hide-kbd', norm.hideAllKbdBadges ? '1' : '0');
+    root.setAttribute(
+      'data-custom-table',
+      norm.tableFontPx !== 12 ||
+        norm.tableCellPadY !== 5 ||
+        (norm.uiScalePct !== 100 && density === 'comfortable')
+        ? '1'
+        : '0'
+    );
+    root.style.setProperty('--gd-tab-bar-min-h', `${norm.tabBarHeightPx}px`);
+    root.style.setProperty('--gd-tab-font-px', `${norm.tabButtonFontPx}px`);
+    root.style.setProperty('--gd-tab-px', `${norm.tabButtonPadX}px`);
+    const padY = Math.min(10, Math.max(2, Math.round((norm.tabBarHeightPx - norm.tabButtonFontPx - 14) / 2)));
+    root.style.setProperty('--gd-tab-py', `${padY}px`);
+    root.style.setProperty('--gd-sidebar-tab-font-px', `${norm.sidebarTabFontPx}px`);
+    root.style.setProperty('--gd-sidebar-tab-px', `${norm.sidebarTabPadX}px`);
+    root.style.setProperty('--gd-sidebar-tab-py', `${norm.sidebarTabPadY}px`);
+    root.style.setProperty('--gd-subtab-font-px', `${norm.subTabFontPx}px`);
+    root.style.setProperty('--gd-subtab-px', `${norm.subTabPadX}px`);
+    root.style.setProperty('--gd-subtab-py', `${norm.subTabPadY}px`);
+    root.style.setProperty('--gd-action-font-px', `${norm.actionBtnFontPx}px`);
+    root.style.setProperty('--gd-action-px', `${norm.actionBtnPadX}px`);
+    root.style.setProperty('--gd-action-py', `${norm.actionBtnPadY}px`);
+    root.style.setProperty('--gd-kpi-label-px', `${norm.kpiLabelFontPx}px`);
+    root.style.setProperty('--gd-kpi-val-px', `${norm.kpiValueFontPx}px`);
+    root.style.setProperty('--gd-kpi-pad-px', `${norm.kpiCardPadPx}px`);
+    root.style.setProperty('--gd-uibtn-font-px', `${norm.uiBtnFontPx}px`);
+    root.style.setProperty('--gd-uibtn-px', `${norm.uiBtnPadX}px`);
+    root.style.setProperty('--gd-uibtn-py', `${norm.uiBtnPadY}px`);
+    root.style.setProperty('--gd-chip-font-px', `${norm.chipFontPx}px`);
+    root.style.setProperty('--gd-chip-px', `${norm.chipPadX}px`);
+    root.style.setProperty('--gd-chip-py', `${norm.chipPadY}px`);
+    root.style.setProperty('--gd-input-font-px', `${norm.inputFontPx}px`);
+    root.style.setProperty('--gd-input-py', `${norm.inputPadY}px`);
+    root.style.setProperty('--gd-card-pad-px', `${norm.cardPadPx}px`);
+    root.style.setProperty('--gd-table-font-px', `${norm.tableFontPx}px`);
+    root.style.setProperty('--gd-table-py', `${norm.tableCellPadY}px`);
     const maxW =
       norm.workspaceWidth === 'narrow'
         ? '1280px'

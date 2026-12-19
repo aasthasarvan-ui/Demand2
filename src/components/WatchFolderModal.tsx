@@ -10,6 +10,8 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
+import { PersistedSapBillingRecoSnapshot } from '../types/demand';
+import { formatDisplayDateTime } from '../utils/demandEngine';
 import {
   WatchBackendKind,
   WatchFolderConfig,
@@ -27,10 +29,13 @@ interface WatchFolderModalProps {
   lastScanAtIso: string;
   scanHint?: string;
   logs: WatchSyncLogEntry[];
+  lastSapRecoSnapshot?: PersistedSapBillingRecoSnapshot | null;
+  onOpenLastSapReco?: (subTab?: 'matches' | 'mismatches' | 'unmatched' | 'date_summary') => void;
   onClose: () => void;
   onUpdateConfig: (patch: Partial<WatchFolderConfig>) => void;
   onPickFolder: () => void;
   onResumeBrowserPermission: () => void;
+  onDisableWatch?: () => void;
   onToggleWatch: () => void;
   onCheckNow: () => void;
   onClearProcessedHistory: () => void;
@@ -48,10 +53,13 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
   lastScanAtIso,
   scanHint,
   logs,
+  lastSapRecoSnapshot = null,
+  onOpenLastSapReco,
   onClose,
   onUpdateConfig,
   onPickFolder,
   onResumeBrowserPermission,
+  onDisableWatch,
   onToggleWatch,
   onCheckNow,
   onClearProcessedHistory,
@@ -96,9 +104,9 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
     },
     {
       id: 'BILLING_ONLY',
-      title: 'Billing / OBD Only',
-      badge: 'VL06O / VF05',
-      desc: 'SAP Delivery/Billing sheet aate hi matched trucks ko automatic SAP Punched + OBD No. mark aur mismatch check karta hai.',
+      title: 'Billing / Dispatch Reg.',
+      badge: 'VL06O / Sales Reg.',
+      desc: 'SAP VL06O / VF05 / Dispatch Register aate hi existing trucks par OBD punch + jiska demand nahi bana unka exact demand auto-create karta hai.',
     },
   ];
 
@@ -202,13 +210,24 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
                   Saved folder <b>{config.folderLabel}</b> browser reload ke baad 1-click read permission maang raha hai.
                 </span>
               </div>
-              <button
-                type="button"
-                onClick={onResumeBrowserPermission}
-                className="px-3 py-1.5 font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded-md transition-colors"
-              >
-                Resume Folder Permission
-              </button>
+              <div className="flex items-center gap-2">
+                {onDisableWatch && (
+                  <button
+                    type="button"
+                    onClick={onDisableWatch}
+                    className="px-2.5 py-1.5 font-semibold bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-md transition-colors"
+                  >
+                    Keep OFF
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={onResumeBrowserPermission}
+                  className="px-3 py-1.5 font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded-md transition-colors"
+                >
+                  Resume Folder Permission
+                </button>
+              </div>
             </div>
           )}
 
@@ -308,6 +327,44 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
                   {scanHint}
                 </div>
               )}
+              {lastSapRecoSnapshot && onOpenLastSapReco && (
+                <div className="mt-1.5 rounded-md border border-emerald-300 bg-emerald-50/85 px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-emerald-950">
+                  <div className="min-w-0">
+                    <span className="font-bold">Last VL06O Match Result Ready:</span>{' '}
+                    <span className="font-mono-num">{lastSapRecoSnapshot.parsedPayload.fileName}</span>{' '}
+                    <span className="text-emerald-800">
+                      ({lastSapRecoSnapshot.result.demandMatches.length} matched ·{' '}
+                      {lastSapRecoSnapshot.result.mismatches.length} mismatch ·{' '}
+                      {lastSapRecoSnapshot.result.unmatchedSapRows.length} unmatched ·{' '}
+                      {formatDisplayDateTime(lastSapRecoSnapshot.savedAtIso)})
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {lastSapRecoSnapshot.result.mismatches.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onClose();
+                          onOpenLastSapReco('mismatches');
+                        }}
+                        className="px-2 py-1 text-[10.5px] font-semibold text-red-900 bg-red-100 hover:bg-red-200 border border-red-300 rounded"
+                      >
+                        Mismatches ({lastSapRecoSnapshot.result.mismatches.length})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onOpenLastSapReco('date_summary');
+                      }}
+                      className="px-2.5 py-1 text-[10.5px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded"
+                    >
+                      Open Watch VL06O Match Result →
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -381,13 +438,13 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
               </div>
               <div>
                 <label className="block text-[11px] font-medium text-slate-600 mb-1">
-                  SAP Billing / OBD Keywords
+                  SAP Billing / Dispatch Register Keywords
                 </label>
                 <input
                   type="text"
                   value={config.billingKeywords}
                   onChange={(e) => onUpdateConfig({ billingKeywords: e.target.value })}
-                  placeholder="vl06,vl06o,vf05,billing,obd,delivery"
+                  placeholder="vl06,vl06o,vf05,billing,obd,dispatch,register,sale_reg"
                   className="w-full px-2.5 py-1.5 text-xs font-mono-num border border-slate-300 rounded focus:outline-none focus:ring-1 focus:ring-blue-500"
                 />
               </div>
@@ -463,7 +520,21 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
                   className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
                 />
                 <span className="text-[11px] text-slate-700 leading-relaxed">
-                  <b>Auto-Sync SAP Billing / OBD (`VL06O`/`VF05`):</b> Folder me delivery/billing Excel aate hi trucks par automatic OBD punch &amp; mismatch check karein.
+                  <b>Auto-Sync Dispatch / Sales Register (`VL06O`/`VF05`):</b> Folder me delivery, billing ya dispatch register Excel aate hi trucks par automatic OBD punch &amp; mismatch check karein.
+                </span>
+              </label>
+
+              <label className="flex items-start gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={config.autoCreateDemandsFromWatchBilling}
+                  onChange={(e) =>
+                    onUpdateConfig({ autoCreateDemandsFromWatchBilling: e.target.checked })
+                  }
+                  className="mt-0.5 rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                />
+                <span className="text-[11px] text-slate-700 leading-relaxed">
+                  <b>Auto-Create Missing Demands from Dispatch / Sales Register:</b> Direct SAP me dispatch/bill ho chuki gaadiyon ka naya SAP-Punched Demand apne aap banayein. <span className="text-slate-500">(Default OFF — taaki temporary/purani VL06O OBD se bina puche faltu demand na bane)</span>
                 </span>
               </label>
 

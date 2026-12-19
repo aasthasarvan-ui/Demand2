@@ -4,6 +4,7 @@ import {
   Download,
   FileArchive,
   FileCode2,
+  FileSpreadsheet,
   FolderOpen,
   HardDrive,
   Laptop,
@@ -20,6 +21,7 @@ interface OfflinePortableModalProps {
   onDownloadOfflineHtml: (includeData: boolean) => void;
   onDownloadWindowsPortableKit: (includeData: boolean) => void;
   onDownloadExeBuilderKit: (includeData: boolean) => void;
+  onDownloadOfflineExcelSoftwareZip?: () => void;
 }
 
 export const OfflinePortableModal: React.FC<OfflinePortableModalProps> = ({
@@ -31,6 +33,7 @@ export const OfflinePortableModal: React.FC<OfflinePortableModalProps> = ({
   onDownloadOfflineHtml,
   onDownloadWindowsPortableKit,
   onDownloadExeBuilderKit,
+  onDownloadOfflineExcelSoftwareZip,
 }) => {
   const [includeCurrentData, setIncludeCurrentData] = useState(true);
 
@@ -213,6 +216,38 @@ export const OfflinePortableModal: React.FC<OfflinePortableModalProps> = ({
               </button>
             </div>
           </div>
+
+          {onDownloadOfflineExcelSoftwareZip && (
+            <div className="p-4 rounded-xl border border-emerald-200 bg-emerald-50/70">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide bg-emerald-700 text-white rounded">
+                      Offline Excel Software (.xlsm)
+                    </span>
+                    <h3 className="text-sm font-bold text-emerald-950 flex items-center gap-1.5">
+                      <FileSpreadsheet className="w-4 h-4 text-emerald-700 shrink-0" />
+                      Full Excel Workbook + 25 VBA Macros + .xlsm Auto-Builder (.zip)
+                    </h3>
+                  </div>
+                  <p className="text-[11px] text-slate-700 mt-1 leading-relaxed">
+                    25+ live-formula sheets (Quick Input, Plant/Route/Production Plans, Freight,
+                    MIS, 360° Reco, Masters) aur 25 clickable VBA macros — unzip karke{' '}
+                    <strong className="font-mono-num">LAUNCH_EXCEL_SOFTWARE.bat</strong> chalayein!
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={onDownloadOfflineExcelSoftwareZip}
+                  className="inline-flex items-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs disabled:opacity-50 whitespace-nowrap shrink-0"
+                >
+                  <FileArchive className="w-4 h-4" />
+                  Download Offline Excel (.zip)
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Footer */}

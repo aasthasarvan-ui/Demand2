@@ -76,7 +76,7 @@ export const TruckCostOptimizerCard: React.FC<TruckCostOptimizerCardProps> = ({
             1 Heavy Truck vs Chhoti Gaadi Split Cost Optimizer
           </span>
           <span
-            className={`px-2 py-0.5 rounded font-mono-num text-[11px] font-semibold ${
+            className={`gd-chip-btn px-2 py-0.5 rounded font-mono-num text-[11px] font-semibold ${
               comparison.recommended === 'HEAVY'
                 ? 'bg-emerald-100 text-emerald-900'
                 : comparison.recommended === 'SPLIT'
@@ -111,7 +111,7 @@ export const TruckCostOptimizerCard: React.FC<TruckCostOptimizerCardProps> = ({
               <select
                 value={heavyCapMt}
                 onChange={(e) => setHeavyCapMt(Number(e.target.value) || 16)}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num bg-white"
+                className="gd-form-input w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num bg-white"
               >
                 {[15, 16, 18, 20, 22, 25].map((cap) => (
                   <option key={cap} value={cap}>
@@ -130,7 +130,7 @@ export const TruckCostOptimizerCard: React.FC<TruckCostOptimizerCardProps> = ({
                 step={250}
                 value={heavyFreightInr}
                 onChange={(e) => setHeavyFreightInr(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num bg-amber-50/40"
+                className="gd-form-input w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num bg-amber-50/40"
               />
             </div>
             <div>
@@ -140,7 +140,7 @@ export const TruckCostOptimizerCard: React.FC<TruckCostOptimizerCardProps> = ({
               <select
                 value={smallCapMt}
                 onChange={(e) => setSmallCapMt(Number(e.target.value) || 9)}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num bg-white"
+                className="gd-form-input w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num bg-white"
               >
                 {[6, 7.5, 9, 10, 12].map((cap) => (
                   <option key={cap} value={cap}>
@@ -159,7 +159,7 @@ export const TruckCostOptimizerCard: React.FC<TruckCostOptimizerCardProps> = ({
                 step={250}
                 value={smallFreightEachInr}
                 onChange={(e) => setSmallFreightEachInr(Math.max(0, Number(e.target.value) || 0))}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num bg-amber-50/40"
+                className="gd-form-input w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num bg-amber-50/40"
               />
             </div>
           </div>

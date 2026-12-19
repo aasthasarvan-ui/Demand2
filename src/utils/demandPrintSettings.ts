@@ -174,6 +174,7 @@ export function buildDemandHideClassNames(settings: DemandPrintSettings): string
     !settings.showLineItemNo ? 'gd-hide-line-item' : '',
     !settings.showRemarkCol ? 'gd-hide-remark' : '',
     settings.boldDataNumbers ? 'gd-print-bold-nums' : '',
+    settings.bwHighContrast ? 'gd-print-colour-off' : 'gd-print-colour-on',
   ]
     .filter(Boolean)
     .join(' ');

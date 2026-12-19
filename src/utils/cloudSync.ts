@@ -1417,6 +1417,9 @@ export function subscribeToCloudWorkspace(
                 parsed.partyBillingDetails && typeof parsed.partyBillingDetails === 'object'
                   ? parsed.partyBillingDetails
                   : base.partyBillingDetails,
+              routeRateCards: Array.isArray(parsed.routeRateCards)
+                ? parsed.routeRateCards
+                : base.routeRateCards,
             };
             emitCombinedOpsConfig();
           } else if (type === 'branding') {

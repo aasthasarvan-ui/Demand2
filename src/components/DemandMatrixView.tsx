@@ -19,11 +19,13 @@ import {
   GripVertical,
   History,
   Layers,
+  Link2,
   List,
   Lock,
   MessageSquareText,
   PanelLeftOpen,
   PanelTop,
+  Palette,
   Pencil,
   Plus,
   Printer,
@@ -32,9 +34,11 @@ import {
   Save,
   Scale,
   ScanLine,
+  Scissors,
   Search,
   Send,
   ShieldAlert,
+  ShieldCheck,
   SlidersHorizontal,
   Stamp,
   Trash2,
@@ -108,6 +112,8 @@ import {
 } from '../utils/demandEngine';
 import {
   buildCreditAlertLookup,
+  buildPartyDispatchWhatsAppText,
+  buildTransporterDispatchMemo,
   buildWhatsAppDispatchSlip,
   buildWhatsAppShareUrl,
   computeElapsedLabel,
@@ -125,6 +131,7 @@ import {
   renderModulesToSvgDataUrl,
 } from '../utils/demandQr';
 import { downloadDemandPdf } from '../utils/demandPdf';
+import { fitDemandSheetForPrint, resetPrintableElementVars } from '../utils/printAutoFit';
 import { buildKnownVehicleSuggestions } from '../utils/partyVehicleCatalog';
 import {
   getSoCopyProgress,
@@ -136,7 +143,14 @@ import { CopyableValue, QuickCopyButton } from './CopyableValue';
 import { EditDemandMatrixRowModal, MatrixRowEditPayload } from './EditDemandLineModal';
 import { TruckLoadGauge, TruckStageTrack, VerifiedStampBadge } from './VisualEffects';
 import { playSoundFx } from '../utils/soundFx';
-import { analyzeDemandSanityIssues } from '../utils/sanityGuard';
+import {
+  analyzeDemandSanityIssues,
+  analyzeVa05DemandImpacts,
+  evaluateAccuracyGate,
+  loadAccuracyGateLock,
+  saveAccuracyGateLock,
+  Va05DemandImpact,
+} from '../utils/sanityGuard';
 import {
   buildDemandHideClassNames,
   clampPrintNum as clampNum,
@@ -265,6 +279,16 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
     () => enrichMatrixOrderMetadata(rawMatrix, cleanedData, archive),
     [rawMatrix, cleanedData, archive]
   );
+  const isMatrixObdPunched = useMemo(() => {
+    if (matrix.isMultiDemand) return false;
+    const idUp = matrix.demandId.trim().toUpperCase();
+    return archive.some(
+      (r) =>
+        r.demandId.trim().toUpperCase() === idUp &&
+        (Boolean((r.sapObdNo || '').trim()) ||
+          (r.status || '').trim().toUpperCase().includes('PUNCHED'))
+    );
+  }, [matrix.isMultiDemand, matrix.demandId, archive]);
   const [editingCell, setEditingCell] = useState<{
     rowIndex: number;
     field: InlineEditField;
@@ -854,7 +878,8 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
       {(multiSoCount > 0 ||
         overQtyMap.size > 0 ||
         weightSummary.isOverloaded ||
-        shortVariantsOnly.length > 0 ||
+        (!isMatrixObdPunched && shortVariantsOnly.length > 0) ||
+        (logisticsMeta?.createdShortVariants && logisticsMeta.createdShortVariants.length > 0) ||
         rowCreditAlerts.hitParties.length > 0) && (
         <div className="px-4 py-2 bg-slate-50 border-b border-slate-200 space-y-1.5 text-xs">
           <div className="flex flex-wrap items-center gap-4">
@@ -895,7 +920,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
               ))}
             </div>
           )}
-          {shortVariantsOnly.length > 0 && (
+          {!isMatrixObdPunched && shortVariantsOnly.length > 0 && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-red-800 font-medium">
               <span className="inline-flex items-center gap-1.5 font-semibold">
                 <AlertTriangle className="w-3.5 h-3.5 text-red-600 shrink-0" />
@@ -910,6 +935,36 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
               ))}
             </div>
           )}
+          {logisticsMeta?.createdShortVariants &&
+            logisticsMeta.createdShortVariants.length > 0 &&
+            (isMatrixObdPunched || shortVariantsOnly.length === 0) && (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-2.5 py-1.5 rounded bg-amber-50/80 border border-amber-200 text-amber-950 font-medium">
+                <span className="inline-flex items-center gap-1.5 font-semibold text-amber-900">
+                  <Check className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                  {isMatrixObdPunched
+                    ? 'OBD Cleared · Short at Creation Identity'
+                    : 'Short at Creation Identity'}{' '}
+                  ({logisticsMeta.createdShortVariants.length}):
+                </span>
+                {logisticsMeta.createdShortVariants.map((sv) => (
+                  <span
+                    key={sv.materialCode}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-white border border-amber-300 font-mono-num text-[11px] text-slate-800"
+                    title={`Demand creation time par ye variant short tha (Need ${sv.demandQty} / FG Avail ${sv.availQty})`}
+                  >
+                    <span>
+                      {sv.productDescription} ({sv.materialCode})
+                    </span>
+                    <strong className="text-amber-900">
+                      Was Short −{sv.shortQty}
+                    </strong>
+                    <span className="text-slate-500">
+                      ({sv.demandQty}/{sv.availQty})
+                    </span>
+                  </span>
+                ))}
+              </div>
+            )}
         </div>
       )}
 
@@ -1484,7 +1539,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                             } else if (
                               (e.ctrlKey || e.metaKey) &&
                               !e.altKey &&
-                              e.key.toLowerCase() === 'd' &&
+                              (e.key || '').toLowerCase() === 'd' &&
                               onFillRowFieldDown
                             ) {
                               e.preventDefault();
@@ -1584,7 +1639,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                             } else if (
                               (e.ctrlKey || e.metaKey) &&
                               !e.altKey &&
-                              e.key.toLowerCase() === 'd' &&
+                              (e.key || '').toLowerCase() === 'd' &&
                               onFillRowFieldDown
                             ) {
                               e.preventDefault();
@@ -1933,7 +1988,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                             } else if (
                               (e.ctrlKey || e.metaKey) &&
                               !e.altKey &&
-                              e.key.toLowerCase() === 'd' &&
+                              (e.key || '').toLowerCase() === 'd' &&
                               onFillRowFieldDown
                             ) {
                               e.preventDefault();
@@ -2032,7 +2087,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                             } else if (
                               (e.ctrlKey || e.metaKey) &&
                               !e.altKey &&
-                              e.key.toLowerCase() === 'd' &&
+                              (e.key || '').toLowerCase() === 'd' &&
                               onFillRowFieldDown
                             ) {
                               e.preventDefault();
@@ -2154,7 +2209,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                             } else if (
                               (e.ctrlKey || e.metaKey) &&
                               !e.altKey &&
-                              e.key.toLowerCase() === 'd' &&
+                              (e.key || '').toLowerCase() === 'd' &&
                               onFillRowFieldDown
                             ) {
                               e.preventDefault();
@@ -2446,7 +2501,7 @@ export const DemandMatrixTable: React.FC<DemandMatrixTableProps> = React.memo(({
                                 if (
                                   (e.ctrlKey || e.metaKey) &&
                                   !e.altKey &&
-                                  e.key.toLowerCase() === 'd'
+                                  (e.key || '').toLowerCase() === 'd'
                                 ) {
                                   e.preventDefault();
                                   if (qty > 0 && rIdx < matrix.rows.length - 1) {
@@ -2950,11 +3005,14 @@ interface DemandViewPageProps {
   onOpenRowWise: () => void;
   onOpenMarkObdModal: () => void;
   onGoToQuickInput: () => void;
+  onOpenQuickInputPopup?: () => void;
+  onClearAndOpenQuickPopup?: () => void;
   onExportCurrentSheet: () => void;
   onExportWorkbook: () => void;
   onOpenReverseLoading?: () => void;
   onOpenLoadingSequence?: () => void;
   onOpenA5Challan?: () => void;
+  onOpenDeliverySlips?: () => void;
   onOpenBatchChallan?: () => void;
   onOpenThermalSlip?: () => void;
   onOpenBatchThermalSlips?: () => void;
@@ -2991,6 +3049,9 @@ interface DemandViewPageProps {
   ) => void;
   onQuickReassignHoldVehicle?: (demandId: string, newVehicleNo: string) => void;
   onUnlockDayClose?: (dateIso: string) => void;
+  onAutoLinkManualSos?: () => void;
+  onSyncReducedVa05Impacts?: (impacts: Va05DemandImpact[]) => void;
+  onOpenPasteVa05?: () => void;
 }
 
 export const DemandViewPage: React.FC<DemandViewPageProps> = ({
@@ -3042,11 +3103,14 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   onOpenRowWise,
   onOpenMarkObdModal,
   onGoToQuickInput,
+  onOpenQuickInputPopup,
+  onClearAndOpenQuickPopup,
   onExportCurrentSheet,
   onExportWorkbook,
   onOpenReverseLoading,
   onOpenLoadingSequence,
   onOpenA5Challan,
+  onOpenDeliverySlips,
   onOpenBatchChallan,
   onOpenThermalSlip,
   onOpenBatchThermalSlips,
@@ -3079,6 +3143,9 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   onTogglePostponeDemand,
   onQuickReassignHoldVehicle,
   onUnlockDayClose,
+  onAutoLinkManualSos,
+  onSyncReducedVa05Impacts,
+  onOpenPasteVa05,
 }) => {
   const [holdAssignVehDraft, setHoldAssignVehDraft] = useState('');
   const [postponeReasonDraft, setPostponeReasonDraft] = useState('Truck Pending / Evening Hold');
@@ -3108,12 +3175,19 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   const [vehicleDraft, setVehicleDraft] = useState('');
   const [copiedSlip, setCopiedSlip] = useState(false);
   const [copiedPartyUpdate, setCopiedPartyUpdate] = useState(false);
+  const [copiedTransporterMemo, setCopiedTransporterMemo] = useState(false);
   const [selectedRows, setSelectedRows] = useState<Set<number>>(new Set());
   const [splitVehicleDraft, setSplitVehicleDraft] = useState('');
   const [kantaGuardWarning, setKantaGuardWarning] = useState('');
   const [toolsCollapsed, setToolsCollapsed] = useState(false);
   const [freezePanes, setFreezePanes] = useState(false);
   const [sanityExpanded, setSanityExpanded] = useState(false);
+  const [va05Expanded, setVa05Expanded] = useState(false);
+  const [accuracyGateLock, setAccuracyGateLock] = useState<boolean>(() => loadAccuracyGateLock());
+  const [gateBlockNotice, setGateBlockNotice] = useState<{
+    actionLabel: string;
+    actionFn: () => void;
+  } | null>(null);
   const [showPrintSetupBar, setShowPrintSetupBar] = useState(false);
   const [printSettings, setPrintSettings] = useState<DemandPrintSettings>(() =>
     loadDemandPrintSettings()
@@ -3126,6 +3200,11 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
     if (!matrix || matrix.isMultiDemand) return null;
     return analyzeDemandSanityIssues(matrix, cleanedData, archive);
   }, [matrix, archive, cleanedData]);
+
+  const va05Impacts = useMemo(() => {
+    if (!matrix || matrix.isMultiDemand) return [];
+    return analyzeVa05DemandImpacts(matrix, cleanedData, archive);
+  }, [matrix, cleanedData, archive]);
 
   const editDiffSummary = useMemo(() => {
     if (
@@ -3393,6 +3472,23 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
     [enrichedShortages]
   );
 
+  const accuracyGate = useMemo(() => {
+    if (!matrix || matrix.isMultiDemand) return null;
+    return evaluateAccuracyGate({
+      matrix,
+      sanityReport,
+      va05Impacts,
+      shortVariantCount: shortVariantsOnly.length,
+    });
+  }, [matrix, sanityReport, va05Impacts, shortVariantsOnly.length]);
+
+  useEffect(() => {
+    saveAccuracyGateLock(accuracyGateLock);
+    if (!accuracyGateLock || accuracyGate?.passed) {
+      setGateBlockNotice(null);
+    }
+  }, [accuracyGateLock, accuracyGate?.passed]);
+
   const maxBagsLimit = Number(logisticsMeta?.maxBags) || 0;
   const isBagSpaceOverloaded = maxBagsLimit > 0 && weightSummary.totalBags > maxBagsLimit;
 
@@ -3406,141 +3502,8 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
   const computeAndApplyA4PrintScale = () => {
     const wrapper = printAreaRef.current;
     if (!wrapper) return;
-    const isHalfPage = printSettings.pageFitMode === 'half_page';
-    const isFullFit = printSettings.pageFitMode === 'full';
-    const marginMm =
-      printSettings.marginPreset === 'narrow'
-        ? 4
-        : printSettings.marginPreset === 'wide'
-        ? 12
-        : 8;
-
-    // Apply exact browser @page orientation & margin dynamically for Print A4 / Half-Page
-    let dynStyle = document.getElementById('gd-dynamic-page-rule') as HTMLStyleElement | null;
-    if (!dynStyle) {
-      dynStyle = document.createElement('style');
-      dynStyle.id = 'gd-dynamic-page-rule';
-      document.head.appendChild(dynStyle);
-    }
-    dynStyle.textContent = `@media print { @page { size: A4 ${printSettings.orientation}; margin: ${marginMm}mm; } }`;
-
-    wrapper.classList.add('gd-measuring-print');
-    wrapper.style.removeProperty('--print-fit-scale');
-    wrapper.style.removeProperty('--print-sheet-w');
-    wrapper.style.removeProperty('--print-sku-col-w');
-    wrapper.style.removeProperty('--print-sku-max-w');
-
-    const pageWMm = (printSettings.orientation === 'portrait' ? 210 : 297) - marginMm * 2;
-    const pageHMm = (printSettings.orientation === 'portrait' ? 297 : 210) - marginMm * 2;
-    const targetW = Math.round(pageWMm * 3.7795 - 10);
-    const targetH = Math.round(pageHMm * 3.7795 - 12);
-    const effectiveTargetH = isHalfPage ? Math.round(targetH * 0.482) : targetH;
-
-    let activeFontPt = printSettings.fontSizePt;
-    let activePadY = printSettings.rowPaddingPx;
-    let activeLineH = 1.22;
-    let activeMetaPadY = 5;
-    let activeMetaPt = 9.0;
-
-    if (isHalfPage) {
-      activeFontPt = Math.min(printSettings.fontSizePt, 8.8);
-      activePadY = Math.min(printSettings.rowPaddingPx, 2);
-      activeLineH = 1.12;
-      activeMetaPadY = 3;
-      activeMetaPt = 8.0;
-    }
-
-    const applyMeasureVars = (sheetWidthPx: number) => {
-      wrapper.style.setProperty('--print-measure-w', `${targetW}px`);
-      wrapper.style.setProperty('--print-sheet-w', `${sheetWidthPx}px`);
-      wrapper.style.setProperty('--print-font-pt', `${activeFontPt}pt`);
-      wrapper.style.setProperty(
-        '--print-sku-hdr-pt',
-        `${Math.max(6.4, activeFontPt - 1.1).toFixed(1)}pt`
-      );
-      wrapper.style.setProperty('--print-row-pad-y', `${activePadY}px`);
-      wrapper.style.setProperty('--print-line-h', String(activeLineH));
-      wrapper.style.setProperty('--print-meta-pad-y', `${activeMetaPadY}px`);
-      wrapper.style.setProperty('--print-meta-pt', `${activeMetaPt}pt`);
-      wrapper.style.setProperty(
-        '--print-party-w',
-        `${isHalfPage || isFullFit ? Math.max(115, printSettings.partyColWidthPx) : printSettings.partyColWidthPx}px`
-      );
-      wrapper.style.setProperty('--print-sku-w', `${printSettings.skuColWidthPx}px`);
-    };
-
-    try {
-      applyMeasureVars(targetW);
-
-      const measureBox = () => {
-        const table = wrapper.querySelector('table');
-        const w = Math.max(wrapper.scrollWidth, table ? table.scrollWidth : 0);
-        const h = wrapper.scrollHeight;
-        return { w, h };
-      };
-
-      let dims = measureBox();
-
-      // Step 1: Compact vertical density smoothly before zooming horizontally in Full / Half-Page
-      if ((isHalfPage || isFullFit) && dims.h > effectiveTargetH) {
-        activePadY = Math.min(activePadY, 1);
-        activeLineH = 1.08;
-        activeMetaPadY = 2;
-        activeMetaPt = 7.4;
-        activeFontPt = Math.max(6.8, Number((activeFontPt - 1.1).toFixed(1)));
-        applyMeasureVars(targetW);
-        dims = measureBox();
-      }
-
-      let fitScale: number;
-      if (printSettings.pageFitMode === 'custom_scale') {
-        fitScale = Math.max(0.35, Math.min(1.2, printSettings.customScalePct / 100));
-        wrapper.style.setProperty('--print-sheet-w', '100%');
-      } else {
-        const scaleX = dims.w <= targetW ? 1 : (targetW / Math.max(dims.w, 1)) * 0.985;
-        const scaleY =
-          dims.h <= effectiveTargetH
-            ? 1
-            : (effectiveTargetH / Math.max(dims.h, 1)) * 0.975;
-        fitScale = Math.max(0.28, Math.min(1, scaleX, scaleY));
-
-        // Step 2: Edge-to-edge width compensation!
-        // When height constraints shrink fitScale (e.g. Half-Page 50%), expand sheet layout width to targetW / fitScale
-        // so zoomed visual width spans 100% across A4 just like PDF export instead of leaving half the width blank!
-        if (fitScale < 0.995) {
-          for (let pass = 0; pass < 2; pass++) {
-            const desiredCompW = Math.min(
-              Math.round((targetW * 0.992) / fitScale),
-              Math.round(targetW * 2.5)
-            );
-            const layoutW = Math.max(targetW, dims.w, desiredCompW);
-            applyMeasureVars(layoutW);
-            dims = measureBox();
-            const nextScaleX = (targetW / Math.max(dims.w, layoutW, 1)) * 0.99;
-            const nextScaleY =
-              dims.h <= effectiveTargetH
-                ? 1
-                : (effectiveTargetH / Math.max(dims.h, 1)) * 0.975;
-            fitScale = Math.max(0.28, Math.min(1, nextScaleX, nextScaleY));
-          }
-          const finalLayoutW = Math.min(
-            Math.round((targetW * 0.992) / fitScale),
-            Math.round(targetW * 2.5)
-          );
-          wrapper.style.setProperty(
-            '--print-sheet-w',
-            `${Math.max(targetW, finalLayoutW)}px`
-          );
-        } else {
-          wrapper.style.setProperty('--print-sheet-w', '100%');
-        }
-      }
-
-      wrapper.style.setProperty('--print-fit-scale', fitScale.toFixed(3));
-      setComputedFitPct(Math.round(fitScale * 100));
-    } finally {
-      wrapper.classList.remove('gd-measuring-print');
-    }
+    const pct = fitDemandSheetForPrint(wrapper, printSettings, { forceFitOnePage: true });
+    setComputedFitPct(pct);
   };
 
   const resetA4PrintScale = () => {
@@ -3548,18 +3511,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
     if (dynStyle) dynStyle.remove();
     const wrapper = printAreaRef.current;
     if (wrapper) {
-      wrapper.classList.remove('gd-measuring-print');
-      wrapper.style.removeProperty('--print-fit-scale');
-      wrapper.style.removeProperty('--print-sheet-w');
-      wrapper.style.removeProperty('--print-measure-w');
-      wrapper.style.removeProperty('--print-row-pad-y');
-      wrapper.style.removeProperty('--print-line-h');
-      wrapper.style.removeProperty('--print-meta-pad-y');
-      wrapper.style.removeProperty('--print-meta-pt');
-      wrapper.style.removeProperty('--print-font-pt');
-      wrapper.style.removeProperty('--print-sku-hdr-pt');
-      wrapper.style.removeProperty('--print-party-w');
-      wrapper.style.removeProperty('--print-sku-w');
+      resetPrintableElementVars(wrapper);
     }
   };
 
@@ -3579,12 +3531,12 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
     printSettings,
   ]);
 
-  const handlePrintA4SinglePage = () => {
+  const runPrintA4Raw = () => {
     computeAndApplyA4PrintScale();
     window.print();
   };
 
-  const handleDownloadActiveDemandPdf = () => {
+  const runDownloadPdfRaw = () => {
     if (!matrix) return;
     const enriched = enrichMatrixOrderMetadata(matrix, cleanedData, archive);
     downloadDemandPdf(enriched, {
@@ -3611,9 +3563,25 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
       showLineItemNo: printSettings.showLineItemNo,
       showRemarkCol: printSettings.showRemarkCol,
       boldNumbers: printSettings.boldDataNumbers,
+      bwPrint: printSettings.bwHighContrast,
       branding,
     });
   };
+
+  const guardGateExportAction = (actionLabel: string, fn: () => void) => {
+    if (accuracyGateLock && accuracyGate && !accuracyGate.passed) {
+      playSoundFx('alert_warn');
+      setGateBlockNotice({ actionLabel, actionFn: fn });
+      return;
+    }
+    setGateBlockNotice(null);
+    fn();
+  };
+
+  const handlePrintA4SinglePage = () => guardGateExportAction('Print Demand Sheet', runPrintA4Raw);
+
+  const handleDownloadActiveDemandPdf = () =>
+    guardGateExportAction('Download Demand PDF', runDownloadPdfRaw);
 
   useEffect(() => {
     setSelectedRows(new Set());
@@ -3930,6 +3898,55 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
     }
   };
 
+  const handleCopyTransporterMemo = async () => {
+    if (!matrix) return;
+    const wSummary = computeMatrixWeightSummary(
+      matrix,
+      defaultBagWeightKg,
+      logisticsMeta?.truckCapacityMt || 0
+    );
+    const parties = matrix.rows
+      .map((r) => {
+        const bags = matrix.products.reduce(
+          (s, p) => s + (Number(r.quantities[p.key]) || 0),
+          0
+        );
+        return {
+          codeLabel: r.posCode ? r.posCode : r.agNo ? `AG ${r.agNo}` : r.drCode,
+          partyName: r.partyName,
+          bags,
+          route: r.route || '',
+        };
+      })
+      .filter((x) => x.bags > 0)
+      .map((x, idx) => ({ stopNo: idx + 1, ...x }));
+
+    const msg = buildTransporterDispatchMemo({
+      vehicleNo: matrix.vehicleNo || '',
+      route: matrix.route || 'ALL',
+      planDateLabel: formatDisplayDate(matrix.dateTime),
+      demandId: matrix.demandId,
+      colorCode: matrix.colorCode,
+      transporterName: logisticsMeta?.transporterName || '',
+      driverName: logisticsMeta?.driverName || '',
+      driverMobile: logisticsMeta?.driverMobile || '',
+      capacityMt: logisticsMeta?.truckCapacityMt || 0,
+      freightMode: logisticsMeta?.freightMode || '',
+      freightRate: Math.max(0, Number(logisticsMeta?.freightRate) || 0),
+      estimatedFreight: Math.max(0, Number(logisticsMeta?.freightAmount) || 0),
+      totalBags: wSummary.totalBags,
+      totalMt: wSummary.totalMt,
+      parties,
+      obdNo: demandArchiveMeta.obdNo,
+      lrChallanNo: logisticsMeta?.lrChallanNo || '',
+    });
+    const ok = await copyTextToClipboard(msg, 'Transporter Dispatch Memo');
+    if (ok) {
+      setCopiedTransporterMemo(true);
+      setTimeout(() => setCopiedTransporterMemo(false), 1800);
+    }
+  };
+
   const handleDownloadSapVbs = () => {
     if (!matrix) return;
     const scriptText = buildSapVl01nVbsScript(matrix, materialSlocs);
@@ -4049,13 +4066,35 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
           Generate a new vehicle demand in Quick Input or load a previously saved demand from the
           Archive to edit quantities and create an SAP punch list.
         </p>
-        <button
-          type="button"
-          onClick={onGoToQuickInput}
-          className="mt-5 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap"
-        >
-          Go to Quick Input
-        </button>
+        <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+          {onOpenQuickInputPopup && (
+            <button
+              type="button"
+              onClick={onOpenQuickInputPopup}
+              title="Saare Quick Input functions ke sath Popup Window kholein [F4]"
+              className="px-4 py-2 text-sm font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md transition-colors whitespace-nowrap"
+            >
+              Open Quick Input Popup (F4)
+            </button>
+          )}
+          {onClearAndOpenQuickPopup && (
+            <button
+              type="button"
+              onClick={onClearAndOpenQuickPopup}
+              title="Quick Input Clear karke Naya Popup kholein [Alt+Shift+Backspace]"
+              className="px-4 py-2 text-sm font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap"
+            >
+              Clear &amp; New Popup
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onGoToQuickInput}
+            className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap"
+          >
+            Go to Quick Input
+          </button>
+        </div>
       </div>
     );
   }
@@ -4149,6 +4188,34 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 <span>Split View</span>
               </button>
             )}
+            {onClearAndOpenQuickPopup && (
+              <button
+                type="button"
+                onClick={onClearAndOpenQuickPopup}
+                title="Quick Input clear karke naya Quick Input Popup kholein (Next Gaadi) [Alt+Shift+Backspace]"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border border-indigo-300 bg-indigo-600 text-white hover:bg-indigo-700 transition-colors whitespace-nowrap"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Clear → Popup</span>
+                <kbd className="hidden 2xl:inline px-1 text-[9px] font-mono-num bg-white/20 border border-white/25 rounded">
+                  Alt+⇧+⌫
+                </kbd>
+              </button>
+            )}
+            {onOpenQuickInputPopup && (
+              <button
+                type="button"
+                onClick={onOpenQuickInputPopup}
+                title="Saare functions ke sath Quick Input Popup kholein [F4]"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border border-indigo-300 bg-white text-indigo-900 hover:bg-indigo-50 transition-colors whitespace-nowrap"
+              >
+                <ExternalLink className="w-3 h-3 text-indigo-700" />
+                <span>Quick Popup</span>
+                <kbd className="hidden 2xl:inline px-1 text-[9px] font-mono-num bg-indigo-50 text-indigo-800 border border-indigo-200 rounded">
+                  F4
+                </kbd>
+              </button>
+            )}
             {!matrix.isMultiDemand && (
               <>
                 <button
@@ -4201,6 +4268,35 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                   <CheckCircle2 className="w-3 h-3" />
                   <span>{autoSaveEnabled ? (hasUnsavedEdits ? 'Syncing…' : 'Auto-Save') : 'Manual Save'}</span>
                 </button>
+                {accuracyGate && (
+                  <button
+                    type="button"
+                    onClick={() => setAccuracyGateLock((v) => !v)}
+                    title={`100% Pre-Gate Accuracy Lock (${accuracyGate.checks
+                      .map((c) => `${c.passed ? 'OK' : 'ISSUE'}: ${c.label}`)
+                      .join(' · ')}) — ON hone par Print/PDF/Challan tabhi niklega jab Real SAP SO, VA05 Match, Gaadi No & FG Stock sab 100% clear ho`}
+                    className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border transition-colors whitespace-nowrap ${
+                      accuracyGateLock
+                        ? accuracyGate.passed
+                          ? 'bg-emerald-700 text-white border-emerald-700 hover:bg-emerald-800'
+                          : 'bg-rose-700 text-white border-rose-700 hover:bg-rose-800'
+                        : accuracyGate.passed
+                        ? 'bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100'
+                        : 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
+                    }`}
+                  >
+                    <ShieldCheck className="w-3 h-3" />
+                    <span>
+                      {accuracyGateLock
+                        ? accuracyGate.passed
+                          ? '100% Gate Lock: PASS'
+                          : `Gate Lock (${accuracyGate.blockerCount} Issue)`
+                        : accuracyGate.passed
+                        ? '100% Verified'
+                        : `${accuracyGate.blockerCount} Gate Check`}
+                    </span>
+                  </button>
+                )}
               </>
             )}
           </div>
@@ -4344,12 +4440,30 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
             )}
             <button
               type="button"
+              onClick={() =>
+                setPrintSettings((p) => ({
+                  ...p,
+                  bwHighContrast: !p.bwHighContrast,
+                }))
+              }
+              title="Demand print aur PDF me Colour OFF (Pure B&W) ya Colour ON rakhein"
+              className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border whitespace-nowrap ${
+                printSettings.bwHighContrast
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-pink-50 text-pink-900 border-pink-300 hover:bg-pink-100'
+              }`}
+            >
+              <Palette className="w-3 h-3" />
+              <span>Print Colour: {printSettings.bwHighContrast ? 'OFF (B&W)' : 'ON'}</span>
+            </button>
+            <button
+              type="button"
               onClick={handlePrintA4SinglePage}
               title="Auto-fit Print per Page Setup [Ctrl+P]"
               className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap"
             >
               <Printer className="w-3 h-3" />
-              <span>Print A4</span>
+              <span>Print {printSettings.bwHighContrast ? 'B&W' : 'Colour'}</span>
               <kbd className="hidden xl:inline px-1 text-[9px] font-mono-num opacity-70 bg-slate-100 border border-slate-300 rounded">
                 Ctrl+P
               </kbd>
@@ -4861,7 +4975,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                   }
                   className="rounded border-slate-300 text-blue-700"
                 />
-                <span>B&amp;W High-Contrast Ink Saver</span>
+                <span>Colour OFF in Print &amp; PDF (Pure B&amp;W Ink Saver)</span>
               </label>
             </div>
           </div>
@@ -4998,7 +5112,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                         setShowTemplateBar((v) => !v);
                       }}
                       title="Save Weekly Milk-Run Template [Ctrl+Alt+M]"
-                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap"
+                      className="gd-ui-btn inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded whitespace-nowrap"
                     >
                       <BookmarkPlus className="w-3 h-3 text-teal-700" />
                       Save Template
@@ -5009,7 +5123,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                       type="button"
                       onClick={onOpenMasterSheet}
                       title="Open Vehicle & DR/Agency/Route Master Sheet [Ctrl+Alt+V]"
-                      className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded whitespace-nowrap"
+                      className="gd-ui-btn inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-200 hover:bg-teal-100 rounded whitespace-nowrap"
                     >
                       <Truck className="w-3 h-3" />
                       Master Sheet
@@ -5021,7 +5135,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 type="button"
                 onClick={onOpenRowWise}
                 title="Open Row-Wise Demand sheet [Alt+5]"
-                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded whitespace-nowrap"
+                className="gd-ui-btn inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded whitespace-nowrap"
               >
                 <List className="w-3 h-3" />
                 Row-Wise
@@ -5070,7 +5184,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 type="button"
                 onClick={handleDownloadSapVbs}
                 title="Download SAP GUI .vbs script [Alt+Shift+X]"
-                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded whitespace-nowrap"
+                className="gd-ui-btn inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded whitespace-nowrap"
               >
                 <Download className="w-3 h-3 text-indigo-700" />
                 SAP .vbs
@@ -5084,7 +5198,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowGatePassBar((v) => !v)}
-                    className={`inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border whitespace-nowrap ${
+                    className={`gd-ui-btn inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold rounded border whitespace-nowrap ${
                       showGatePassBar
                         ? 'bg-emerald-700 text-white border-emerald-700'
                         : 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
@@ -5259,12 +5373,23 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               {onOpenA5Challan && (
                 <button
                   type="button"
-                  onClick={onOpenA5Challan}
+                  onClick={() => guardGateExportAction('A5 Driver Challan', onOpenA5Challan)}
                   title="A5 Driver Gate Challan [Alt+T]"
                   className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded whitespace-nowrap"
                 >
                   <QrCode className="w-3 h-3 text-blue-700" />
                   A5 Challan
+                </button>
+              )}
+              {!matrix.isMultiDemand && onOpenDeliverySlips && (
+                <button
+                  type="button"
+                  onClick={() => guardGateExportAction('Party Delivery Slips', onOpenDeliverySlips)}
+                  title="Party-wise Driver Delivery Proof Slips (1-Page Cut-Lines Print & PDF)"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-emerald-950 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded whitespace-nowrap"
+                >
+                  <Scissors className="w-3 h-3 text-emerald-700" />
+                  Delivery Slips
                 </button>
               )}
               {onOpenBatchChallan && (
@@ -5303,7 +5428,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
               {!matrix.isMultiDemand && onOpenBillingChallan && (
                 <button
                   type="button"
-                  onClick={onOpenBillingChallan}
+                  onClick={() => guardGateExportAction('Rule 55 Challan / Bill', onOpenBillingChallan)}
                   title="Generate Rule 55 Delivery Challan or GST / Billing Invoice PDF"
                   className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-900 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded whitespace-nowrap"
                 >
@@ -5381,6 +5506,67 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
                 )}
                 {copiedPartyUpdate ? 'Party Update Copied' : 'Party Update'}
               </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyTransporterMemo()}
+                title="1-Click Transporter Dispatch Confirmation Memo (Gaadi, Route, Stops, Bags & Freight)"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-amber-950 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded whitespace-nowrap"
+              >
+                {copiedTransporterMemo ? (
+                  <Check className="w-3 h-3 text-emerald-600" />
+                ) : (
+                  <Copy className="w-3 h-3 text-amber-700" />
+                )}
+                {copiedTransporterMemo ? 'Memo Copied' : 'Transporter Memo'}
+              </button>
+              {!matrix.isMultiDemand && (
+                <a
+                  href={(() => {
+                    const parties = Array.from(
+                      new Set(matrix.rows.map((r) => r.partyName).filter(Boolean))
+                    );
+                    const drs = Array.from(
+                      new Set(matrix.rows.map((r) => r.drCode).filter(Boolean))
+                    );
+                    const itemList = matrix.products
+                      .map((p) => {
+                        const qty = matrix.rows.reduce(
+                          (sum, r) => sum + (Number(r.quantities[p.key]) || 0),
+                          0
+                        );
+                        return { productDescription: p.productDescription || p.materialCode, qty };
+                      })
+                      .filter((x) => x.qty > 0);
+                    return buildWhatsAppShareUrl(
+                      '',
+                      buildPartyDispatchWhatsAppText({
+                        companyName: branding?.companyLegalName || branding?.appName,
+                        partyName:
+                          parties.length > 1
+                            ? `${parties[0]} + ${parties.length - 1} more`
+                            : parties[0] || 'Dealer',
+                        drCode: drs.slice(0, 3).join(', '),
+                        vehicleNo: matrix.vehicleNo,
+                        driverName: logisticsMeta?.driverName,
+                        driverMobile: logisticsMeta?.driverMobile,
+                        route: matrix.route,
+                        totalBags: weightSummary.totalBags,
+                        totalMt: weightSummary.totalMt,
+                        dateTime: matrix.dateTime,
+                        sapObdNo: demandArchiveMeta.obdNo,
+                        items: itemList,
+                      })
+                    );
+                  })()}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-white bg-sky-700 hover:bg-sky-800 rounded whitespace-nowrap"
+                  title="Send formatted Party Dispatch Update directly on WhatsApp"
+                >
+                  <ExternalLink className="w-3 h-3" />
+                  WA Party
+                </a>
+              )}
               {activeCustomTemplates.length > 0 && (
                 <div className="inline-flex items-center border border-cyan-300 rounded overflow-hidden bg-cyan-50">
                   <select
@@ -6178,6 +6364,154 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
             </div>
           </div>
         )}
+        {/* Mid-Day VA05 Re-Sync Impact & Manual-to-SO Link Strip */}
+        {!matrix.isMultiDemand && va05Impacts.length > 0 && (() => {
+          const linkableCount = va05Impacts.filter((i) => i.kind === 'MANUAL_CAN_LINK').length;
+          const reducedItems = va05Impacts.filter((i) => i.kind === 'VA05_QTY_REDUCED');
+          const criticalCount = va05Impacts.filter(
+            (i) => i.kind === 'VA05_SO_DELETED' || i.kind === 'VA05_CREDIT_BLOCK'
+          ).length;
+          return (
+            <div
+              className={`pt-1.5 border-t -mx-3 px-3 py-2 text-[11px] space-y-1.5 ${
+                criticalCount > 0
+                  ? 'border-rose-300 bg-rose-50/85'
+                  : 'border-indigo-300 bg-indigo-50/80'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2 font-medium text-slate-900">
+                  <AlertTriangle
+                    className={`w-3.5 h-3.5 shrink-0 ${
+                      criticalCount > 0 ? 'text-rose-700' : 'text-indigo-700'
+                    }`}
+                  />
+                  <span>
+                    <strong>SAP VA05 Sync Alert ({va05Impacts.length}):</strong>{' '}
+                    {linkableCount > 0 && (
+                      <span className="text-indigo-900 font-semibold">
+                        {linkableCount} Manual line(s) ke real SO aa gaye ·{' '}
+                      </span>
+                    )}
+                    {criticalCount > 0 && (
+                      <span className="text-rose-800 font-bold">
+                        {criticalCount} Deleted / Blocked SO ·{' '}
+                      </span>
+                    )}
+                    {reducedItems.length > 0 && (
+                      <span className="text-amber-900 font-semibold">
+                        {reducedItems.length} Open Qty reduced ·{' '}
+                      </span>
+                    )}
+                    <span className="text-slate-700">{va05Impacts[0].title}</span>
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {linkableCount > 0 && onAutoLinkManualSos && (
+                    <button
+                      type="button"
+                      disabled={isDemandLocked}
+                      onClick={onAutoLinkManualSos}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-semibold bg-indigo-700 text-white rounded hover:bg-indigo-800 disabled:opacity-45"
+                    >
+                      <Link2 className="w-3 h-3" />
+                      Auto-Link Real SOs ({linkableCount})
+                    </button>
+                  )}
+                  {reducedItems.length > 0 && onSyncReducedVa05Impacts && (
+                    <button
+                      type="button"
+                      disabled={isDemandLocked}
+                      onClick={() => onSyncReducedVa05Impacts(reducedItems)}
+                      className="inline-flex items-center gap-1 px-2.5 py-0.5 text-[10px] font-semibold bg-amber-600 text-white rounded hover:bg-amber-700 disabled:opacity-45"
+                    >
+                      Sync Reduced Qty ({reducedItems.length})
+                    </button>
+                  )}
+                  {onOpenPasteVa05 && (
+                    <button
+                      type="button"
+                      onClick={onOpenPasteVa05}
+                      className="px-2 py-0.5 text-[10px] font-semibold bg-white border border-blue-300 text-blue-900 rounded hover:bg-blue-50"
+                    >
+                      Paste VA05 Rows
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setVa05Expanded((v) => !v)}
+                    className="px-2 py-0.5 text-[10px] font-semibold bg-white border border-slate-300 text-slate-800 rounded hover:bg-slate-100"
+                  >
+                    {va05Expanded ? 'Hide' : `Details (${va05Impacts.length})`}
+                  </button>
+                </div>
+              </div>
+              {va05Expanded && (
+                <div className="space-y-1 max-h-40 overflow-y-auto pr-1">
+                  {va05Impacts.map((imp) => (
+                    <div
+                      key={imp.id}
+                      className={`px-2 py-1 rounded border flex flex-wrap items-center justify-between gap-2 ${
+                        imp.severity === 'danger'
+                          ? 'bg-white border-rose-300 text-rose-950'
+                          : imp.severity === 'info'
+                          ? 'bg-white border-indigo-300 text-indigo-950'
+                          : 'bg-white border-amber-300 text-amber-950'
+                      }`}
+                    >
+                      <span>
+                        <strong>{imp.title}:</strong> {imp.detail}
+                      </span>
+                      <span className="font-mono-num text-[10px] opacity-80">
+                        {imp.drCode || imp.partyName}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* 100% Pre-Gate Accuracy Lock Blocker Strip */}
+        {gateBlockNotice && accuracyGate && !accuracyGate.passed && (
+          <div className="pt-1.5 border-t border-rose-300 bg-rose-100/90 -mx-3 px-3 py-2 text-[11px] space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-rose-950 flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4 text-rose-700 shrink-0" />
+                <span>
+                  100% Accuracy Gate Lock Ne &ldquo;{gateBlockNotice.actionLabel}&rdquo; Roka Hai:
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const fn = gateBlockNotice.actionFn;
+                    setGateBlockNotice(null);
+                    fn();
+                  }}
+                  className="px-2.5 py-0.5 text-[10px] font-semibold bg-white border border-rose-400 text-rose-900 rounded hover:bg-rose-50"
+                >
+                  Supervisor Override ({gateBlockNotice.actionLabel})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGateBlockNotice(null)}
+                  className="px-2 py-0.5 text-[10px] font-medium text-rose-800 hover:underline"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+            <ul className="list-disc pl-5 text-rose-950 space-y-0.5">
+              {accuracyGate.blockerSummaryLines.map((line, i) => (
+                <li key={i}>{line}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
         {/* Sanity Guard Non-Blocking Alert Strip */}
         {sanityReport && sanityReport.issues.length > 0 && (
           <div className="pt-1.5 border-t border-amber-200 bg-amber-50/75 -mx-3 px-3 py-1.5 text-[11px]">
@@ -6508,6 +6842,7 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
         <div className="min-w-0">
           <div
             ref={printAreaRef}
+            data-gd-self-print="1"
             className={`print-a4-single-page ${buildDemandHideClassNames(printSettings)}`}
           >
             <DemandMatrixTable

@@ -847,7 +847,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
           <button
             type="button"
             onClick={() => setShowHistoryModal(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-md"
+            className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-md"
           >
             <History className="w-3.5 h-3.5 text-sky-700" />
             <span>Slip History</span>
@@ -859,7 +859,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
           <button
             type="button"
             onClick={handleBackupSlipsJson}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-md"
+            className="gd-ui-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-md"
           >
             <Save className="w-3.5 h-3.5" />
             Backup
@@ -867,7 +867,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
           <button
             type="button"
             onClick={() => restoreInputRef.current?.click()}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-md"
+            className="gd-ui-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 rounded-md"
           >
             <FolderOpen className="w-3.5 h-3.5" />
             Restore
@@ -883,7 +883,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
           <button
             type="button"
             onClick={handlePrepareNextGaadi}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-md"
+            className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 rounded-md"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Clean Form
@@ -904,7 +904,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               type="text"
               value={operatorName}
               onChange={(e) => setOperatorName(e.target.value)}
-              className="px-2.5 py-1 text-xs font-semibold border border-slate-300 rounded bg-slate-50 text-slate-900 w-44"
+              className="gd-form-input px-2.5 py-1 text-xs font-semibold border border-slate-300 rounded bg-slate-50 text-slate-900 w-44"
             />
           </div>
         </div>
@@ -917,13 +917,13 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
                 type="text"
                 value={slipNo}
                 onChange={(e) => setSlipNo(e.target.value.toUpperCase())}
-                className="w-full px-2.5 py-1.5 border border-slate-300 rounded-l font-mono-num font-bold text-sky-800 uppercase bg-white"
+                className="gd-form-input w-full px-2.5 py-1.5 border border-slate-300 rounded-l font-mono-num font-bold text-sky-800 uppercase bg-white"
               />
               <button
                 type="button"
                 onClick={() => setSlipNo(generateSlipNumber('SLIP'))}
                 title="Generate New Slip No"
-                className="px-2 bg-slate-100 border border-l-0 border-slate-300 rounded-r hover:bg-slate-200 text-slate-600"
+                className="gd-ui-btn px-2 bg-slate-100 border border-l-0 border-slate-300 rounded-r hover:bg-slate-200 text-slate-600"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
               </button>
@@ -936,7 +936,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               type="date"
               value={dispatchDate}
               onChange={(e) => setDispatchDate(e.target.value)}
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num bg-white"
+              className="gd-form-input w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num bg-white"
             />
           </div>
 
@@ -948,7 +948,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               value={capacityBagsInput}
               onChange={(e) => setCapacityBagsInput(e.target.value)}
               placeholder="e.g. 400"
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num font-bold bg-white"
+              className="gd-form-input w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num font-bold bg-white"
             />
           </div>
 
@@ -961,7 +961,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               value={numLinesInput}
               onChange={(e) => setNumLinesInput(e.target.value)}
               placeholder="10"
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num font-bold bg-white"
+              className="gd-form-input w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num font-bold bg-white"
             />
           </div>
 
@@ -972,7 +972,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               value={vehicleNo}
               onChange={(e) => setVehicleNo(e.target.value.toUpperCase())}
               placeholder="HR38X1446"
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num font-bold uppercase bg-white"
+              className="gd-form-input w-full px-2.5 py-1.5 border border-slate-300 rounded font-mono-num font-bold uppercase bg-white"
             />
           </div>
 
@@ -983,25 +983,25 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               value={driverLabel}
               onChange={(e) => setDriverLabel(e.target.value)}
               placeholder="Manish (98XXXXXXXX)"
-              className="w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
+              className="gd-form-input w-full px-2.5 py-1.5 border border-slate-300 rounded bg-white"
             />
           </div>
         </div>
 
         {/* Live Capacity Metrics Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 border border-slate-200 p-2.5 rounded-lg font-mono-num">
-          <div>
-            <span className="text-slate-500">Target Bay Density:</span>
-            <strong className="ml-1 text-slate-900">{targetBayDensity} bags/bay</strong>
+        <div className="gd-kpi-strip grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs bg-slate-50 border border-slate-200 p-2.5 rounded-lg font-mono-num">
+          <div className="gd-kpi-card rounded bg-white/70 border border-slate-200/70">
+            <span className="gd-kpi-label text-slate-500">Target Bay Density:</span>
+            <strong className="gd-kpi-val ml-1 text-slate-900">{targetBayDensity} bags/bay</strong>
           </div>
-          <div>
-            <span className="text-slate-500">Sheet Demand Total:</span>
-            <strong className="ml-1 text-sky-700">{sheetTotalBags} bags</strong>
+          <div className="gd-kpi-card rounded bg-white/70 border border-slate-200/70">
+            <span className="gd-kpi-label text-slate-500">Sheet Demand Total:</span>
+            <strong className="gd-kpi-val ml-1 text-sky-700">{sheetTotalBags} bags</strong>
           </div>
-          <div>
-            <span className="text-slate-500">Capacity Balance:</span>
+          <div className="gd-kpi-card rounded bg-white/70 border border-slate-200/70">
+            <span className="gd-kpi-label text-slate-500">Capacity Balance:</span>
             <strong
-              className={`ml-1 ${
+              className={`gd-kpi-val ml-1 ${
                 capacityBags === 0
                   ? 'text-slate-500'
                   : capacityBalance === 0
@@ -1020,9 +1020,9 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
                 : `${Math.abs(capacityBalance)} Bags Over!`}
             </strong>
           </div>
-          <div>
-            <span className="text-slate-500">Unloading Logic:</span>
-            <strong className="ml-1 text-slate-900">LIFO (Gate 1st ➔ Cabin Last)</strong>
+          <div className="gd-kpi-card rounded bg-white/70 border border-slate-200/70">
+            <span className="gd-kpi-label text-slate-500">Unloading Logic:</span>
+            <strong className="gd-kpi-val ml-1 text-slate-900">LIFO (Gate 1st ➔ Cabin Last)</strong>
           </div>
         </div>
 
@@ -1061,7 +1061,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
                   setCustomBayCapacities(reset);
                   if (generatedPlan) buildPlanNow(undefined, reset, false);
                 }}
-                className="px-2.5 py-1 text-[11px] font-semibold bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded"
+                className="gd-ui-btn px-2.5 py-1 text-[11px] font-semibold bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 rounded"
               >
                 Reset Equal
               </button>
@@ -1114,7 +1114,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               <button
                 type="button"
                 onClick={() => loadMatrixIntoPlanner(currentMatrix)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+                className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 Load Active Demand ({currentMatrix.vehicleNo} · {currentMatrix.colorCode})
@@ -1125,7 +1125,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               aria-label="Import saved demand into sequence planner"
               value={selectedImportDemandId}
               onChange={(e) => handleLoadFromSavedArchive(e.target.value)}
-              className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white font-medium max-w-xs"
+              className="gd-form-input px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white font-medium max-w-xs"
             >
               <option value="">-- Choose Saved Archive Demand ({demandSummaries.length}) --</option>
               {demandSummaries.map((d) => (
@@ -1138,7 +1138,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
             <button
               type="button"
               onClick={() => excelInputRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-md"
+              className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-900 bg-emerald-50 hover:bg-emerald-100 border border-emerald-300 rounded-md"
             >
               <Upload className="w-3.5 h-3.5" />
               Upload Excel / CSV
@@ -1174,12 +1174,12 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
                   }
                 }}
                 placeholder="Add SKU column..."
-                className="px-2 py-1 text-xs border border-slate-300 rounded w-32 font-mono-num"
+                className="gd-form-input px-2 py-1 text-xs border border-slate-300 rounded w-32 font-mono-num"
               />
               <button
                 type="button"
                 onClick={addMaterialColumn}
-                className="px-2 py-1 text-xs font-semibold bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded"
+                className="gd-ui-btn px-2 py-1 text-xs font-semibold bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded"
               >
                 + SKU
               </button>
@@ -1187,7 +1187,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
             <button
               type="button"
               onClick={addPartyRow}
-              className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-sky-700 hover:bg-sky-800 text-white rounded-md"
+              className="gd-ui-btn inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold bg-sky-700 hover:bg-sky-800 text-white rounded-md"
             >
               <Plus className="w-3.5 h-3.5" />
               Add Party Row
@@ -1330,7 +1330,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               <button
                 type="button"
                 onClick={() => setPriorityViewMode('table')}
-                className={`px-2.5 py-1 text-[11px] font-semibold rounded ${
+                className={`gd-subtab-btn px-2.5 py-1 text-[11px] font-semibold rounded ${
                   priorityViewMode === 'table' ? 'bg-white text-sky-800 shadow-xs' : 'text-slate-600'
                 }`}
               >
@@ -1339,7 +1339,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               <button
                 type="button"
                 onClick={() => setPriorityViewMode('cards')}
-                className={`px-2.5 py-1 text-[11px] font-semibold rounded ${
+                className={`gd-subtab-btn px-2.5 py-1 text-[11px] font-semibold rounded ${
                   priorityViewMode === 'cards' ? 'bg-white text-sky-800 shadow-xs' : 'text-slate-600'
                 }`}
               >
@@ -1350,28 +1350,28 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
             <button
               type="button"
               onClick={() => applyPresetZones('lifo')}
-              className="px-2.5 py-1 text-[11px] font-semibold bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded"
+              className="gd-ui-btn px-2.5 py-1 text-[11px] font-semibold bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 rounded"
             >
               Auto LIFO
             </button>
             <button
               type="button"
               onClick={() => applyPresetZones('gate')}
-              className="px-2.5 py-1 text-[11px] font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded"
+              className="gd-ui-btn px-2.5 py-1 text-[11px] font-semibold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded"
             >
               All Gate
             </button>
             <button
               type="button"
               onClick={() => applyPresetZones('cabin')}
-              className="px-2.5 py-1 text-[11px] font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded"
+              className="gd-ui-btn px-2.5 py-1 text-[11px] font-semibold bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded"
             >
               All Cabin
             </button>
             <button
               type="button"
               onClick={reverseAllSequence}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded"
+              className="gd-ui-btn inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded"
             >
               <FlipVertical className="w-3 h-3" />
               Flip 180°
@@ -1593,7 +1593,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
           <button
             type="button"
             onClick={() => buildPlanNow()}
-            className="inline-flex items-center gap-2 px-5 py-2 text-xs font-bold text-white bg-sky-700 hover:bg-sky-800 rounded-md shadow-xs"
+            className="gd-ui-btn inline-flex items-center gap-2 px-5 py-2 text-xs font-bold text-white bg-sky-700 hover:bg-sky-800 rounded-md shadow-xs"
           >
             <Sparkles className="w-4 h-4" />
             Generate Final Loading Plan &amp; Autofit Slip
@@ -1623,7 +1623,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
                 <button
                   type="button"
                   onClick={() => handleChangePrintMode('color')}
-                  className={`px-2.5 py-1 text-[11px] font-bold rounded transition-colors ${
+                  className={`gd-subtab-btn px-2.5 py-1 text-[11px] font-bold rounded transition-colors ${
                     printColorMode === 'color'
                       ? 'bg-sky-700 text-white shadow-xs'
                       : 'text-slate-700 hover:text-slate-950'
@@ -1634,7 +1634,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
                 <button
                   type="button"
                   onClick={() => handleChangePrintMode('bw')}
-                  className={`px-2.5 py-1 text-[11px] font-bold rounded transition-colors ${
+                  className={`gd-subtab-btn px-2.5 py-1 text-[11px] font-bold rounded transition-colors ${
                     printColorMode === 'bw'
                       ? 'bg-slate-950 text-white shadow-xs'
                       : 'text-slate-700 hover:text-slate-950'
@@ -1647,7 +1647,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               <button
                 type="button"
                 onClick={handlePrepareNextGaadi}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-amber-400 hover:bg-amber-500 text-slate-950 rounded-md"
+                className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold bg-amber-400 hover:bg-amber-500 text-slate-950 rounded-md"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Next Gaadi
@@ -1655,7 +1655,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               <button
                 type="button"
                 onClick={() => void handleDownloadVectorPdf()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-md"
+                className="gd-ui-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold bg-rose-600 hover:bg-rose-700 text-white rounded-md"
               >
                 <FileText className="w-3.5 h-3.5" />
                 {printColorMode === 'bw' ? 'B&W Landscape PDF' : 'Landscape PDF'}
@@ -1663,7 +1663,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               <button
                 type="button"
                 onClick={() => void handleOpenWhatsAppShare()}
-                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md"
+                className="gd-ui-btn inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold bg-emerald-600 hover:bg-emerald-700 text-white rounded-md"
               >
                 <Share2 className="w-3.5 h-3.5" />
                 WhatsApp Share
@@ -1671,7 +1671,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               <button
                 type="button"
                 onClick={handleDownloadPng}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-md"
+                className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 rounded-md"
               >
                 <ImageIcon className="w-3.5 h-3.5" />
                 Save PNG
@@ -1679,7 +1679,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               <button
                 type="button"
                 onClick={() => exportLoadingPlanCsv(getPlanWithCodes(generatedPlan))}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-700 hover:bg-slate-800 text-white rounded-md"
+                className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-slate-700 hover:bg-slate-800 text-white rounded-md"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 CSV
@@ -1687,7 +1687,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
               <button
                 type="button"
                 onClick={handleAutofitPrint}
-                className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-md"
+                className="gd-ui-btn inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-bold bg-slate-900 hover:bg-slate-800 text-white rounded-md"
               >
                 <Printer className="w-3.5 h-3.5" />
                 {printColorMode === 'bw' ? 'Print B&W Clear (A4)' : 'Print Slip (Autofit A4)'}

@@ -384,7 +384,7 @@ export const SoundControlsPopover: React.FC = () => {
             : 'Muted'
         })`}
         aria-label="Sound and voice alert settings"
-        className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+        className={`gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${
           settings.soundEnabled
             ? 'text-teal-900 bg-teal-50 border-teal-300 hover:bg-teal-100 dark:text-teal-200 dark:bg-teal-950/60 dark:border-teal-700 dark:hover:bg-teal-900/60'
             : 'text-slate-500 bg-white border-slate-300 hover:bg-slate-50'
@@ -405,7 +405,7 @@ export const SoundControlsPopover: React.FC = () => {
       </button>
 
       {open && (
-        <div className="gd-toast-enter absolute right-0 mt-1.5 w-76 max-w-[92vw] bg-white border border-slate-200 rounded-lg shadow-2xl p-3.5 z-50 text-xs space-y-3">
+        <div className="gd-toast-enter fixed inset-x-3 top-14 max-h-[82vh] overflow-y-auto md:inset-x-auto md:right-4 md:top-16 md:w-80 bg-white border border-slate-200 rounded-lg shadow-2xl p-3.5 z-50 text-xs space-y-3">
           <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
             <span className="font-bold text-slate-900 flex items-center gap-1.5">
               <Volume2 className="w-3.5 h-3.5 text-teal-700" />

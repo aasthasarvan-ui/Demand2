@@ -4,6 +4,7 @@ import {
   ArchiveBatchBreakdownSummary,
   ArchiveRecord,
   CleanedOrderRow,
+  CreatedShortVariantSnapshot,
   DemandLogisticsMeta,
   DemandMatrixData,
   DemandMatrixRow,
@@ -26,10 +27,13 @@ import {
   PartialMaterialSummary,
   PendingOrderBaselineItem,
   PendingUploadBatch,
+  PreDemandLineOverride,
   ProductColumn,
   ProductTallyRow,
+  QuickInputPreviewOrderLine,
   QuickInputPreviewResult,
   QuickInputTokenDiagnostic,
+  QuickInputTokenOrderDateGroup,
   QuickInputTokenStatus,
   QuickPlanMode,
   RegisterLineStatus,
@@ -54,13 +58,229 @@ export function localDateIso(d: Date = new Date()): string {
   return `${yyyy}-${mm}-${dd}`;
 }
 
+export interface InlineSkuSpec {
+  skuHint: string;
+  qty?: number;
+  exclude: boolean;
+}
+
+export interface ParsedInlinePartyToken {
+  rawToken: string;
+  baseToken: string;
+  partyMaxQty?: number;
+  skuRules: InlineSkuSpec[];
+  hasPositiveSkuRules: boolean;
+}
+
 export function tokenizeInSequence(rawText: string): string[] {
   if (!rawText) return [];
-  return rawText
-    .replace(/[\r\n\t,;]+/g, ' ')
+  const rawTokens: string[] = [];
+  let cur = '';
+  let depth = 0;
+
+  for (let i = 0; i < rawText.length; i += 1) {
+    const ch = rawText[i];
+    if (ch === '(' || ch === '[') {
+      depth += 1;
+      cur += ch;
+      continue;
+    }
+    if (ch === ')' || ch === ']') {
+      depth = Math.max(0, depth - 1);
+      cur += ch;
+      continue;
+    }
+    if (depth === 0 && /[\r\n\t,;\s+/&]/.test(ch)) {
+      if (cur.trim()) {
+        rawTokens.push(cur.trim());
+      }
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) {
+    rawTokens.push(cur.trim());
+  }
+
+  // Merge accidental space before "(...)" or "[...]" with previous token, e.g. "81 (DP=30)" -> "81(DP=30)"
+  const merged: string[] = [];
+  for (const tok of rawTokens) {
+    if (
+      merged.length > 0 &&
+      (tok.startsWith('(') || tok.startsWith('[')) &&
+      !/[()[\]]/.test(merged[merged.length - 1])
+    ) {
+      merged[merged.length - 1] = `${merged[merged.length - 1]}${tok}`;
+    } else {
+      merged.push(tok);
+    }
+  }
+  return merged;
+}
+
+export function parseInlinePartyTokenSpec(rawToken: string): ParsedInlinePartyToken {
+  const trimmed = String(rawToken || '').trim();
+  const parenMatch = trimmed.match(/^(.+?)\s*(?:\(([^)]*)\)|\[([^\]]*)\])$/);
+  const headRaw = (parenMatch ? parenMatch[1] : trimmed).trim();
+  const bodyRaw = (parenMatch ? parenMatch[2] ?? parenMatch[3] ?? '' : '').trim();
+
+  let baseToken = headRaw;
+  let partyMaxQty: number | undefined;
+  const qtyCapMatch = headRaw.match(/^(.+?)\s*[=:]\s*(\d+)$/);
+  if (qtyCapMatch && qtyCapMatch[1].trim()) {
+    baseToken = qtyCapMatch[1].trim();
+    const q = Math.round(Number(qtyCapMatch[2]) || 0);
+    if (q >= 0) partyMaxQty = q;
+  }
+
+  const skuRules: InlineSkuSpec[] = [];
+  if (bodyRaw) {
+    const parts = /[,;/+]/.test(bodyRaw)
+      ? bodyRaw.split(/[,;/+]+/)
+      : bodyRaw.split(/\s+/);
+    for (const partRaw of parts) {
+      let part = partRaw.trim();
+      if (!part) continue;
+      let exclude = false;
+      if (part.startsWith('-') || part.startsWith('!')) {
+        exclude = true;
+        part = part.slice(1).trim();
+      }
+      if (!part) continue;
+      let qty: number | undefined;
+      let skuHint = part;
+      const eqMatch = part.match(/^(.+?)\s*[=:]\s*(\d+)$/);
+      if (eqMatch && eqMatch[1].trim()) {
+        skuHint = eqMatch[1].trim();
+        qty = Math.max(0, Math.round(Number(eqMatch[2]) || 0));
+      }
+      if (!skuHint) continue;
+      skuRules.push({ skuHint, qty, exclude });
+    }
+  }
+
+  return {
+    rawToken: trimmed,
+    baseToken: baseToken || trimmed,
+    partyMaxQty,
+    skuRules,
+    hasPositiveSkuRules: skuRules.some((r) => !r.exclude),
+  };
+}
+
+function matchesInlineSkuHint(skuHint: string, productCode: string, productDescription: string): boolean {
+  const rawHint = String(skuHint || '').trim().toUpperCase();
+  if (!rawHint) return false;
+  const hintClean = rawHint.replace(/[^A-Z0-9]/g, '');
+  const normCode = normalizeSkuKey(productCode);
+  const descUp = String(productDescription || '').trim().toUpperCase();
+  const codeUp = String(productCode || '').trim().toUpperCase();
+
+  if (
+    normCode &&
+    hintClean &&
+    (hintClean === normCode ||
+      codeUp.replace(/[^A-Z0-9]/g, '') === hintClean ||
+      (hintClean.length >= 4 && normCode.endsWith(hintClean)))
+  ) {
+    return true;
+  }
+
+  const hintDigits = rawHint.match(/\d{5,}/)?.[0];
+  if (hintDigits && normCode.includes(hintDigits)) {
+    return true;
+  }
+
+  const hintWords = rawHint
+    .replace(/[^A-Z0-9]+/g, ' ')
     .split(/\s+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length > 0);
+    .filter((w) => w.length >= 1);
+  const descWords = `${codeUp} ${descUp}`
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length >= 1);
+
+  if (hintWords.length > 0 && descWords.length > 0) {
+    const allWordsHit = hintWords.every((hw) =>
+      descWords.some(
+        (dw) => dw === hw || (hw.length >= 2 && (dw.startsWith(hw) || dw.includes(hw)))
+      )
+    );
+    if (allWordsHit) return true;
+  }
+
+  // Acronym check e.g. DP -> DAIRY POWER, BGF -> BUFFALO GOLD FEED
+  const alphaOnly = rawHint.replace(/[^A-Z]/g, '');
+  const descInitials = descUp
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w.length > 0 && !/^\d+$/.test(w))
+    .map((w) => w[0])
+    .join('');
+  if (alphaOnly.length >= 2 && descInitials.startsWith(alphaOnly)) {
+    const weightHint = rawHint.match(/\b(\d{2})\b/)?.[1];
+    if (!weightHint || descWords.includes(weightHint)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function createInlineTokenEvaluator(spec: ParsedInlinePartyToken): {
+  active: boolean;
+  evaluateRow: (
+    availPendingQty: number,
+    productCode: string,
+    productDescription: string
+  ) => { matched: boolean; qty: number };
+} {
+  const active = spec.skuRules.length > 0 || spec.partyMaxQty !== undefined;
+  if (!active) {
+    return {
+      active: false,
+      evaluateRow: (availPendingQty) => ({ matched: availPendingQty > 0, qty: availPendingQty }),
+    };
+  }
+  let partyCapRem = spec.partyMaxQty !== undefined ? Math.max(0, spec.partyMaxQty) : Infinity;
+  const posRules = spec.skuRules
+    .filter((r) => !r.exclude)
+    .map((r) => ({ ...r, remQty: r.qty !== undefined ? Math.max(0, r.qty) : Infinity }));
+  const negRules = spec.skuRules.filter((r) => r.exclude);
+
+  return {
+    active: true,
+    evaluateRow: (availPendingQty, productCode, productDescription) => {
+      if (availPendingQty <= 0) return { matched: false, qty: 0 };
+      if (negRules.some((nr) => matchesInlineSkuHint(nr.skuHint, productCode, productDescription))) {
+        return { matched: false, qty: 0 };
+      }
+      let takeQty = availPendingQty;
+      if (posRules.length > 0) {
+        const matchingRules = posRules.filter((pr) =>
+          matchesInlineSkuHint(pr.skuHint, productCode, productDescription)
+        );
+        if (matchingRules.length === 0) {
+          return { matched: false, qty: 0 };
+        }
+        const activeRule = matchingRules.find((pr) => pr.remQty > 0);
+        if (!activeRule) {
+          return { matched: false, qty: 0 };
+        }
+        takeQty = Math.min(availPendingQty, activeRule.remQty);
+        if (activeRule.remQty < Infinity) {
+          activeRule.remQty = Math.max(0, activeRule.remQty - takeQty);
+        }
+      }
+      if (partyCapRem < Infinity) {
+        if (partyCapRem <= 0) return { matched: false, qty: 0 };
+        takeQty = Math.min(takeQty, partyCapRem);
+        partyCapRem = Math.max(0, partyCapRem - takeQty);
+      }
+      return { matched: takeQty > 0, qty: takeQty };
+    },
+  };
 }
 
 export function extractAgency(agencyVal: string, partyVal: string): string {
@@ -282,6 +502,10 @@ export function enrichMatrixOrderMetadata(
   const rateBySoProd = new Map<string, { rate: number; unit: 'BAG' | 'MT' }>();
   const rateByDrProd = new Map<string, { rate: number; unit: 'BAG' | 'MT' }>();
   const rateByProd = new Map<string, { rate: number; unit: 'BAG' | 'MT' }>();
+  const salesmanBySo = new Map<string, string>();
+  const salesmanByDr = new Map<string, string>();
+  const managerBySo = new Map<string, string>();
+  const managerByDr = new Map<string, string>();
   const usedNumsByOrder = new Map<string, Set<number>>();
 
   const registerUsedNum = (orderKey: string, li: string) => {
@@ -303,7 +527,9 @@ export function enrichMatrixOrderMetadata(
     plantRaw?: string,
     orderDateRaw?: string,
     unitRateRaw?: number,
-    rateUnitRaw?: 'BAG' | 'MT'
+    rateUnitRaw?: 'BAG' | 'MT',
+    salesmanRaw?: string,
+    salesManagerRaw?: string
   ) => {
     const dr = (drRaw || '').trim().toUpperCase();
     const so = (soRaw || '').trim().toUpperCase();
@@ -367,6 +593,16 @@ export function enrichMatrixOrderMetadata(
       if (so && !plantBySo.has(so)) plantBySo.set(so, plant);
       if (dr && !plantByDr.has(dr)) plantByDr.set(dr, plant);
     }
+    const sm = (salesmanRaw || '').trim();
+    if (sm) {
+      if (so && !salesmanBySo.has(so)) salesmanBySo.set(so, sm);
+      if (dr && !salesmanByDr.has(dr)) salesmanByDr.set(dr, sm);
+    }
+    const mgr = (salesManagerRaw || '').trim();
+    if (mgr) {
+      if (so && !managerBySo.has(so)) managerBySo.set(so, mgr);
+      if (dr && !managerByDr.has(dr)) managerByDr.set(dr, mgr);
+    }
   };
 
   for (const c of normalizedCleaned) {
@@ -379,7 +615,9 @@ export function enrichMatrixOrderMetadata(
       c.plantCode,
       c.orderDate,
       c.unitRate,
-      c.rateUnit
+      c.rateUnit,
+      c.salesman,
+      c.salesManager
     );
   }
   for (const a of archive) {
@@ -392,7 +630,9 @@ export function enrichMatrixOrderMetadata(
       a.plantCode,
       a.orderDate,
       a.unitRate,
-      a.rateUnit
+      a.rateUnit,
+      a.salesman,
+      a.salesManager
     );
   }
 
@@ -573,6 +813,17 @@ export function enrichMatrixOrderMetadata(
       (dr ? orderDateByDr.get(dr) : undefined) ||
       '';
 
+    const resolvedSalesman =
+      (row.salesman || '').trim() ||
+      (so ? salesmanBySo.get(so) : undefined) ||
+      (dr ? salesmanByDr.get(dr) : undefined) ||
+      '';
+    const resolvedManager =
+      (row.salesManager || '').trim() ||
+      (so ? managerBySo.get(so) : undefined) ||
+      (dr ? managerByDr.get(dr) : undefined) ||
+      '';
+
     const distChanged = Boolean(resolvedDist && resolvedDist !== (row.distributionChannel || '').trim());
     const rowPlantChanged = Boolean(
       resolvedRowPlant && resolvedRowPlant !== normalizePlantCode(row.plantCode)
@@ -580,7 +831,18 @@ export function enrichMatrixOrderMetadata(
     const orderDateChanged = Boolean(
       resolvedOrderDate && resolvedOrderDate !== existingOrderDateRaw
     );
-    if (!lineItemsChanged && !distChanged && !plantCodesChanged && !rowPlantChanged && !orderDateChanged && !unitRatesChanged) {
+    const salesmanChanged = Boolean(resolvedSalesman && resolvedSalesman !== (row.salesman || '').trim());
+    const managerChanged = Boolean(resolvedManager && resolvedManager !== (row.salesManager || '').trim());
+    if (
+      !lineItemsChanged &&
+      !distChanged &&
+      !plantCodesChanged &&
+      !rowPlantChanged &&
+      !orderDateChanged &&
+      !unitRatesChanged &&
+      !salesmanChanged &&
+      !managerChanged
+    ) {
       return row;
     }
     anyRowChanged = true;
@@ -593,6 +855,8 @@ export function enrichMatrixOrderMetadata(
       plantCodes: Object.keys(nextPlantCodes).length > 0 ? nextPlantCodes : row.plantCodes,
       unitRates: Object.keys(nextUnitRates).length > 0 ? nextUnitRates : row.unitRates,
       rateUnits: Object.keys(nextRateUnits).length > 0 ? nextRateUnits : row.rateUnits,
+      salesman: resolvedSalesman || row.salesman,
+      salesManager: resolvedManager || row.salesManager,
     };
   });
 
@@ -993,6 +1257,75 @@ export function buildUniqueDemandId(
   return `${baseId}_${seq}`;
 }
 
+export function formatLocalIsoWithOffset(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const yr = d.getFullYear();
+  const mo = pad(d.getMonth() + 1);
+  const dy = pad(d.getDate());
+  const hr = pad(d.getHours());
+  const mn = pad(d.getMinutes());
+  const sc = pad(d.getSeconds());
+  const offsetMin = -d.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const absMin = Math.abs(offsetMin);
+  const offH = pad(Math.floor(absMin / 60));
+  const offM = pad(absMin % 60);
+  return `${yr}-${mo}-${dy}T${hr}:${mn}:${sc}${sign}${offH}:${offM}`;
+}
+
+export function resolveEffectiveDemandDateTime(demandDateIso?: string): {
+  dateObj: Date;
+  isoString: string;
+  dateIso: string;
+  isBackdate: boolean;
+} {
+  const realNow = new Date();
+  const todayIso = localDateIso(realNow);
+  const cleanIso = normalizeDateIso(demandDateIso);
+  if (!cleanIso || cleanIso === todayIso) {
+    return {
+      dateObj: realNow,
+      isoString: formatLocalIsoWithOffset(realNow),
+      dateIso: todayIso,
+      isBackdate: false,
+    };
+  }
+  const m = cleanIso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) {
+    return {
+      dateObj: realNow,
+      isoString: formatLocalIsoWithOffset(realNow),
+      dateIso: todayIso,
+      isBackdate: false,
+    };
+  }
+  const yr = Number(m[1]);
+  const mo = Number(m[2]);
+  const dy = Number(m[3]);
+  const d = new Date(
+    yr,
+    mo - 1,
+    dy,
+    realNow.getHours(),
+    realNow.getMinutes(),
+    realNow.getSeconds()
+  );
+  if (Number.isNaN(d.getTime())) {
+    return {
+      dateObj: realNow,
+      isoString: formatLocalIsoWithOffset(realNow),
+      dateIso: todayIso,
+      isBackdate: false,
+    };
+  }
+  return {
+    dateObj: d,
+    isoString: formatLocalIsoWithOffset(d),
+    dateIso: cleanIso,
+    isBackdate: cleanIso < todayIso,
+  };
+}
+
 export function annotateMultiSalesOrders(rows: DemandMatrixRow[]): {
   rows: DemandMatrixRow[];
   multiSoRowCount: number;
@@ -1046,6 +1379,9 @@ export function generateDemandInTypedSequence(params: {
   planMode?: QuickPlanMode;
   posCodeInput?: string;
   orderDateFilter?: string[];
+  tokenOrderDates?: Record<string, string[]>;
+  demandDateIso?: string;
+  preDemandOverrides?: Record<string, PreDemandLineOverride>;
 }): GenerateDemandResult | null {
   const vehNo = params.vehicleNo.trim().toUpperCase();
   const routeFilter = params.routeFilter.trim();
@@ -1061,6 +1397,17 @@ export function generateDemandInTypedSequence(params: {
       ? new Set(params.orderDateFilter.map((d) => d.trim()).filter(Boolean))
       : null;
 
+  const tokenDateSets = new Map<string, Set<string>>();
+  if (params.tokenOrderDates) {
+    for (const [tk, list] of Object.entries(params.tokenOrderDates)) {
+      const normK = tk.trim().toUpperCase().replace(/[\s-]+/g, '');
+      const cleanList = Array.isArray(list) ? list.map((x) => x.trim()).filter(Boolean) : [];
+      if (normK && cleanList.length > 0) {
+        tokenDateSets.set(normK, new Set(cleanList));
+      }
+    }
+  }
+
   const alreadyPlanned = buildPlannedQtyMap(params.archive);
   const processedRowIds = new Set<string>();
   const rowMap = new Map<string, DemandMatrixRow>();
@@ -1069,22 +1416,36 @@ export function generateDemandInTypedSequence(params: {
   const unmatchedTokens: string[] = [];
 
   for (let seqIdx = 0; seqIdx < seqTokens.length; seqIdx++) {
-    const kRaw = seqTokens[seqIdx].trim().toUpperCase();
+    const tokenSpec = parseInlinePartyTokenSpec(seqTokens[seqIdx]);
+    const kRaw = tokenSpec.baseToken.trim().toUpperCase();
     const kClean = kRaw.replace(/[\s-]+/g, '');
     const kDigits = extractDigits(kRaw);
+    const inlineEvaluator = createInlineTokenEvaluator(tokenSpec);
     let tokenMatchedAny = false;
 
-    const tokenCandidates = params.cleanedData.filter((cleanRow) => {
+    const tokenBaseCandidates = params.cleanedData.filter((cleanRow) => {
       if (processedRowIds.has(cleanRow.id)) return false;
       const rawOpenQty = Number(cleanRow.openQuantity) || 0;
       if (rawOpenQty <= 0) return false;
       if (!routeMatches(cleanRow.route, routeFilter)) return false;
-      if (dateFilterSet) {
-        const rowDateKey = normalizeDateIso(cleanRow.orderDate) || '__NO_DATE__';
-        if (!dateFilterSet.has(rowDateKey)) return false;
-      }
       return matchesPartyTokenForPlanMode(cleanRow, kRaw, kClean, kDigits, planMode);
     });
+    const perTokenDateSet = tokenDateSets.get(kClean);
+    const effectiveTokenDateSet = perTokenDateSet
+      ? perTokenDateSet
+      : dateFilterSet &&
+        tokenBaseCandidates.some((cleanRow) => {
+          const rowDateKey = normalizeDateIso(cleanRow.orderDate) || '__NO_DATE__';
+          return dateFilterSet.has(rowDateKey);
+        })
+      ? dateFilterSet
+      : null;
+    const tokenCandidates = effectiveTokenDateSet
+      ? tokenBaseCandidates.filter((cleanRow) => {
+          const rowDateKey = normalizeDateIso(cleanRow.orderDate) || '__NO_DATE__';
+          return effectiveTokenDateSet.has(rowDateKey);
+        })
+      : tokenBaseCandidates;
     const posModeOnlyPos =
       planMode === 'POS' &&
       !cleanPosInput &&
@@ -1130,9 +1491,49 @@ export function generateDemandInTypedSequence(params: {
         }
 
         if (availPendingQty > 0) {
-          const rowChannel: DispatchChannel =
-            planMode !== 'ALL' ? planMode : cleanRow.channel || 'STANDARD';
-          const rowPos = posVal || cleanPosInput;
+          const inlineRes = inlineEvaluator.evaluateRow(
+            availPendingQty,
+            prodCodeVal,
+            prodDescVal
+          );
+          if (!inlineRes.matched || inlineRes.qty <= 0) {
+            continue;
+          }
+          const lineOverride = params.preDemandOverrides?.[cleanRow.id];
+          const isDeleted = Boolean(lineOverride?.deleted);
+          const isIncluded = !isDeleted && (lineOverride ? lineOverride.included : true);
+          const effectiveQty = isIncluded
+            ? lineOverride?.qty !== undefined
+              ? Math.max(0, Math.round(Number(lineOverride.qty) || 0))
+              : inlineRes.qty
+            : 0;
+          if (!isIncluded || effectiveQty <= 0) {
+            continue;
+          }
+
+          const rowIsPos = isPosOrderRow(cleanRow);
+          const isExplicitPosToken =
+            /^POS[\s\-_]*[A-Z0-9]*$/i.test(kClean) && kClean.startsWith('POS');
+          const cleanPosNoSpace = cleanPosInput.replace(/[\s-]+/g, '');
+          const matchesCleanPosInput =
+            Boolean(cleanPosNoSpace) &&
+            (posVal.replace(/[\s-]+/g, '') === cleanPosNoSpace ||
+              drVal.replace(/[\s-]+/g, '') === cleanPosNoSpace ||
+              kClean === cleanPosNoSpace);
+          const rowChannel: DispatchChannel = rowIsPos
+            ? 'POS'
+            : isExplicitPosToken
+            ? 'POS'
+            : cleanRow.channel && cleanRow.channel !== 'POS'
+            ? cleanRow.channel
+            : planMode !== 'ALL' && planMode !== 'POS'
+            ? planMode
+            : cleanRow.channel ||
+              (planMode === 'POS' && matchesCleanPosInput ? 'POS' : 'STANDARD');
+          const rowPos =
+            rowChannel === 'POS'
+              ? posVal || (matchesCleanPosInput ? cleanPosInput : '')
+              : '';
           const rDistCh = (cleanRow.distributionChannel || '').trim().toUpperCase();
           const agExtracted = extractAgency(agencyVal, partyVal);
           const orderKey = drVal
@@ -1165,6 +1566,8 @@ export function generateDemandInTypedSequence(params: {
               orderDate: cleanRow.orderDate,
               distributionChannel: cleanRow.distributionChannel,
               plantCode: normalizePlantCode(cleanRow.plantCode) || undefined,
+              salesman: cleanRow.salesman,
+              salesManager: cleanRow.salesManager,
             };
             rowMap.set(orderKey, row);
             orderedRows.push(row);
@@ -1173,6 +1576,8 @@ export function generateDemandInTypedSequence(params: {
             if (!row.distributionChannel && cleanRow.distributionChannel) {
               row.distributionChannel = cleanRow.distributionChannel;
             }
+            if (!row.salesman && cleanRow.salesman) row.salesman = cleanRow.salesman;
+            if (!row.salesManager && cleanRow.salesManager) row.salesManager = cleanRow.salesManager;
             if (!row.originalQuantities) row.originalQuantities = {};
             if (!row.lineItemNos) row.lineItemNos = {};
             if (!row.plantCodes) row.plantCodes = {};
@@ -1180,7 +1585,7 @@ export function generateDemandInTypedSequence(params: {
             if (!row.rateUnits) row.rateUnits = {};
           }
 
-          row.quantities[prodKey] = (row.quantities[prodKey] || 0) + availPendingQty;
+          row.quantities[prodKey] = (row.quantities[prodKey] || 0) + effectiveQty;
           if (cleanRow.unitRate && cleanRow.unitRate > 0) {
             const rMap = row.unitRates ?? (row.unitRates = {});
             const uMap = row.rateUnits ?? (row.rateUnits = {});
@@ -1226,17 +1631,28 @@ export function generateDemandInTypedSequence(params: {
     return null;
   }
 
-  const now = new Date();
-  const demandId = buildUniqueDemandId(params.archive, vehNo, now);
+  const effectiveDt = resolveEffectiveDemandDateTime(params.demandDateIso);
+  const demandId = buildUniqueDemandId(params.archive, vehNo, effectiveDt.dateObj);
   const usedCodes = new Set(
     params.archive.map((r) => (r.colorCode || '').trim().toUpperCase()).filter(Boolean)
   );
   const { code: colorCode, nextCounter } = nextUnusedColorCode(usedCodes, params.colorCounter);
 
+  const allRowsArePos = orderedRows.length > 0 && orderedRows.every((r) => r.channel === 'POS');
+  const uniqueRowChannels = Array.from(
+    new Set(orderedRows.map((r) => r.channel || 'STANDARD'))
+  );
   const resolvedChannel: DispatchChannel =
-    planMode !== 'ALL' ? planMode : orderedRows[0]?.channel || 'STANDARD';
-  const resolvedPos =
-    cleanPosInput || orderedRows.find((r) => r.posCode)?.posCode || '';
+    uniqueRowChannels.length === 1
+      ? uniqueRowChannels[0]
+      : planMode !== 'ALL' && planMode !== 'POS'
+      ? planMode
+      : allRowsArePos
+      ? 'POS'
+      : 'STANDARD';
+  const resolvedPos = allRowsArePos
+    ? cleanPosInput || orderedRows.find((r) => r.posCode)?.posCode || ''
+    : '';
 
   const products = Array.from(prodMap.values());
   const { rows: annotatedRows, multiSoRowCount } = annotateMultiSalesOrders(
@@ -1248,7 +1664,7 @@ export function generateDemandInTypedSequence(params: {
     colorCode,
     vehicleNo: vehNo,
     route: routeFilter || 'ALL',
-    dateTime: now.toISOString(),
+    dateTime: effectiveDt.isoString,
     isMultiDemand: false,
     planChannel: resolvedChannel,
     posCode: resolvedPos || undefined,
@@ -1267,10 +1683,11 @@ export function generateDemandInTypedSequence(params: {
       if (q > 0) {
         idx += 1;
         const origQ = Number(row.originalQuantities?.[prod.key]) || q;
+        const rowChan: DispatchChannel = row.channel || 'STANDARD';
         archiveRecords.push({
           id: `${demandId}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
           demandId,
-          dateTime: now.toISOString(),
+          dateTime: effectiveDt.isoString,
           vehicleNo: row.vehicleNo,
           route: row.route,
           agNo: row.agNo,
@@ -1285,14 +1702,16 @@ export function generateDemandInTypedSequence(params: {
           status: 'Planned',
           sapObdNo: '',
           colorCode,
-          channel: row.channel || resolvedChannel,
-          posCode: row.posCode || resolvedPos || undefined,
+          channel: rowChan,
+          posCode: rowChan === 'POS' ? row.posCode || undefined : undefined,
           isManual: row.isManual || false,
           orderDate: row.orderDate,
           distributionChannel: row.distributionChannel,
           originalPendingQty: origQ,
           unitRate: row.unitRates?.[prod.key],
           rateUnit: row.rateUnits?.[prod.key],
+          salesman: row.salesman,
+          salesManager: row.salesManager,
         });
       }
     }
@@ -1313,6 +1732,7 @@ export function createManualDemand(params: {
   cleanedData: CleanedOrderRow[];
   archive: ArchiveRecord[];
   colorCounter: number;
+  demandDateIso?: string;
 }): {
   matrix: DemandMatrixData;
   archiveRecords: ArchiveRecord[];
@@ -1329,7 +1749,8 @@ export function createManualDemand(params: {
   const soVal = params.payload.salesOrder.trim().toUpperCase() || 'MANUAL-ORD';
   const routeVal = params.payload.route.trim() || 'ALL';
   const channel: DispatchChannel = params.payload.channel || 'STANDARD';
-  const posCode = params.payload.posCode.trim().toUpperCase();
+  const posCode =
+    channel === 'POS' ? params.payload.posCode.trim().toUpperCase() : '';
 
   const knownParty = lookupPartyMeta(drVal, agVal, params.cleanedData, params.archive);
   const partyVal =
@@ -1380,9 +1801,9 @@ export function createManualDemand(params: {
 
   if (prodMap.size === 0) return null;
 
-  const now = new Date();
-  const todayIso = localDateIso(now);
-  const demandId = buildUniqueDemandId(params.archive, vehNo, now);
+  const effectiveDt = resolveEffectiveDemandDateTime(params.demandDateIso);
+  const todayIso = effectiveDt.dateIso;
+  const demandId = buildUniqueDemandId(params.archive, vehNo, effectiveDt.dateObj);
   const usedCodes = new Set(
     params.archive.map((r) => (r.colorCode || '').trim().toUpperCase()).filter(Boolean)
   );
@@ -1420,7 +1841,7 @@ export function createManualDemand(params: {
     colorCode,
     vehicleNo: vehNo,
     route: routeVal,
-    dateTime: now.toISOString(),
+    dateTime: effectiveDt.isoString,
     isMultiDemand: false,
     planChannel: channel,
     posCode: posCode || undefined,
@@ -1439,7 +1860,7 @@ export function createManualDemand(params: {
       archiveRecords.push({
         id: `${demandId}_man_${idx}_${Math.random().toString(36).slice(2, 7)}`,
         demandId,
-        dateTime: now.toISOString(),
+        dateTime: effectiveDt.isoString,
         vehicleNo: vehNo,
         route: enrichedRow.route,
         agNo: enrichedRow.agNo,
@@ -1490,9 +1911,9 @@ export function appendManualLinesToMatrix(params: {
   const agVal = extractDigits(params.payload.agNo.trim()) || params.payload.agNo.trim().toUpperCase();
   const soVal = params.payload.salesOrder.trim().toUpperCase() || 'MANUAL-ORD';
   const routeVal = params.payload.route.trim();
-  const channel: DispatchChannel =
-    params.payload.channel || params.matrix.planChannel || 'STANDARD';
-  const posCode = (params.payload.posCode || params.matrix.posCode || '').trim().toUpperCase();
+  const channel: DispatchChannel = params.payload.channel || 'STANDARD';
+  const posCode =
+    channel === 'POS' ? (params.payload.posCode || '').trim().toUpperCase() : '';
 
   const knownParty = lookupPartyMeta(drVal, agVal, params.cleanedData, params.archive);
   const partyVal =
@@ -1619,13 +2040,22 @@ export function appendManualLinesToMatrix(params: {
       : params.matrix.route;
 
   const { rows: annotatedRows } = annotateMultiSalesOrders(nextRows);
+  const allRowsArePos = annotatedRows.length > 0 && annotatedRows.every((r) => r.channel === 'POS');
+  const nextPlanChannel: DispatchChannel = allRowsArePos
+    ? 'POS'
+    : params.matrix.planChannel === 'POS'
+    ? 'STANDARD'
+    : params.matrix.planChannel || channel;
+  const nextHeaderPos = allRowsArePos
+    ? params.matrix.posCode || posCode || annotatedRows.find((r) => r.posCode)?.posCode || undefined
+    : undefined;
 
   const enriched = enrichMatrixOrderMetadata(
     {
       ...params.matrix,
       route: nextRoute,
-      planChannel: params.matrix.planChannel || channel,
-      posCode: params.matrix.posCode || posCode || undefined,
+      planChannel: nextPlanChannel,
+      posCode: nextHeaderPos,
       products: nextProducts,
       rows: annotatedRows,
     },
@@ -1799,7 +2229,7 @@ export function buildDemandMatrixFromArchiveIds(
     const mDesc = (rec.productDescription || '').trim() || mCode;
     const pKey = `${mCode.toUpperCase()}||${mDesc.toUpperCase()}`;
     const rChan = rec.channel || 'STANDARD';
-    const rPos = (rec.posCode || '').trim().toUpperCase();
+    const rPos = rChan === 'POS' ? (rec.posCode || '').trim().toUpperCase() : '';
     const rDistCh = (rec.distributionChannel || '').trim().toUpperCase();
     const rDr = (rec.drCode || '').trim().toUpperCase();
     const rSo = (rec.salesOrder || '').trim().toUpperCase();
@@ -1838,6 +2268,8 @@ export function buildDemandMatrixFromArchiveIds(
         orderDate: rec.orderDate,
         distributionChannel: rec.distributionChannel,
         plantCode: normalizePlantCode(rec.plantCode) || undefined,
+        salesman: rec.salesman,
+        salesManager: rec.salesManager,
       };
       rowMap.set(oKey, row);
       orderedRows.push(row);
@@ -1846,6 +2278,8 @@ export function buildDemandMatrixFromArchiveIds(
       if (!row.distributionChannel && rec.distributionChannel) {
         row.distributionChannel = rec.distributionChannel;
       }
+      if (!row.salesman && rec.salesman) row.salesman = rec.salesman;
+      if (!row.salesManager && rec.salesManager) row.salesManager = rec.salesManager;
       if (!row.originalQuantities) row.originalQuantities = {};
       if (!row.lineItemNos) row.lineItemNos = {};
       if (!row.plantCodes) row.plantCodes = {};
@@ -1894,6 +2328,19 @@ export function buildDemandMatrixFromArchiveIds(
   const { rows: annotatedRows } = annotateMultiSalesOrders(orderedRows);
   const vehList = Array.from(vehSet);
   const vehDisp = labelOverride?.vehicleNo || (vehList.length > 0 ? vehList.join(', ') : 'ALL');
+  const allPosRows = annotatedRows.length > 0 && annotatedRows.every((r) => r.channel === 'POS');
+  const distinctChannels = Array.from(new Set(annotatedRows.map((r) => r.channel || 'STANDARD')));
+  const resolvedHeaderChannel: DispatchChannel =
+    distinctChannels.length === 1
+      ? distinctChannels[0]
+      : allPosRows
+      ? 'POS'
+      : headerChannel && headerChannel !== 'POS'
+      ? headerChannel
+      : 'STANDARD';
+  const resolvedHeaderPos = allPosRows
+    ? headerPos || annotatedRows.find((r) => r.posCode)?.posCode || undefined
+    : undefined;
 
   return enrichMatrixOrderMetadata(
     {
@@ -1906,8 +2353,8 @@ export function buildDemandMatrixFromArchiveIds(
       route: routeDisp || 'ALL',
       dateTime: dtSaved,
       isMultiDemand: isMulti,
-      planChannel: headerChannel || 'STANDARD',
-      posCode: headerPos || undefined,
+      planChannel: resolvedHeaderChannel,
+      posCode: resolvedHeaderPos,
       products: Array.from(prodMap.values()),
       rows: annotatedRows,
     },
@@ -1966,7 +2413,21 @@ export function getDistinctDemandSummaries(archive: ArchiveRecord[]): DemandSumm
       } else if (rec.route && !existing.route) {
         existing.route = rec.route;
       }
-      if (rec.sapObdNo && !existing.sapObdNo) existing.sapObdNo = rec.sapObdNo;
+      if (rec.sapObdNo) {
+        const merged = Array.from(
+          new Set([
+            ...String(existing.sapObdNo || '')
+              .split(/[,;\s]+/)
+              .map((s) => s.trim().toUpperCase())
+              .filter(Boolean),
+            ...String(rec.sapObdNo || '')
+              .split(/[,;\s]+/)
+              .map((s) => s.trim().toUpperCase())
+              .filter(Boolean),
+          ])
+        ).join(', ');
+        existing.sapObdNo = merged;
+      }
       if (rec.status) existing.status = pickHigherDemandStatus(existing.status, rec.status);
       if (!existing.planChannel && rec.channel) existing.planChannel = rec.channel;
       if (!existing.posCode && rec.posCode) existing.posCode = rec.posCode;
@@ -2184,6 +2645,8 @@ export function buildSapPunchList(rawMatrix: DemandMatrixData | null): SapPunchL
       const qty = Number(row.quantities[prod.key]) || 0;
       if (qty > 0) {
         sr += 1;
+        const effChan =
+          row.channel || (matrix.planChannel && matrix.planChannel !== 'POS' ? matrix.planChannel : 'STANDARD');
         lines.push({
           sr,
           vehicleNo: row.vehicleNo || matrix.vehicleNo,
@@ -2197,8 +2660,8 @@ export function buildSapPunchList(rawMatrix: DemandMatrixData | null): SapPunchL
           materialCode: prod.materialCode,
           productDescription: prod.productDescription,
           dispatchQty: qty,
-          channel: row.channel || matrix.planChannel,
-          posCode: row.posCode || matrix.posCode,
+          channel: effChan,
+          posCode: effChan === 'POS' ? row.posCode : undefined,
         });
       }
     }
@@ -2408,7 +2871,21 @@ export function buildDailyVehicleSummary(
     const { kg } = parseUnitWeightKg(rec.productDescription || rec.materialCode, defaultBagWeightKg);
     entry.totalKg += q * kg;
     if (rec.status) entry.status = pickHigherDemandStatus(entry.status, rec.status);
-    if (rec.sapObdNo && !entry.sapObdNo) entry.sapObdNo = rec.sapObdNo;
+    if (rec.sapObdNo) {
+      const merged = Array.from(
+        new Set([
+          ...String(entry.sapObdNo || '')
+            .split(/[,;\s]+/)
+            .map((s) => s.trim().toUpperCase())
+            .filter(Boolean),
+          ...String(rec.sapObdNo || '')
+            .split(/[,;\s]+/)
+            .map((s) => s.trim().toUpperCase())
+            .filter(Boolean),
+        ])
+      ).join(', ');
+      entry.sapObdNo = merged;
+    }
   }
 
   const rows: VehicleSummaryRow[] = [];
@@ -3041,6 +3518,8 @@ export function buildRowWiseLinesFromMatrix(
       const qty = Number(row.quantities[prod.key]) || 0;
       if (qty > 0) {
         sr += 1;
+        const effChan =
+          row.channel || (matrix.planChannel && matrix.planChannel !== 'POS' ? matrix.planChannel : 'STANDARD');
         lines.push({
           sr,
           demandId: rowDemandId,
@@ -3061,9 +3540,11 @@ export function buildRowWiseLinesFromMatrix(
           qty,
           status: meta?.status || 'Planned',
           sapObdNo: meta?.sapObdNo || '',
-          channel: row.channel || matrix.planChannel,
-          posCode: row.posCode || matrix.posCode,
+          channel: effChan,
+          posCode: effChan === 'POS' ? row.posCode : undefined,
           isManual: row.isManual,
+          salesman: row.salesman,
+          salesManager: row.salesManager,
         });
       }
     }
@@ -3106,6 +3587,8 @@ export function buildRowWiseLinesFromArchive(archive: ArchiveRecord[]): RowWiseD
       channel: rec.channel,
       posCode: rec.posCode,
       isManual: rec.isManual,
+      salesman: rec.salesman,
+      salesManager: rec.salesManager,
     });
   }
   return lines;
@@ -3195,9 +3678,8 @@ export function appendPartiesToMatrix(params: {
       const partyVal = (cleanRow.partyName || '').trim();
       const prodCodeVal = (cleanRow.productCode || '').trim();
       const prodDescVal = (cleanRow.productDescription || '').trim() || prodCodeVal;
-      const matrixMode: QuickPlanMode = params.matrix.planChannel || 'ALL';
 
-      if (matchesPartyTokenForPlanMode(cleanRow, kRaw, kClean, kDigits, matrixMode)) {
+      if (matchesPartyTokenForPlanMode(cleanRow, kRaw, kClean, kDigits, 'ALL')) {
         processedCleanIds.add(cleanRow.id);
         tokenMatched = true;
 
@@ -3221,9 +3703,17 @@ export function appendPartiesToMatrix(params: {
         }
 
         if (availPendingQty > 0) {
-          const rowChannel: DispatchChannel =
-            cleanRow.channel || params.matrix.planChannel || 'STANDARD';
-          const rowPos = posVal || (params.matrix.posCode || '').trim().toUpperCase();
+          const rowIsPos = isPosOrderRow(cleanRow);
+          const isExplicitPosToken =
+            /^POS[\s\-_]*[A-Z0-9]*$/i.test(kClean) && kClean.startsWith('POS');
+          const rowChannel: DispatchChannel = rowIsPos
+            ? 'POS'
+            : isExplicitPosToken
+            ? 'POS'
+            : cleanRow.channel && cleanRow.channel !== 'POS'
+            ? cleanRow.channel
+            : 'STANDARD';
+          const rowPos = rowChannel === 'POS' ? posVal : '';
           const rDistCh = (cleanRow.distributionChannel || '').trim().toUpperCase();
           const agExtracted = extractAgency(agencyVal, partyVal);
           const orderKey = drVal
@@ -3258,6 +3748,8 @@ export function appendPartiesToMatrix(params: {
               orderDate: cleanRow.orderDate,
               distributionChannel: cleanRow.distributionChannel,
               plantCode: normalizePlantCode(cleanRow.plantCode) || undefined,
+              salesman: cleanRow.salesman,
+              salesManager: cleanRow.salesManager,
             };
             rowMap.set(orderKey, row);
             nextRows.push(row);
@@ -3267,6 +3759,8 @@ export function appendPartiesToMatrix(params: {
             if (!row.distributionChannel && cleanRow.distributionChannel) {
               row.distributionChannel = cleanRow.distributionChannel;
             }
+            if (!row.salesman && cleanRow.salesman) row.salesman = cleanRow.salesman;
+            if (!row.salesManager && cleanRow.salesManager) row.salesManager = cleanRow.salesManager;
             if (!row.originalQuantities) row.originalQuantities = {};
             if (!row.lineItemNos) row.lineItemNos = {};
             if (!row.plantCodes) row.plantCodes = {};
@@ -3333,10 +3827,22 @@ export function appendPartiesToMatrix(params: {
       : params.matrix.route;
 
   const { rows: annotatedRows } = annotateMultiSalesOrders(nextRows);
+  const allRowsArePos = annotatedRows.length > 0 && annotatedRows.every((r) => r.channel === 'POS');
+  const nextPlanChannel: DispatchChannel = allRowsArePos
+    ? 'POS'
+    : params.matrix.planChannel === 'POS'
+    ? 'STANDARD'
+    : params.matrix.planChannel || 'STANDARD';
+  const nextHeaderPos = allRowsArePos
+    ? params.matrix.posCode || annotatedRows.find((r) => r.posCode)?.posCode || undefined
+    : undefined;
+
   const updatedMatrix = enrichMatrixOrderMetadata(
     {
       ...params.matrix,
       route: nextRoute,
+      planChannel: nextPlanChannel,
+      posCode: nextHeaderPos,
       products: nextProducts,
       rows: annotatedRows,
     },
@@ -3442,10 +3948,11 @@ export function buildLoadingSlipText(
 export function normalizeSkuKey(code: string): string {
   const up = (code || '').trim().toUpperCase();
   if (!up) return '';
-  if (/^\d+$/.test(up)) {
-    return up.replace(/^0+/, '') || '0';
+  const compact = up.replace(/[\s._-]+/g, '');
+  if (/^\d+$/.test(compact)) {
+    return compact.replace(/^0+/, '') || '0';
   }
-  return up;
+  return compact.replace(/^0+(?=[A-Z0-9])/, '') || compact;
 }
 
 export function buildFgStockMaps(fgStock: FgStockItem[]): {
@@ -3479,21 +3986,37 @@ export function parseFlexibleDateTimeMs(raw?: string): number | null {
       return Math.round((serial - 25569) * 86400 * 1000);
     }
   }
+  const isoDateOnly = s.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (isoDateOnly) {
+    const d = new Date(
+      Number(isoDateOnly[1]),
+      Number(isoDateOnly[2]) - 1,
+      Number(isoDateOnly[3]),
+      0,
+      0,
+      0,
+      0
+    );
+    return Number.isNaN(d.getTime()) ? null : d.getTime();
+  }
   if (/^\d{4}-\d{2}-\d{2}/.test(s)) {
     const ms = Date.parse(s);
     return Number.isNaN(ms) ? null : ms;
   }
   const dmyTime = s.match(
-    /^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/
+    /^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})(?:\s*,?\s*(\d{1,2}):(\d{2})(?::(\d{2}))?(?:\s*(AM|PM))?)?/i
   );
   if (dmyTime) {
     const day = Number(dmyTime[1]);
     const month = Number(dmyTime[2]);
     let year = Number(dmyTime[3]);
     if (year < 100) year += 2000;
-    const hh = dmyTime[4] ? Number(dmyTime[4]) : 0;
+    let hh = dmyTime[4] ? Number(dmyTime[4]) : 0;
     const mm = dmyTime[5] ? Number(dmyTime[5]) : 0;
     const ss = dmyTime[6] ? Number(dmyTime[6]) : 0;
+    const ampm = (dmyTime[7] || '').toUpperCase();
+    if (ampm === 'PM' && hh < 12) hh += 12;
+    if (ampm === 'AM' && hh === 12) hh = 0;
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
       const d = new Date(year, month - 1, day, hh, mm, ss, 0);
       if (!Number.isNaN(d.getTime())) return d.getTime();
@@ -3529,10 +4052,16 @@ export function buildCommittedFgBySku(
 
   const globalBaselineMs = parseFlexibleDateTimeMs(options?.fgBaselineAt);
   const skuCutoffMs = new Map<string, number>();
+  const openingPhysicalBySku = new Map<string, number>();
+  const hasFgStockSnapshot = Boolean(options?.fgStock && options.fgStock.length > 0);
   if (options?.fgStock) {
     for (const item of options.fgStock) {
       const norm = normalizeSkuKey(item.materialCode || '');
       if (!norm) continue;
+      const stockQty = Math.max(0, Number(item.stockQty) || 0);
+      openingPhysicalBySku.set(norm, (openingPhysicalBySku.get(norm) || 0) + stockQty);
+      // Synthetic daytime mill production entries are additions, not SAP MB52 stock snapshots.
+      if (item.id && item.id.startsWith('prod_live_')) continue;
       const itemMs = parseFlexibleDateTimeMs(item.updatedAt);
       if (itemMs !== null) {
         const prev = skuCutoffMs.get(norm);
@@ -3543,19 +4072,19 @@ export function buildCommittedFgBySku(
     }
   }
 
+  const todayIso = localDateIso();
+  const unpunchedBySku = new Map<string, number>();
+  const punchedBySku = new Map<string, number>();
+
   for (const rec of archive) {
     if (skipIds.size > 0 && skipIds.has((rec.demandId || '').trim().toUpperCase())) continue;
     const qty = Math.max(0, Number(rec.qty) || 0);
     if (qty <= 0) continue;
-    if (mode === 'UNPUNCHED') {
-      const st = (rec.status || '').trim().toUpperCase();
-      if (st.includes('PUNCHED') || rec.sapObdNo?.trim()) continue;
-    }
     const norm = normalizeSkuKey(rec.materialCode || '');
     if (!norm) continue;
 
-    // Fresh FG snapshot cutoff: demands created before a fresh FG stock upload/edit
-    // are already accounted for in that physical FG snapshot and must not double-deduct.
+    // Resolve the latest physical FG Stock snapshot cutoff for this SKU BEFORE
+    // deciding whether ANY demand (unpunched or punched) should still deduct.
     const itemBaselineMs = skuCutoffMs.get(norm);
     const effectiveCutoffMs =
       globalBaselineMs !== null && itemBaselineMs !== undefined
@@ -3563,16 +4092,94 @@ export function buildCommittedFgBySku(
         : itemBaselineMs !== undefined
         ? itemBaselineMs
         : globalBaselineMs;
+    const cutoffDateIso =
+      effectiveCutoffMs !== null ? localDateIso(new Date(effectiveCutoffMs)) : '';
 
+    const recMs = parseFlexibleDateTimeMs(rec.dateTime);
+    const recDateIso = normalizeDateIso(rec.dateTime);
+
+    const st = (rec.status || '').trim().toUpperCase();
+    const isPunched = st.includes('PUNCHED') || Boolean(rec.sapObdNo?.trim());
+
+    if (!isPunched) {
+      // Any demand planned AT or BEFORE the latest fresh FG Stock snapshot (or on an
+      // earlier calendar date) is already accounted for in that fresh FG stock — never
+      // subtract stale pre-upload / previous-day archive demands from current FG stock.
+      if (effectiveCutoffMs !== null) {
+        if (recMs !== null && recMs <= effectiveCutoffMs) {
+          continue;
+        }
+        if (recDateIso && cutoffDateIso && recDateIso < cutoffDateIso) {
+          continue;
+        }
+      } else if (mode === 'UNPUNCHED') {
+        // Without a stock snapshot timestamp, ignore previous days' unpunched archive.
+        if (recDateIso && recDateIso < todayIso) {
+          continue;
+        }
+      }
+      unpunchedBySku.set(norm, (unpunchedBySku.get(norm) || 0) + qty);
+      continue;
+    }
+
+    // Demand IS SAP Punched (billed in SAP).
+    // Compare its billing timestamp against the latest real SAP FG snapshot cutoff:
+    // - If billed AFTER the current FG snapshot, SAP's FG stock file does NOT yet
+    //   subtract this billing -> keep deducting up to opening physical FG (never minus!).
+    // - Once a newer FG snapshot (cutoff >= punchedMs) is imported, release it so it
+    //   never double-deducts.
+    const resolvePunchedMs = (): number | null => {
+      const explicit = parseFlexibleDateTimeMs(rec.obdPunchedAt);
+      if (explicit !== null) return explicit;
+      const obdDate = normalizeDateIso(rec.obdDateIso);
+      if (obdDate && cutoffDateIso && obdDate < cutoffDateIso) {
+        return parseFlexibleDateTimeMs(`${obdDate}T23:59:59`);
+      }
+      return recMs;
+    };
+
+    if (mode === 'UNPUNCHED') {
+      if (effectiveCutoffMs === null) {
+        continue;
+      }
+      const punchedMs = resolvePunchedMs();
+      if (punchedMs !== null && punchedMs > effectiveCutoffMs) {
+        punchedBySku.set(norm, (punchedBySku.get(norm) || 0) + qty);
+      }
+      continue;
+    }
+
+    // mode === 'ALL_ARCHIVE'
     if (effectiveCutoffMs !== null) {
-      const recMs = parseFlexibleDateTimeMs(rec.dateTime);
-      if (recMs !== null && recMs < effectiveCutoffMs) {
+      const punchedMs = resolvePunchedMs();
+      if (punchedMs !== null && punchedMs <= effectiveCutoffMs) {
+        continue;
+      }
+      if (punchedMs === null && recDateIso && cutoffDateIso && recDateIso < cutoffDateIso) {
         continue;
       }
     }
 
-    map.set(norm, (map.get(norm) || 0) + qty);
+    punchedBySku.set(norm, (punchedBySku.get(norm) || 0) + qty);
   }
+
+  // Combine unpunched + OBD-punched commitments.
+  // Once a demand created in minus gets OBD punched in SAP, SAP only bills physically
+  // available/produced stock — so cap OBD-punched deduction at opening physical FG
+  // so it NEVER leaves a stale negative (minus) balance after OBD!
+  const allSkus = new Set<string>([...unpunchedBySku.keys(), ...punchedBySku.keys()]);
+  allSkus.forEach((norm) => {
+    const unpunchedQty = unpunchedBySku.get(norm) || 0;
+    const rawPunchedQty = punchedBySku.get(norm) || 0;
+    const effectivePunchedQty = hasFgStockSnapshot
+      ? Math.min(rawPunchedQty, openingPhysicalBySku.get(norm) || 0)
+      : rawPunchedQty;
+    const total = unpunchedQty + effectivePunchedQty;
+    if (total > 0) {
+      map.set(norm, total);
+    }
+  });
+
   return map;
 }
 
@@ -4036,6 +4643,7 @@ export function createDemandFromRouteLines(params: {
   cleanedData: CleanedOrderRow[];
   archive: ArchiveRecord[];
   colorCounter: number;
+  demandDateIso?: string;
 }): {
   matrix: DemandMatrixData;
   archiveRecords: ArchiveRecord[];
@@ -4085,6 +4693,8 @@ export function createDemandFromRouteLines(params: {
         orderDate: cleanRef?.orderDate,
         distributionChannel: cleanRef?.distributionChannel,
         plantCode: normalizePlantCode(cleanRef?.plantCode) || undefined,
+        salesman: cleanRef?.salesman,
+        salesManager: cleanRef?.salesManager,
       };
       rowMap.set(orderKey, row);
       orderedRows.push(row);
@@ -4122,7 +4732,9 @@ export function createDemandFromRouteLines(params: {
 
   if (orderedRows.length === 0 || prodMap.size === 0) return null;
 
-  const now = new Date();
+  const { dateObj: now, isoString: effectiveDateIso } = resolveEffectiveDemandDateTime(
+    params.demandDateIso
+  );
   const demandId = buildUniqueDemandId(params.archive, vehNo, now);
   const usedCodes = new Set(
     params.archive.map((r) => (r.colorCode || '').trim().toUpperCase()).filter(Boolean)
@@ -4139,7 +4751,7 @@ export function createDemandFromRouteLines(params: {
     colorCode,
     vehicleNo: vehNo,
     route: params.routeLabel || 'ALL',
-    dateTime: now.toISOString(),
+    dateTime: effectiveDateIso,
     isMultiDemand: false,
     planChannel: orderedRows[0]?.channel || 'STANDARD',
     posCode: orderedRows.find((r) => r.posCode)?.posCode,
@@ -4161,7 +4773,7 @@ export function createDemandFromRouteLines(params: {
         archiveRecords.push({
           id: `${demandId}_rt_${idx}_${Math.random().toString(36).slice(2, 7)}`,
           demandId,
-          dateTime: now.toISOString(),
+          dateTime: effectiveDateIso,
           vehicleNo: row.vehicleNo,
           route: row.route,
           agNo: row.agNo,
@@ -4185,6 +4797,8 @@ export function createDemandFromRouteLines(params: {
           shortageReason: origPending > q ? 'Route Plan FG Shortage / Cap' : undefined,
           unitRate: row.unitRates?.[prod.key],
           rateUnit: row.rateUnits?.[prod.key],
+          salesman: row.salesman,
+          salesManager: row.salesManager,
         });
       }
     }
@@ -4257,6 +4871,7 @@ export function createDemandFromManualExcel(params: {
   cleanedData: CleanedOrderRow[];
   archive: ArchiveRecord[];
   colorCounter: number;
+  demandDateIso?: string;
 }): {
   matrix: DemandMatrixData;
   archiveRecords: ArchiveRecord[];
@@ -4285,7 +4900,9 @@ export function createDemandFromManualExcel(params: {
     }
   }
 
-  const now = new Date();
+  const { dateObj: now, isoString: effectiveDateIso } = resolveEffectiveDemandDateTime(
+    params.demandDateIso
+  );
   const demandId = buildUniqueDemandId(params.archive, vehNo, now);
   const usedCodes = new Set(
     params.archive.map((r) => (r.colorCode || '').trim().toUpperCase()).filter(Boolean)
@@ -4384,7 +5001,7 @@ export function createDemandFromManualExcel(params: {
     colorCode,
     vehicleNo: vehNo,
     route: resolvedRoute,
-    dateTime: now.toISOString(),
+    dateTime: effectiveDateIso,
     isMultiDemand: false,
     planChannel: params.channel,
     posCode: globalPos || undefined,
@@ -4402,7 +5019,7 @@ export function createDemandFromManualExcel(params: {
         archiveRecords.push({
           id: `${demandId}_mx_${seq}_${Math.random().toString(36).slice(2, 7)}`,
           demandId,
-          dateTime: now.toISOString(),
+          dateTime: effectiveDateIso,
           vehicleNo: row.vehicleNo || vehNo,
           route: row.route,
           agNo: row.agNo,
@@ -4417,7 +5034,7 @@ export function createDemandFromManualExcel(params: {
           sapObdNo: '',
           colorCode,
           channel: params.channel,
-          posCode: row.posCode || globalPos || undefined,
+          posCode: params.channel === 'POS' ? row.posCode || globalPos || undefined : undefined,
           isManual: true,
         });
       }
@@ -4474,7 +5091,8 @@ export function appendManualExcelToMatrix(params: {
   }));
 
   const defaultRoute = params.route.trim();
-  const globalPos = (params.posCode || params.matrix.posCode || '').trim().toUpperCase();
+  const globalPos =
+    params.channel === 'POS' ? (params.posCode || '').trim().toUpperCase() : '';
   let addedRows = 0;
   let addedQty = 0;
 
@@ -4510,7 +5128,8 @@ export function appendManualExcelToMatrix(params: {
     const agVal = srcRow.agNo.trim();
     const drVal = srcRow.drCode.trim().toUpperCase();
     const soVal = srcRow.salesOrder.trim().toUpperCase();
-    const rPos = srcRow.posCode.trim().toUpperCase() || globalPos;
+    const rPos =
+      params.channel === 'POS' ? srcRow.posCode.trim().toUpperCase() || globalPos : '';
     const partyVal =
       srcRow.partyName.trim() ||
       (agVal ? `Agency ${agVal}` : drVal ? drVal : `Row ${srcRow.sr || nextRows.length + 1}`);
@@ -4808,6 +5427,7 @@ export function collectAvailableOrderDatesForInput(params: {
   planMode?: QuickPlanMode;
   posCodeInput?: string;
   defaultBagWeightKg?: number;
+  preDemandOverrides?: Record<string, PreDemandLineOverride>;
 }): OrderDateOption[] {
   const routeFilter = (params.routeFilter || '').trim();
   const planMode: QuickPlanMode = params.planMode || 'ALL';
@@ -4826,6 +5446,7 @@ export function collectAvailableOrderDatesForInput(params: {
       dateIso: string;
       orders: Set<string>;
       totalBags: number;
+      rawTotalBags: number;
       totalKg: number;
       partyMap: Map<
         string,
@@ -4842,9 +5463,11 @@ export function collectAvailableOrderDatesForInput(params: {
   >();
 
   for (let seqIdx = 0; seqIdx < seqTokens.length; seqIdx++) {
-    const kRaw = seqTokens[seqIdx].trim().toUpperCase();
+    const tokenSpec = parseInlinePartyTokenSpec(seqTokens[seqIdx]);
+    const kRaw = tokenSpec.baseToken.trim().toUpperCase();
     const kClean = kRaw.replace(/[\s-]+/g, '');
     const kDigits = extractDigits(kRaw);
+    const inlineEvaluator = createInlineTokenEvaluator(tokenSpec);
 
     const tokenCandidates = params.cleanedData.filter((cleanRow) => {
       if (processedRowIds.has(cleanRow.id)) return false;
@@ -4893,6 +5516,22 @@ export function collectAvailableOrderDatesForInput(params: {
       }
       if (availPendingQty <= 0) continue;
 
+      const inlineRes = inlineEvaluator.evaluateRow(
+        availPendingQty,
+        prodCodeVal,
+        prodDescVal
+      );
+      if (!inlineRes.matched) continue;
+
+      const lineOverride = params.preDemandOverrides?.[cleanRow.id];
+      const isDeleted = Boolean(lineOverride?.deleted);
+      const isIncluded = !isDeleted && (lineOverride ? lineOverride.included : true);
+      const effectiveQty = isIncluded
+        ? lineOverride?.qty !== undefined
+          ? Math.max(0, Math.round(Number(lineOverride.qty) || 0))
+          : inlineRes.qty
+        : 0;
+
       const dateIso = normalizeDateIso(cleanRow.orderDate) || '__NO_DATE__';
       const { kg } = parseUnitWeightKg(prodDescVal, bagKg);
       let bucket = dateMap.get(dateIso);
@@ -4901,15 +5540,19 @@ export function collectAvailableOrderDatesForInput(params: {
           dateIso,
           orders: new Set<string>(),
           totalBags: 0,
+          rawTotalBags: 0,
           totalKg: 0,
           partyMap: new Map(),
         };
         dateMap.set(dateIso, bucket);
       }
-      if (soVal) bucket.orders.add(soVal);
-      else bucket.orders.add(cleanRow.id);
-      bucket.totalBags += availPendingQty;
-      bucket.totalKg += availPendingQty * kg;
+      if (effectiveQty > 0) {
+        if (soVal) bucket.orders.add(soVal);
+        else bucket.orders.add(cleanRow.id);
+      }
+      bucket.rawTotalBags += inlineRes.qty;
+      bucket.totalBags += effectiveQty;
+      bucket.totalKg += effectiveQty * kg;
 
       const pKey = `${drVal}|${posVal}|${partyVal}`;
       let pBucket = bucket.partyMap.get(pKey);
@@ -4924,10 +5567,12 @@ export function collectAvailableOrderDatesForInput(params: {
         };
         bucket.partyMap.set(pKey, pBucket);
       }
-      if (soVal) pBucket.orders.add(soVal);
-      else pBucket.orders.add(cleanRow.id);
-      pBucket.totalBags += availPendingQty;
-      pBucket.totalKg += availPendingQty * kg;
+      if (effectiveQty > 0) {
+        if (soVal) pBucket.orders.add(soVal);
+        else pBucket.orders.add(cleanRow.id);
+      }
+      pBucket.totalBags += effectiveQty;
+      pBucket.totalKg += effectiveQty * kg;
     }
   }
 
@@ -4942,6 +5587,7 @@ export function collectAvailableOrderDatesForInput(params: {
       label: b.dateIso === '__NO_DATE__' ? 'No Order Date' : formatDisplayDate(b.dateIso),
       orderCount: b.orders.size,
       totalBags: b.totalBags,
+      rawTotalBags: b.rawTotalBags,
       totalMt: Math.round((b.totalKg / 1000) * 100) / 100,
       partiesSummary: Array.from(b.partyMap.values()).map((p) => ({
         drCode: p.drCode,
@@ -4952,6 +5598,215 @@ export function collectAvailableOrderDatesForInput(params: {
         totalMt: Math.round((p.totalKg / 1000) * 100) / 100,
       })),
     }));
+}
+
+export function collectTokenOrderDateGroups(params: {
+  rawParties: string;
+  routeFilter: string;
+  cleanedData: CleanedOrderRow[];
+  archive: ArchiveRecord[];
+  planMode?: QuickPlanMode;
+  posCodeInput?: string;
+  defaultBagWeightKg?: number;
+  preDemandOverrides?: Record<string, PreDemandLineOverride>;
+}): QuickInputTokenOrderDateGroup[] {
+  const routeFilter = (params.routeFilter || '').trim();
+  const planMode: QuickPlanMode = params.planMode || 'ALL';
+  const cleanPosInput = (params.posCodeInput || '').trim().toUpperCase();
+  const rawSeqTokens = tokenizeInSequence(params.rawParties);
+  const seqTokens =
+    rawSeqTokens.length > 0 ? rawSeqTokens : cleanPosInput ? [cleanPosInput] : [];
+  if (seqTokens.length === 0) return [];
+
+  const bagKg = params.defaultBagWeightKg || 50;
+  const alreadyPlanned = buildPlannedQtyMap(params.archive);
+  const processedRowIds = new Set<string>();
+  const groups: QuickInputTokenOrderDateGroup[] = [];
+  const seenKeys = new Set<string>();
+
+  for (let seqIdx = 0; seqIdx < seqTokens.length; seqIdx++) {
+    const tokenSpec = parseInlinePartyTokenSpec(seqTokens[seqIdx]);
+    const kRaw = tokenSpec.baseToken.trim().toUpperCase();
+    const kClean = kRaw.replace(/[\s-]+/g, '');
+    if (!kClean || seenKeys.has(kClean)) continue;
+    const kDigits = extractDigits(kRaw);
+    const inlineEvaluator = createInlineTokenEvaluator(tokenSpec);
+
+    const tokenCandidates = params.cleanedData.filter((cleanRow) => {
+      if (processedRowIds.has(cleanRow.id)) return false;
+      const rawOpenQty = Number(cleanRow.openQuantity) || 0;
+      if (rawOpenQty <= 0) return false;
+      if (!routeMatches(cleanRow.route, routeFilter)) return false;
+      return matchesPartyTokenForPlanMode(cleanRow, kRaw, kClean, kDigits, planMode);
+    });
+    const posModeOnlyPos =
+      planMode === 'POS' &&
+      !cleanPosInput &&
+      tokenCandidates.some((r) => isPosOrderRow(r));
+    const filteredCandidates = posModeOnlyPos
+      ? tokenCandidates.filter((r) => isPosOrderRow(r))
+      : tokenCandidates;
+
+    const dateMap = new Map<
+      string,
+      {
+        dateIso: string;
+        orders: Set<string>;
+        totalBags: number;
+        rawTotalBags: number;
+        totalKg: number;
+        partyMap: Map<
+          string,
+          {
+            drCode: string;
+            posCode?: string;
+            partyName: string;
+            orders: Set<string>;
+            totalBags: number;
+            totalKg: number;
+          }
+        >;
+      }
+    >();
+    let firstPartyName = '';
+    let groupTotalBags = 0;
+    let groupRawTotalBags = 0;
+    let groupHasPos = kClean.startsWith('POS');
+
+    for (const cleanRow of filteredCandidates) {
+      if (processedRowIds.has(cleanRow.id)) continue;
+      processedRowIds.add(cleanRow.id);
+      const rawOpenQty = Number(cleanRow.openQuantity) || 0;
+      if (rawOpenQty <= 0) continue;
+
+      const drVal = (cleanRow.drCode || '').trim().toUpperCase();
+      const agencyVal = (cleanRow.agency || '').trim().toUpperCase();
+      const soVal = (cleanRow.salesOrder || '').trim().toUpperCase();
+      const posVal = (cleanRow.posCode || '').trim().toUpperCase();
+      const partyVal = (cleanRow.partyName || '').trim();
+      const prodCodeVal = (cleanRow.productCode || '').trim();
+      const prodDescVal = (cleanRow.productDescription || '').trim() || prodCodeVal;
+
+      const planCheckKey = buildOrderPlanKey(
+        drVal,
+        soVal,
+        prodCodeVal,
+        agencyVal,
+        posVal,
+        partyVal
+      );
+      const alreadyQty = planCheckKey ? alreadyPlanned.get(planCheckKey) || 0 : 0;
+      let availPendingQty = 0;
+      if (alreadyQty >= rawOpenQty) {
+        if (planCheckKey) alreadyPlanned.set(planCheckKey, alreadyQty - rawOpenQty);
+      } else {
+        availPendingQty = rawOpenQty - alreadyQty;
+        if (planCheckKey) alreadyPlanned.set(planCheckKey, 0);
+      }
+      if (availPendingQty <= 0) continue;
+
+      const inlineRes = inlineEvaluator.evaluateRow(
+        availPendingQty,
+        prodCodeVal,
+        prodDescVal
+      );
+      if (!inlineRes.matched) continue;
+
+      const lineOverride = params.preDemandOverrides?.[cleanRow.id];
+      const isDeleted = Boolean(lineOverride?.deleted);
+      const isIncluded = !isDeleted && (lineOverride ? lineOverride.included : true);
+      const effectiveQty = isIncluded
+        ? lineOverride?.qty !== undefined
+          ? Math.max(0, Math.round(Number(lineOverride.qty) || 0))
+          : inlineRes.qty
+        : 0;
+
+      if (!firstPartyName && partyVal) firstPartyName = partyVal;
+      if (isPosOrderRow(cleanRow)) groupHasPos = true;
+      groupRawTotalBags += inlineRes.qty;
+      groupTotalBags += effectiveQty;
+
+      const dateIso = normalizeDateIso(cleanRow.orderDate) || '__NO_DATE__';
+      const { kg } = parseUnitWeightKg(prodDescVal, bagKg);
+      let bucket = dateMap.get(dateIso);
+      if (!bucket) {
+        bucket = {
+          dateIso,
+          orders: new Set<string>(),
+          totalBags: 0,
+          rawTotalBags: 0,
+          totalKg: 0,
+          partyMap: new Map(),
+        };
+        dateMap.set(dateIso, bucket);
+      }
+      if (effectiveQty > 0) {
+        if (soVal) bucket.orders.add(soVal);
+        else bucket.orders.add(cleanRow.id);
+      }
+      bucket.rawTotalBags += inlineRes.qty;
+      bucket.totalBags += effectiveQty;
+      bucket.totalKg += effectiveQty * kg;
+
+      const pKey = `${drVal}|${posVal}|${partyVal}`;
+      let pBucket = bucket.partyMap.get(pKey);
+      if (!pBucket) {
+        pBucket = {
+          drCode: drVal || agencyVal || '-',
+          posCode: posVal || undefined,
+          partyName: partyVal || drVal || 'Party',
+          orders: new Set<string>(),
+          totalBags: 0,
+          totalKg: 0,
+        };
+        bucket.partyMap.set(pKey, pBucket);
+      }
+      if (effectiveQty > 0) {
+        if (soVal) pBucket.orders.add(soVal);
+        else pBucket.orders.add(cleanRow.id);
+      }
+      pBucket.totalBags += effectiveQty;
+      pBucket.totalKg += effectiveQty * kg;
+    }
+
+    if (dateMap.size === 0) continue;
+    seenKeys.add(kClean);
+
+    const dates: OrderDateOption[] = Array.from(dateMap.values())
+      .sort((a, b) => {
+        if (a.dateIso === '__NO_DATE__') return 1;
+        if (b.dateIso === '__NO_DATE__') return -1;
+        return a.dateIso.localeCompare(b.dateIso);
+      })
+      .map((b) => ({
+        dateIso: b.dateIso,
+        label: b.dateIso === '__NO_DATE__' ? 'No Order Date' : formatDisplayDate(b.dateIso),
+        orderCount: b.orders.size,
+        totalBags: b.totalBags,
+        rawTotalBags: b.rawTotalBags,
+        totalMt: Math.round((b.totalKg / 1000) * 100) / 100,
+        partiesSummary: Array.from(b.partyMap.values()).map((p) => ({
+          drCode: p.drCode,
+          posCode: p.posCode,
+          partyName: p.partyName,
+          orderCount: p.orders.size,
+          totalBags: p.totalBags,
+          totalMt: Math.round((p.totalKg / 1000) * 100) / 100,
+        })),
+      }));
+
+    groups.push({
+      tokenKey: kClean,
+      rawToken: kRaw,
+      displayLabel: firstPartyName ? `${kRaw} · ${firstPartyName}` : kRaw,
+      isPos: groupHasPos,
+      dates,
+      totalBags: groupTotalBags,
+      rawTotalBags: groupRawTotalBags,
+    });
+  }
+
+  return groups;
 }
 
 export function previewQuickInputDemand(params: {
@@ -4965,7 +5820,9 @@ export function previewQuickInputDemand(params: {
   planMode?: QuickPlanMode;
   posCodeInput?: string;
   orderDateFilter?: string[];
+  tokenOrderDates?: Record<string, string[]>;
   defaultBagWeightKg?: number;
+  preDemandOverrides?: Record<string, PreDemandLineOverride>;
 }): QuickInputPreviewResult {
   const routeFilter = (params.routeFilter || '').trim();
   const planMode: QuickPlanMode = params.planMode || 'ALL';
@@ -4985,6 +5842,7 @@ export function previewQuickInputDemand(params: {
       variantBreakdown: [],
       shortVariantCount: 0,
       totalShortQty: 0,
+      orderLines: [],
     };
   }
 
@@ -4993,12 +5851,24 @@ export function previewQuickInputDemand(params: {
       ? new Set(params.orderDateFilter.map((d) => d.trim()).filter(Boolean))
       : null;
 
+  const tokenDateSets = new Map<string, Set<string>>();
+  if (params.tokenOrderDates) {
+    for (const [tk, list] of Object.entries(params.tokenOrderDates)) {
+      const normK = tk.trim().toUpperCase().replace(/[\s-]+/g, '');
+      const cleanList = Array.isArray(list) ? list.map((x) => x.trim()).filter(Boolean) : [];
+      if (normK && cleanList.length > 0) {
+        tokenDateSets.set(normK, new Set(cleanList));
+      }
+    }
+  }
+
   const bagWeightKg = params.defaultBagWeightKg || 50;
   const fgMode: FgDeductionMode = params.fgDeductionMode || 'UNPUNCHED';
   const alreadyPlanned = buildPlannedQtyMap(params.archive);
   const processedRowIds = new Set<string>();
   const partyKeys = new Set<string>();
   const unmatchedTokens: string[] = [];
+  const orderLines: QuickInputPreviewOrderLine[] = [];
 
   const variantAgg = new Map<
     string,
@@ -5012,22 +5882,36 @@ export function previewQuickInputDemand(params: {
   let totalKg = 0;
 
   for (let seqIdx = 0; seqIdx < seqTokens.length; seqIdx++) {
-    const kRaw = seqTokens[seqIdx].trim().toUpperCase();
+    const tokenSpec = parseInlinePartyTokenSpec(seqTokens[seqIdx]);
+    const kRaw = tokenSpec.baseToken.trim().toUpperCase();
     const kClean = kRaw.replace(/[\s-]+/g, '');
     const kDigits = extractDigits(kRaw);
+    const inlineEvaluator = createInlineTokenEvaluator(tokenSpec);
     let tokenMatchedAny = false;
 
-    const tokenCandidates = params.cleanedData.filter((cleanRow) => {
+    const tokenBaseCandidates = params.cleanedData.filter((cleanRow) => {
       if (processedRowIds.has(cleanRow.id)) return false;
       const rawOpenQty = Number(cleanRow.openQuantity) || 0;
       if (rawOpenQty <= 0) return false;
       if (!routeMatches(cleanRow.route, routeFilter)) return false;
-      if (dateFilterSet) {
-        const rowDateKey = normalizeDateIso(cleanRow.orderDate) || '__NO_DATE__';
-        if (!dateFilterSet.has(rowDateKey)) return false;
-      }
       return matchesPartyTokenForPlanMode(cleanRow, kRaw, kClean, kDigits, planMode);
     });
+    const perTokenDateSet = tokenDateSets.get(kClean);
+    const effectiveTokenDateSet = perTokenDateSet
+      ? perTokenDateSet
+      : dateFilterSet &&
+        tokenBaseCandidates.some((cleanRow) => {
+          const rowDateKey = normalizeDateIso(cleanRow.orderDate) || '__NO_DATE__';
+          return dateFilterSet.has(rowDateKey);
+        })
+      ? dateFilterSet
+      : null;
+    const tokenCandidates = effectiveTokenDateSet
+      ? tokenBaseCandidates.filter((cleanRow) => {
+          const rowDateKey = normalizeDateIso(cleanRow.orderDate) || '__NO_DATE__';
+          return effectiveTokenDateSet.has(rowDateKey);
+        })
+      : tokenBaseCandidates;
     const posModeOnlyPos =
       planMode === 'POS' &&
       !cleanPosInput &&
@@ -5072,32 +5956,98 @@ export function previewQuickInputDemand(params: {
         }
 
         if (availPendingQty > 0) {
-          matchedOrderLines += 1;
-          totalQty += availPendingQty;
+          const inlineRes = inlineEvaluator.evaluateRow(
+            availPendingQty,
+            prodCodeVal,
+            prodDescVal
+          );
+          if (!inlineRes.matched) {
+            continue;
+          }
+          const lineOverride = params.preDemandOverrides?.[cleanRow.id];
+          const isDeleted = Boolean(lineOverride?.deleted);
+          const isIncluded = !isDeleted && (lineOverride ? lineOverride.included : true);
+          const effectiveQty = isIncluded
+            ? lineOverride?.qty !== undefined
+              ? Math.max(0, Math.round(Number(lineOverride.qty) || 0))
+              : inlineRes.qty
+            : 0;
           const ag = extractAgency(agencyVal, partyVal);
-          partyKeys.add(drVal || ag || partyVal);
           const { kg } = parseUnitWeightKg(prodDescVal, bagWeightKg);
-          totalKg += availPendingQty * kg;
-
-          const normSku = normalizeSkuKey(prodCodeVal);
-          const prev = variantAgg.get(normSku);
-          if (!prev) {
-            variantAgg.set(normSku, {
-              materialCode: prodCodeVal,
-              productDescription: prodDescVal,
-              unitWeightKg: kg,
-              demandQty: availPendingQty,
-            });
-          } else {
-            prev.demandQty += availPendingQty;
-          }
           const cleanPlant = normalizePlantCode(cleanRow.plantCode);
-          if (cleanPlant) {
-            plantQtyMap.set(cleanPlant, (plantQtyMap.get(cleanPlant) || 0) + availPendingQty);
-          }
           const cleanDist = (cleanRow.distributionChannel || '').trim().toUpperCase();
-          if (cleanDist) {
-            distQtyMap.set(cleanDist, (distQtyMap.get(cleanDist) || 0) + availPendingQty);
+          const rowIsPos = isPosOrderRow(cleanRow);
+          const isExplicitPosToken =
+            /^POS[\s\-_]*[A-Z0-9]*$/i.test(kClean) && kClean.startsWith('POS');
+          const cleanPosNoSpace = cleanPosInput.replace(/[\s-]+/g, '');
+          const matchesCleanPosInput =
+            Boolean(cleanPosNoSpace) &&
+            (posVal.replace(/[\s-]+/g, '') === cleanPosNoSpace ||
+              drVal.replace(/[\s-]+/g, '') === cleanPosNoSpace ||
+              kClean === cleanPosNoSpace);
+          const rowChannel: DispatchChannel = rowIsPos
+            ? 'POS'
+            : isExplicitPosToken
+            ? 'POS'
+            : cleanRow.channel && cleanRow.channel !== 'POS'
+            ? cleanRow.channel
+            : planMode !== 'ALL' && planMode !== 'POS'
+            ? planMode
+            : cleanRow.channel ||
+              (planMode === 'POS' && matchesCleanPosInput ? 'POS' : 'STANDARD');
+          const rowPos =
+            rowChannel === 'POS'
+              ? posVal || (matchesCleanPosInput ? cleanPosInput : '')
+              : '';
+
+          orderLines.push({
+            lineId: cleanRow.id,
+            seqIdx: seqIdx + 1,
+            token: seqTokens[seqIdx],
+            drCode: drVal,
+            agNo: ag,
+            posCode: rowPos || undefined,
+            partyName: partyVal,
+            route: (cleanRow.route || '').trim(),
+            salesOrder: soVal,
+            lineItemNo: cleanRow.lineItemNo?.trim() || undefined,
+            orderDate: cleanRow.orderDate,
+            plantCode: cleanPlant || undefined,
+            distributionChannel: cleanDist || undefined,
+            materialCode: prodCodeVal,
+            productDescription: prodDescVal,
+            unitWeightKg: kg,
+            maxAvailQty: availPendingQty,
+            effectiveQty,
+            included: isIncluded && effectiveQty > 0,
+            deleted: isDeleted,
+            channel: rowChannel,
+          });
+
+          if (isIncluded && effectiveQty > 0) {
+            matchedOrderLines += 1;
+            totalQty += effectiveQty;
+            partyKeys.add(drVal || ag || partyVal);
+            totalKg += effectiveQty * kg;
+
+            const normSku = normalizeSkuKey(prodCodeVal);
+            const prev = variantAgg.get(normSku);
+            if (!prev) {
+              variantAgg.set(normSku, {
+                materialCode: prodCodeVal,
+                productDescription: prodDescVal,
+                unitWeightKg: kg,
+                demandQty: effectiveQty,
+              });
+            } else {
+              prev.demandQty += effectiveQty;
+            }
+            if (cleanPlant) {
+              plantQtyMap.set(cleanPlant, (plantQtyMap.get(cleanPlant) || 0) + effectiveQty);
+            }
+            if (cleanDist) {
+              distQtyMap.set(cleanDist, (distQtyMap.get(cleanDist) || 0) + effectiveQty);
+            }
           }
         }
       }
@@ -5120,8 +6070,9 @@ export function previewQuickInputDemand(params: {
       const skuFound = hasFgMaster && (byExactCode.has(codeUp) || byNormalizedCode.has(normSku));
       const fgTotalStock = hasFgMaster ? (skuFound ? byNormalizedCode.get(normSku) ?? 0 : 0) : null;
       const fgCommittedOther = committedBySku.get(normSku) || 0;
+      const fgNetBalance = fgTotalStock === null ? null : fgTotalStock - fgCommittedOther;
       const fgAvailableForDemand =
-        fgTotalStock === null ? null : Math.max(0, fgTotalStock - fgCommittedOther);
+        fgNetBalance === null ? null : Math.max(0, fgNetBalance);
       const shortageQty =
         fgAvailableForDemand === null ? 0 : Math.max(0, v.demandQty - fgAvailableForDemand);
 
@@ -5133,6 +6084,7 @@ export function previewQuickInputDemand(params: {
         fgTotalStock,
         fgCommittedOther,
         fgAvailableForDemand,
+        fgNetBalance,
         shortageQty,
         isShort: fgAvailableForDemand !== null && shortageQty > 0,
       };
@@ -5161,6 +6113,7 @@ export function previewQuickInputDemand(params: {
     totalShortQty,
     plantBreakdown,
     distChannelBreakdown,
+    orderLines,
   };
 }
 
@@ -5219,14 +6172,26 @@ export function computeMatrixVariantShortages(params: {
     }
   }
 
+  const isMatrixPunched =
+    !params.matrix.isMultiDemand &&
+    params.archive.some(
+      (r) =>
+        r.demandId.trim().toUpperCase() === params.matrix!.demandId.trim().toUpperCase() &&
+        (Boolean((r.sapObdNo || '').trim()) ||
+          (r.status || '').trim().toUpperCase().includes('PUNCHED'))
+    );
+
   return Array.from(prodTotals.entries())
     .map(([normSku, v]) => {
       const codeUp = v.materialCode.trim().toUpperCase();
       const found = byExactCode.has(codeUp) || byNormalizedCode.has(normSku);
       const fgTotalStock = found ? byNormalizedCode.get(normSku) ?? 0 : 0;
       const otherCommitted = committedOther.get(normSku) || 0;
-      const fgAvailableForDemand = Math.max(0, fgTotalStock - otherCommitted);
-      const shortageQty = Math.max(0, v.demandQty - fgAvailableForDemand);
+      const fgNetBalance = fgTotalStock - otherCommitted;
+      const fgAvailableForDemand = Math.max(0, fgNetBalance);
+      // Once OBD is punched for this demand, active minus/shortage is cleared;
+      // historical creation-time shortage identity is displayed from demandMeta.createdShortVariants.
+      const shortageQty = isMatrixPunched ? 0 : Math.max(0, v.demandQty - fgAvailableForDemand);
       const { kg } = parseUnitWeightKg(v.productDescription, bagWeightKg);
       return {
         materialCode: v.materialCode,
@@ -5236,11 +6201,82 @@ export function computeMatrixVariantShortages(params: {
         fgTotalStock,
         fgCommittedOther: otherCommitted,
         fgAvailableForDemand,
+        fgNetBalance,
         shortageQty,
-        isShort: shortageQty > 0,
+        isShort: !isMatrixPunched && shortageQty > 0,
       };
     })
     .sort((a, b) => b.shortageQty - a.shortageQty || b.demandQty - a.demandQty);
+}
+
+/**
+ * Captures the permanent identity of variants that were SHORT (minus) at the time
+ * a demand was created (or right before OBD is punched), so even after OBD clears
+ * the active minus balance, the demand retains which variants were originally short.
+ */
+export function computeCreatedShortVariantsSnapshot(params: {
+  records: ArchiveRecord[];
+  fgStock: FgStockItem[];
+  archive: ArchiveRecord[];
+  excludeDemandId?: string;
+  fgDeductionMode?: FgDeductionMode;
+  fgBaselineAt?: string;
+}): CreatedShortVariantSnapshot[] {
+  if (!params.records.length || !params.fgStock.length) return [];
+  const fgMode: FgDeductionMode = params.fgDeductionMode || 'UNPUNCHED';
+  const { byExactCode, byNormalizedCode } = buildFgStockMaps(params.fgStock);
+  const committedOther = buildCommittedFgBySku(
+    params.archive,
+    fgMode,
+    params.excludeDemandId,
+    {
+      fgStock: params.fgStock,
+      fgBaselineAt: params.fgBaselineAt,
+    }
+  );
+
+  const bySku = new Map<
+    string,
+    { materialCode: string; productDescription: string; demandQty: number }
+  >();
+  for (const r of params.records) {
+    const qty = Math.max(0, Number(r.qty) || 0);
+    if (qty <= 0) continue;
+    const norm = normalizeSkuKey(r.materialCode || '');
+    if (!norm) continue;
+    const prev = bySku.get(norm);
+    if (!prev) {
+      bySku.set(norm, {
+        materialCode: r.materialCode,
+        productDescription: r.productDescription || r.materialCode,
+        demandQty: qty,
+      });
+    } else {
+      prev.demandQty += qty;
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const shortList: CreatedShortVariantSnapshot[] = [];
+  bySku.forEach((v, normSku) => {
+    const codeUp = v.materialCode.trim().toUpperCase();
+    const found = byExactCode.has(codeUp) || byNormalizedCode.has(normSku);
+    const fgTotalStock = found ? byNormalizedCode.get(normSku) ?? 0 : 0;
+    const otherCommitted = committedOther.get(normSku) || 0;
+    const availQty = Math.max(0, fgTotalStock - otherCommitted);
+    const shortQty = Math.max(0, v.demandQty - availQty);
+    if (shortQty > 0) {
+      shortList.push({
+        materialCode: v.materialCode,
+        productDescription: v.productDescription,
+        demandQty: v.demandQty,
+        availQty,
+        shortQty,
+        recordedAt: nowIso,
+      });
+    }
+  });
+  return shortList.sort((a, b) => b.shortQty - a.shortQty || b.demandQty - a.demandQty);
 }
 
 /* =========================================================
@@ -5829,7 +6865,11 @@ export function buildSapVl01nGridText(
         [
           row.salesOrder || '',
           row.lineItemNos?.[prod.key] || '',
-          row.distributionChannel || formatDispatchChannelLabel(row.channel || matrix.planChannel, row.posCode || matrix.posCode),
+          row.distributionChannel ||
+            formatDispatchChannelLabel(
+              row.channel || (matrix.planChannel !== 'POS' ? matrix.planChannel : 'STANDARD'),
+              row.channel === 'POS' ? row.posCode : undefined
+            ),
           row.plantCodes?.[prod.key] || row.plantCode || '',
           prod.materialCode || '',
           String(q),
@@ -5999,7 +7039,8 @@ export function diagnoseQuickInputTokens(params: {
   const results: QuickInputTokenDiagnostic[] = [];
 
   for (const rawTok of seqTokens) {
-    const kRaw = rawTok.trim().toUpperCase();
+    const tokenSpec = parseInlinePartyTokenSpec(rawTok);
+    const kRaw = tokenSpec.baseToken.trim().toUpperCase();
     const kClean = kRaw.replace(/[\s-]+/g, '');
     const kDigits = extractDigits(kRaw);
 

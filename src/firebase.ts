@@ -401,6 +401,46 @@ export async function signOutUser(): Promise<void> {
   await signOut(auth);
 }
 
+async function probeFirestoreConfigReachable(): Promise<'reachable' | 'misconfigured' | 'network_error'> {
+  if (typeof fetch !== 'function') return 'network_error';
+  if (!FIREBASE_PROJECT_ID || !FIREBASE_DATABASE_ID || !firebaseConfig.apiKey) {
+    return 'misconfigured';
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 5000) : null;
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(
+      FIREBASE_DATABASE_ID
+    )}/documents/appSettings/authPolicy?key=${encodeURIComponent(firebaseConfig.apiKey)}`;
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller ? controller.signal : undefined,
+    });
+    if (res.status === 200 || res.status === 401 || res.status === 403) {
+      return 'reachable';
+    }
+    if (res.status === 400 || res.status === 404) {
+      const body = await res.text().catch(() => '');
+      if (
+        body.toLowerCase().includes('database') ||
+        body.toLowerCase().includes('project') ||
+        body.toLowerCase().includes('api key')
+      ) {
+        return 'misconfigured';
+      }
+      return 'reachable';
+    }
+    return 'network_error';
+  } catch {
+    return 'network_error';
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function testConnection(attempt = 0): Promise<void> {
   if (typeof window !== 'undefined' && window.location.protocol === 'file:') {
     return;
@@ -420,6 +460,16 @@ async function testConnection(attempt = 0): Promise<void> {
     }
     return;
   }
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') {
+        document.removeEventListener('visibilitychange', onVisible);
+        void testConnection(attempt);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return;
+  }
 
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
@@ -434,7 +484,12 @@ async function testConnection(attempt = 0): Promise<void> {
         return testConnection(attempt + 1);
       }
       if (typeof navigator === 'undefined' || navigator.onLine) {
-        console.error('Please check your Firebase configuration.');
+        const restStatus = await probeFirestoreConfigReachable();
+        if (restStatus === 'misconfigured') {
+          console.error('Please check your Firebase configuration.');
+        } else if (restStatus === 'reachable') {
+          await enableNetwork(db).catch(() => {});
+        }
       }
     }
   }

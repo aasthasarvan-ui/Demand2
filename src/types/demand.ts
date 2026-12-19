@@ -7,12 +7,14 @@ export type SheetTabId =
   | 'all_merged'
   | 'all_individual'
   | 'sap_punch'
+  | 'vl06o_reco'
   | 'product_tally'
   | 'demand_archive'
   | 'daily_summary'
   | 'remaining_balance'
   | 'partial_materials'
   | 'dispatch_register'
+  | 'ops_radar'
   | 'loading_floor'
   | 'loading_sequence'
   | 'freight_ledger'
@@ -161,6 +163,8 @@ export interface CleanedOrderRow {
   rateUnit?: 'BAG' | 'MT';
   overdueDays?: number;
   overdueAmount?: number;
+  salesman?: string;
+  salesManager?: string;
 }
 
 export type DemandStatus = 'Planned' | 'SAP Punch Ready' | 'SAP Punched' | 'DEDUCTED';
@@ -182,6 +186,8 @@ export interface ArchiveRecord {
   qty: number;
   status: DemandStatus | string;
   sapObdNo: string;
+  obdDateIso?: string;
+  obdPunchedAt?: string;
   colorCode: string;
   deducted?: boolean;
   channel?: DispatchChannel;
@@ -196,6 +202,8 @@ export interface ArchiveRecord {
   pendingBatchLabel?: string;
   unitRate?: number;
   rateUnit?: 'BAG' | 'MT';
+  salesman?: string;
+  salesManager?: string;
 }
 
 export interface PendingUploadBatch {
@@ -270,6 +278,29 @@ export interface DemandLogisticsMeta {
   carryForwardReason?: string;
   clearedDateIso?: string;
   clearedIntoDemandId?: string;
+  // POD & Transit Shortage / Return Tracking
+  podStatus?: PodStatus;
+  podReceivedAt?: string;
+  podShortageBags?: number;
+  podReturnBags?: number;
+  podNote?: string;
+  // Transporter Billing: TDS & Payment Ref / UTR
+  freightTdsPct?: number;
+  freightTdsAmount?: number;
+  freightPaidAmount?: number;
+  paymentUtrNo?: string;
+  paymentDateIso?: string;
+  // Permanent identity of variants that were SHORT (minus) when this demand was created
+  createdShortVariants?: CreatedShortVariantSnapshot[];
+}
+
+export interface CreatedShortVariantSnapshot {
+  materialCode: string;
+  productDescription: string;
+  demandQty: number;
+  availQty: number;
+  shortQty: number;
+  recordedAt: string;
 }
 
 export interface MatrixWeightSummary {
@@ -332,6 +363,8 @@ export interface DemandMatrixRow {
   originalQuantities?: Record<string, number>;
   unitRates?: Record<string, number>;
   rateUnits?: Record<string, 'BAG' | 'MT'>;
+  salesman?: string;
+  salesManager?: string;
 }
 
 export interface DemandMatrixData {
@@ -392,6 +425,8 @@ export interface RowWiseDemandLine {
   channel?: DispatchChannel;
   posCode?: string;
   isManual?: boolean;
+  salesman?: string;
+  salesManager?: string;
 }
 
 export interface VehicleSummaryRow {
@@ -526,12 +561,43 @@ export interface VariantShortageInfo {
   fgProducedToday?: number;
   fgCommittedOther: number;
   fgAvailableForDemand: number | null;
+  fgNetBalance?: number | null;
   shortageQty: number;
   isShort: boolean;
   pipelineQty?: number;
   pipelineNextEta?: string;
   coveredByPipelineQty?: number;
   trueNetDeficitQty?: number;
+}
+
+export interface PreDemandLineOverride {
+  included: boolean;
+  qty?: number;
+  deleted?: boolean;
+}
+
+export interface QuickInputPreviewOrderLine {
+  lineId: string;
+  seqIdx: number;
+  token: string;
+  drCode: string;
+  agNo: string;
+  posCode?: string;
+  partyName: string;
+  route: string;
+  salesOrder: string;
+  lineItemNo?: string;
+  orderDate?: string;
+  plantCode?: string;
+  distributionChannel?: string;
+  materialCode: string;
+  productDescription: string;
+  unitWeightKg: number;
+  maxAvailQty: number;
+  effectiveQty: number;
+  included: boolean;
+  deleted?: boolean;
+  channel: DispatchChannel;
 }
 
 export interface QuickInputPreviewResult {
@@ -546,6 +612,7 @@ export interface QuickInputPreviewResult {
   totalShortQty: number;
   plantBreakdown?: Array<{ plantCode: string; qty: number }>;
   distChannelBreakdown?: Array<{ distChannel: string; qty: number }>;
+  orderLines?: QuickInputPreviewOrderLine[];
 }
 
 export type QuickInputTokenStatus =
@@ -762,6 +829,13 @@ export interface VehicleDirectoryEntry {
   maxBags: number;
   freightRate: number;
   freightMode: 'FIXED' | 'PER_MT' | 'PER_BAG';
+  isBlacklisted?: boolean;
+  holdReason?: string;
+  rcExpiryIso?: string;
+  insuranceExpiryIso?: string;
+  fitnessExpiryIso?: string;
+  permitExpiryIso?: string;
+  driverLicenseExpiryIso?: string;
 }
 
 export interface PartyRouteMasterEntry {
@@ -775,6 +849,8 @@ export interface PartyRouteMasterEntry {
   defaultVehicleNo: string;
   status: AgencyRuleStatus;
   creditNote: string;
+  salesman?: string;
+  salesManager?: string;
   updatedAt: string;
 }
 
@@ -1038,6 +1114,7 @@ export interface WorkspaceOpsConfig {
   billingSkuRates?: Record<string, BillingSkuRateEntry>;
   partyBillingDetails?: Record<string, PartyBillingDetailEntry>;
   customBuilder?: CustomBuilderConfig;
+  routeRateCards?: RouteFreightRateCard[];
 }
 
 export type CustomDemandFieldType = 'text' | 'number' | 'date' | 'select' | 'checkbox';
@@ -1199,12 +1276,48 @@ export interface SapBillingExcelLine {
   productDescription: string;
   billedQty: number;
   vehicleNo: string;
+  partyName?: string;
+  route?: string;
+  docDateIso?: string;
+  plantCode?: string;
+  agNo?: string;
+  posCode?: string;
+  distributionChannel?: string;
   /** Optional SAP Delivery Item / POSNR (used to avoid double-counting main item 10 + batch split 900001) */
   itemNo?: string;
   /** Optional Billing / Goods Movement status token (e.g. A, B, C, Cancelled, Billed) */
   statusFlag?: string;
   /** Optional map of column index -> parsed numeric value so user can switch qty column without re-uploading */
   numericByCol?: Record<number, number>;
+  salesman?: string;
+  salesManager?: string;
+}
+
+export interface SapUnmatchedDemandGroup {
+  groupKey: string;
+  vehicleNo: string;
+  route: string;
+  obdNos: string[];
+  docDateIso: string;
+  tripIndex?: number;
+  tripLabel?: string;
+  rows: SapBillingExcelLine[];
+  totalBags: number;
+  totalMt: number;
+  partyPreview: string;
+  hasFg500014N: boolean;
+  /** When an earlier demand on the same vehicle already contains these agencies, suggest merging instead of creating a duplicate demand */
+  existingMatchDemand?: {
+    demandId: string;
+    vehicleNo: string;
+    colorCode: string;
+    dateIso: string;
+    existingBags: number;
+    matchedAgencyCount: number;
+    totalGroupAgencies: number;
+    existingObdNo: string;
+    matchReason: string;
+  };
 }
 
 export interface SapBillingColumnOption {
@@ -1213,23 +1326,47 @@ export interface SapBillingColumnOption {
   sampleTotal: number;
 }
 
+export interface SapBillingMatchedLineObd {
+  salesOrder: string;
+  drCode: string;
+  materialCode: string;
+  obdNo: string;
+  obdDateIso?: string;
+  plantCode?: string;
+}
+
+export interface SapBillingPlantSyncItem {
+  demandId?: string;
+  salesOrder?: string;
+  drCode?: string;
+  materialCode?: string;
+  plantCode: string;
+}
+
 export interface SapBillingDemandMatch {
   demandId: string;
+  demandDateIso?: string;
   vehicleNo: string;
   colorCode: string;
   route: string;
   currentStatus: string;
   existingObdNo: string;
   suggestedObdNos: string[];
+  suggestedObdDateIso?: string;
   matchedLines: number;
   totalLines: number;
   plannedQty: number;
   sapBilledQty: number;
   hasMismatch: boolean;
+  needsObdUpdate?: boolean;
+  isFromBackup?: boolean;
+  /** Per-line OBD mapping so partial/staggered billing only marks matched agencies and leaves unbilled agencies open for later OBDs */
+  matchedLineObds?: SapBillingMatchedLineObd[];
 }
 
 export interface SapBillingQtyMismatch {
   demandId: string;
+  demandDateIso?: string;
   vehicleNo: string;
   colorCode: string;
   salesOrder: string;
@@ -1241,8 +1378,188 @@ export interface SapBillingQtyMismatch {
   sapBilledQty: number;
   diffQty: number;
   obdNo: string;
+  plantCode?: string;
+  isFromBackup?: boolean;
+  isExtraUnplanned?: boolean;
   /** Excel row numbers & qty trace showing how SAP Billed Qty was summed */
   matchedRowDetails?: string;
+}
+
+export type SapBillingRecoCategory =
+  | 'TODAY_OBD_TODAY'
+  | 'CARRY_FWD_OBD_TODAY'
+  | 'CARRY_FWD_NEXT_DAY'
+  | 'OLDER_OBD_EARLIER'
+  | 'OLDER_STILL_OPEN'
+  | 'SAP_OBD_ABSENT_IN_FILE';
+
+export interface SapBillingDateDemandRow {
+  demandId: string;
+  demandDateIso: string;
+  obdDateIso?: string;
+  recoCategory?: SapBillingRecoCategory;
+  isToday: boolean;
+  isBackdate: boolean;
+  vehicleNo: string;
+  colorCode: string;
+  route: string;
+  status: string;
+  existingObdNo: string;
+  suggestedObdNos: string[];
+  vl06oMatched: boolean;
+  alreadyObdEarlier?: boolean;
+  sapAutoObdAbsent?: boolean;
+  obdPunchedNotInFile?: boolean;
+  matchedLines: number;
+  totalLines: number;
+  plannedBags: number;
+  sapBilledBags: number;
+  diffBags: number;
+  unbilledGapBags: number;
+  hasMismatch: boolean;
+}
+
+export interface SapBillingDateBucket {
+  dateIso: string;
+  label: string;
+  isToday: boolean;
+  isBackdate: boolean;
+  totalDemands: number;
+  vl06oMatchedDemands: number;
+  priorObdDemands?: number;
+  absentSapAutoDemands?: number;
+  vl06oPendingDemands: number;
+  plannedBags: number;
+  sapBilledBags: number;
+  diffBags: number;
+  unbilledGapBags: number;
+  mismatchDemands: number;
+}
+
+export interface SapBillingDateSummarySheet {
+  todayIso: string;
+  recoDateIso: string;
+  todayBucket: SapBillingDateBucket;
+  todayObdToday: {
+    demandsCount: number;
+    plannedBags: number;
+    sapBilledBags: number;
+  };
+  carryFwdObdToday: {
+    demandsCount: number;
+    plannedBags: number;
+    sapBilledBags: number;
+  };
+  totalObdToday: {
+    demandsCount: number;
+    sapBilledBags: number;
+  };
+  carryFwdNextDay: {
+    demandsCount: number;
+    plannedBags: number;
+    unbilledGapBags: number;
+    partialCutBags: number;
+    demandIds: string[];
+  };
+  backdateTotals: {
+    datesCount: number;
+    totalDemands: number;
+    vl06oMatchedDemands: number;
+    vl06oPendingDemands: number;
+    plannedBags: number;
+    sapBilledBags: number;
+    diffBags: number;
+    unbilledGapBags: number;
+    mismatchDemands: number;
+  };
+  grandTotals: {
+    totalDemands: number;
+    vl06oMatchedDemands: number;
+    vl06oPendingDemands: number;
+    plannedBags: number;
+    sapBilledBags: number;
+    diffBags: number;
+    unbilledGapBags: number;
+    mismatchDemands: number;
+  };
+  earlierUnmatchedSummary?: {
+    linesCount: number;
+    bagsCount: number;
+    obdsCount: number;
+  };
+  dateBuckets: SapBillingDateBucket[];
+  demandRows: SapBillingDateDemandRow[];
+}
+
+export type SapBillingLineAuditStatus =
+  | 'MATCHED_EXACT'
+  | 'MATCHED_ATP_SPLIT'
+  | 'SKU_VARIANT_SWAP'
+  | 'SHORT_BILLED'
+  | 'OVER_BILLED'
+  | 'UNBILLED_LINE'
+  | 'NO_SAP_MATCH'
+  | 'EXTRA_UNPLANNED_SAP';
+
+export interface SapBillingLineAuditRow {
+  auditId: string;
+  source: 'DEMAND_LINE' | 'UNPLANNED_SAP';
+  auditStatus: SapBillingLineAuditStatus;
+  demandId: string;
+  colorCode: string;
+  demandDateIso: string;
+  route: string;
+  vehicleNo: string;
+  sapVehicleNo: string;
+  vehicleMismatch: boolean;
+  salesOrder: string;
+  drCode: string;
+  agNo: string;
+  partyName: string;
+  materialCode: string;
+  sapMaterialCode: string;
+  productDescription: string;
+  plannedQty: number;
+  sapBilledQty: number;
+  diffQty: number;
+  obdNo: string;
+  obdDateIso?: string;
+  obdCount: number;
+  matchedRowDetails?: string;
+  diagnosisReason: string;
+  isIssue: boolean;
+  plantCode?: string;
+  plannedPlantCode?: string;
+  sapPlantCode?: string;
+  plantMismatch?: boolean;
+  isSapAutoAbsent?: boolean;
+  isPriorObdNotInFile?: boolean;
+  distributionChannel?: string;
+  salesman?: string;
+  salesManager?: string;
+}
+
+export interface SapBillingAuditSummary {
+  totalAuditRows: number;
+  matchedExactCount: number;
+  atpSplitCount: number;
+  variantSwapCount: number;
+  shortBilledCount: number;
+  overBilledCount: number;
+  unbilledLineInBilledTruckCount: number;
+  noSapMatchTruckCount: number;
+  activeNoSapMatchTruckCount?: number;
+  nonIssueNoSapCount?: number;
+  extraUnplannedSapCount: number;
+  vehicleMismatchCount: number;
+  plantMismatchCount?: number;
+  totalPlannedBags: number;
+  totalMatchedSapBags: number;
+  totalShortBags: number;
+  totalOverBags: number;
+  totalUnbilledBags: number;
+  totalExtraSapBags: number;
+  suspectedMistakes: string[];
 }
 
 export interface SapBillingReconcileResult {
@@ -1252,10 +1569,100 @@ export interface SapBillingReconcileResult {
   readyToPunchCount: number;
   mismatches: SapBillingQtyMismatch[];
   unmatchedSapRows: SapBillingExcelLine[];
+  earlierDateUnmatchedCount?: number;
+  earlierDateUnmatchedBags?: number;
   detectedQtyHeader?: string;
   detectedSoHeader?: string;
   detectedObdHeader?: string;
   detectedMatHeader?: string;
+  vl06oPlantOverride?: string;
+  dateSummary?: SapBillingDateSummarySheet;
+  lineAuditRows?: SapBillingLineAuditRow[];
+  auditSummary?: SapBillingAuditSummary;
+}
+
+export interface PersistedSapBillingParsedPayload {
+  lines: SapBillingExcelLine[];
+  fileName: string;
+  detectedSoHeader: string;
+  detectedObdHeader: string;
+  detectedMatHeader: string;
+  detectedDrHeader: string;
+  detectedVehHeader: string;
+  detectedPartyHeader: string;
+  detectedDateHeader: string;
+  detectedRouteHeader: string;
+  detectedAgHeader: string;
+  detectedPosHeader: string;
+  detectedPlantHeader: string;
+  detectedHeaders: string[];
+  qtyColumnOptions: SapBillingColumnOption[];
+}
+
+export interface PersistedSapBillingRecoSnapshot {
+  id: string;
+  savedAtIso: string;
+  source: 'WATCH' | 'MANUAL';
+  fileName: string;
+  recoDateIso: string;
+  selectedQtyCol: number;
+  vl06oPlantOverride?: string;
+  autoPunchedCount: number;
+  autoCreatedCount: number;
+  parsedPayload: PersistedSapBillingParsedPayload;
+  result: SapBillingReconcileResult;
+}
+
+export type PodStatus = 'PENDING' | 'RECEIVED' | 'SHORTAGE' | 'RETURNED';
+
+export interface RouteFreightRateCard {
+  id: string;
+  route: string;
+  rate: number;
+  rateUnit: 'PER_MT' | 'PER_BAG' | 'FIXED';
+  maxOverRatePct?: number;
+  note?: string;
+  updatedAt: string;
+}
+
+export type UserRolePreset =
+  | 'FULL_ADMIN'
+  | 'DISPATCH_PLANNER'
+  | 'SAP_OPERATOR'
+  | 'LOADING_SUPERVISOR'
+  | 'ACCOUNTS_FREIGHT';
+
+export interface DailyAuditIssue {
+  id: string;
+  severity: 'error' | 'warning' | 'info';
+  category:
+    | 'FREIGHT'
+    | 'OBD'
+    | 'POD'
+    | 'FG_STOCK'
+    | 'VEHICLE'
+    | 'KANTA'
+    | 'AGING';
+  title: string;
+  detail: string;
+  targetTab?: string;
+  demandId?: string;
+}
+
+export interface MillProductionPriorityRow {
+  materialCode: string;
+  productDescription: string;
+  livePhysicalStock: number;
+  committedBags: number;
+  readyAvailable: number;
+  pendingOrderBags: number;
+  shortBags: number;
+  blockedPartiesCount: number;
+  blockedVehiclesCount: number;
+  pipelineExpected: number;
+  pipelineNextEta: string;
+  netToProduceBags: number;
+  priorityScore: number;
 }
 
 export type FreightSettlementStatus = 'PENDING' | 'APPROVED' | 'SETTLED';
@@ -1285,6 +1692,18 @@ export interface FreightSettlementRow {
   detentionCharge: number;
   freightAdjustment: number;
   netPayable: number;
+  tdsPct: number;
+  tdsAmount: number;
+  payableAfterTds: number;
+  paymentUtrNo: string;
+  paymentDateIso: string;
+  podStatus: PodStatus;
+  podShortageBags: number;
+  podReturnBags: number;
+  podNote: string;
+  routeBenchmarkFreight?: number;
+  overRatePct?: number;
+  isOverRate?: boolean;
   settlementStatus: FreightSettlementStatus;
   freightBillNo: string;
   remarks: string;
@@ -1295,6 +1714,7 @@ export interface OrderDateOption {
   label: string;
   orderCount: number;
   totalBags: number;
+  rawTotalBags?: number;
   totalMt: number;
   partiesSummary?: Array<{
     drCode: string;
@@ -1304,6 +1724,16 @@ export interface OrderDateOption {
     totalBags: number;
     totalMt: number;
   }>;
+}
+
+export interface QuickInputTokenOrderDateGroup {
+  tokenKey: string; // Clean uppercase token key, e.g. 'POS1' or '81'
+  rawToken: string;
+  displayLabel: string;
+  isPos: boolean;
+  dates: OrderDateOption[];
+  totalBags: number;
+  rawTotalBags?: number;
 }
 
 export interface DailyPlanVsBillingVariantShortItem {
@@ -1413,6 +1843,8 @@ export interface QuickInputDraftSnapshot {
   planMode: QuickPlanMode;
   posCode: string;
   selectedOrderDates: string[];
+  tokenOrderDates?: Record<string, string[]>;
+  quickDemandDate?: string;
   quickFreightMode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
   quickFreightRate: string;
   savedAtIso: string;
@@ -1482,5 +1914,272 @@ export interface MultiTruckBatchLine {
   routeFilter: string;
   freightMode: '' | 'FIXED' | 'PER_MT' | 'PER_BAG';
   freightRate: number;
+  preDemandOverrides?: Record<string, PreDemandLineOverride>;
   error?: string;
 }
+
+export type DetailedMisViewId =
+  | 'full_reco_360'
+  | 'date_wise'
+  | 'party_date'
+  | 'salesman_wise'
+  | 'sales_manager_wise'
+  | 'channel_plant'
+  | 'product_wise';
+
+export interface DetailedMisFilter {
+  dateMode: 'SINGLE' | 'RANGE' | 'MONTH' | 'ALL';
+  singleDateIso: string;
+  fromDateIso: string;
+  toDateIso: string;
+  monthKey: string;
+  plantFilter: string;
+  distChannelFilter: string;
+  routeFilter: string;
+  salesManagerFilter: string;
+  salesmanFilter: string;
+  searchQuery: string;
+}
+
+export interface DateWiseMisRow {
+  dateIso: string;
+  demandsCount: number;
+  vehiclesCount: number;
+  partiesCount: number;
+  punchedDemandsCount: number;
+  pendingPunchDemandsCount: number;
+  holdDemandsCount: number;
+  plannedBags: number;
+  plannedMt: number;
+  billedBags: number;
+  billedMt: number;
+  cutOrGapBags: number;
+  carryForwardBags: number;
+  efficiencyPct: number;
+  estimatedValueInr: number;
+}
+
+export interface PartyDateMisRow {
+  key: string;
+  dateIso: string;
+  drCode: string;
+  agNo: string;
+  partyName: string;
+  route: string;
+  salesman: string;
+  salesManager: string;
+  plantCode: string;
+  distributionChannel: string;
+  distributionChannelLabel: string;
+  demandsCount: number;
+  demandIds: string[];
+  vehicleNos: string[];
+  obdNos: string[];
+  plannedBags: number;
+  plannedMt: number;
+  billedBags: number;
+  billedMt: number;
+  pendingUnplannedBags: number;
+  cutOrGapBags: number;
+  fillRatePct: number;
+  estimatedValueInr: number;
+  statusLabel: string;
+}
+
+export interface SalesmanMisRow {
+  salesman: string;
+  salesManagers: string[];
+  partiesCount: number;
+  routesCount: number;
+  demandsCount: number;
+  vehiclesCount: number;
+  openPendingPoolBags: number;
+  plannedBags: number;
+  plannedMt: number;
+  billedBags: number;
+  billedMt: number;
+  remainingOpenBags: number;
+  cutOrGapBags: number;
+  fillRatePct: number;
+  sharePct: number;
+  estimatedValueInr: number;
+}
+
+export interface SalesManagerMisRow {
+  salesManager: string;
+  salesmenCount: number;
+  salesmenList: string[];
+  partiesCount: number;
+  demandsCount: number;
+  vehiclesCount: number;
+  openPendingPoolBags: number;
+  plannedBags: number;
+  plannedMt: number;
+  billedBags: number;
+  billedMt: number;
+  remainingOpenBags: number;
+  cutOrGapBags: number;
+  fillRatePct: number;
+  sharePct: number;
+  estimatedValueInr: number;
+}
+
+export interface DistChannelPlantMisRow {
+  key: string;
+  plantCode: string;
+  distributionChannel: string;
+  distributionChannelLabel: string;
+  demandsCount: number;
+  vehiclesCount: number;
+  partiesCount: number;
+  openPendingPoolBags: number;
+  plannedBags: number;
+  plannedMt: number;
+  billedBags: number;
+  billedMt: number;
+  remainingOpenBags: number;
+  cutOrGapBags: number;
+  fillRatePct: number;
+  sharePct: number;
+  estimatedValueInr: number;
+}
+
+export interface ProductMisRow {
+  key: string;
+  materialCode: string;
+  productDescription: string;
+  plantCode: string;
+  distributionChannel: string;
+  distributionChannelLabel: string;
+  partiesCount: number;
+  vehiclesCount: number;
+  openPendingPoolBags: number;
+  plannedBags: number;
+  plannedMt: number;
+  billedBags: number;
+  billedMt: number;
+  remainingOpenBags: number;
+  cutOrGapBags: number;
+  sharePct: number;
+  estimatedValueInr: number;
+}
+
+export type Full360RecoCategory =
+  | 'OK_EXACT'
+  | 'OK_ATP_SPLIT'
+  | 'OPEN_PENDING'
+  | 'PLANNED_PENDING_OBD'
+  | 'CARRY_FORWARD_HOLD'
+  | 'SHORT_BILLED'
+  | 'OVER_BILLED'
+  | 'UNBILLED_IN_TRUCK'
+  | 'EXTRA_UNPLANNED_SAP'
+  | 'VEHICLE_SWAP'
+  | 'OVER_PLANNED'
+  | 'CREDIT_BLOCKED'
+  | 'PLANT_SHIFT'
+  | 'KEEP_DEMAND_SAP_NOTE';
+
+export interface Full360RecoLineItem {
+  id: string;
+  category: Full360RecoCategory;
+  isDiscrepancy: boolean;
+  dateIso: string;
+  demandId: string;
+  colorCode: string;
+  vehicleNo: string;
+  sapVehicleNo: string;
+  obdNo: string;
+  salesOrder: string;
+  lineItemNo: string;
+  drCode: string;
+  agNo: string;
+  partyName: string;
+  route: string;
+  plantCode: string;
+  sapPlantCode?: string;
+  plantMismatch?: boolean;
+  distributionChannel: string;
+  distributionChannelLabel: string;
+  salesman: string;
+  salesManager: string;
+  materialCode: string;
+  productDescription: string;
+  sapOpenQty: number;
+  plannedQty: number;
+  actualBilledQty: number;
+  remainingBalanceQty: number;
+  varianceQty: number;
+  diagnosis: string;
+  suggestedAction: string;
+}
+
+export interface Full360RecoSummary {
+  hasVl06oSnapshot: boolean;
+  vl06oFileName: string;
+  vl06oDateIso: string;
+  vl06oPlantOverride?: string;
+  totalPendingLines: number;
+  totalPendingBags: number;
+  totalPlannedFromPendingBags: number;
+  totalRemainingOpenBags: number;
+  totalOverPlannedBags: number;
+  totalCreditBlockedBags: number;
+  totalArchiveLines: number;
+  totalArchivePlannedBags: number;
+  totalArchivePlannedMt: number;
+  punchedArchiveBags: number;
+  unpunchedActiveBags: number;
+  holdCarryForwardBags: number;
+  holdDemandsCount: number;
+  vl06oTotalSapBags: number;
+  vl06oExactMatchedBags: number;
+  vl06oAtpSplitBags: number;
+  vl06oShortBags: number;
+  vl06oOverBags: number;
+  vl06oUnbilledInTruckBags: number;
+  vl06oNoSapMatchTruckBags: number;
+  vl06oExtraUnplannedSapBags: number;
+  vl06oVehicleMismatchCount: number;
+  unsyncedPlantShiftCount?: number;
+  vl06oKeepDemandNoteCount: number;
+  discrepancyCount: number;
+  isZeroError: boolean;
+  items: Full360RecoLineItem[];
+}
+
+export interface DetailedMisBundle {
+  filterOptions: {
+    availableDates: string[];
+    availableMonths: string[];
+    plants: string[];
+    distChannels: Array<{ code: string; label: string }>;
+    routes: string[];
+    salesManagers: string[];
+    salesmen: string[];
+  };
+  totals: {
+    demandsCount: number;
+    vehiclesCount: number;
+    partiesCount: number;
+    openPendingPoolBags: number;
+    plannedBags: number;
+    plannedMt: number;
+    billedBags: number;
+    billedMt: number;
+    remainingOpenBags: number;
+    cutOrGapBags: number;
+    efficiencyPct: number;
+    estimatedValueInr: number;
+    unassignedSalesmanLines: number;
+    unassignedManagerLines: number;
+  };
+  dateWise: DateWiseMisRow[];
+  partyDate: PartyDateMisRow[];
+  salesmanWise: SalesmanMisRow[];
+  salesManagerWise: SalesManagerMisRow[];
+  channelPlantWise: DistChannelPlantMisRow[];
+  productWise: ProductMisRow[];
+  full360Reco: Full360RecoSummary;
+}
+

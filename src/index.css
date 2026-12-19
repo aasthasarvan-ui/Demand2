@@ -117,6 +117,14 @@
 
   html {
     font-size: calc(16px * var(--gd-ui-scale, 1));
+    max-width: 100%;
+    overflow-x: clip;
+  }
+
+  body,
+  #root {
+    max-width: 100%;
+    overflow-x: clip;
   }
 
   body {
@@ -278,18 +286,18 @@ html.dark thead tr.bg-\[\#1F4E78\] {
 @media screen {
   html[data-density="compact"] main table th,
   html[data-density="compact"] main table td {
-    padding-top: 0.25rem !important;
-    padding-bottom: 0.25rem !important;
-    padding-left: 0.45rem !important;
-    padding-right: 0.45rem !important;
-    font-size: 11px !important;
+    padding-top: calc(0.25rem * var(--gd-ui-scale, 1)) !important;
+    padding-bottom: calc(0.25rem * var(--gd-ui-scale, 1)) !important;
+    padding-left: calc(0.45rem * var(--gd-ui-scale, 1)) !important;
+    padding-right: calc(0.45rem * var(--gd-ui-scale, 1)) !important;
+    font-size: calc(11px * var(--gd-ui-scale, 1)) !important;
     line-height: 1.25 !important;
   }
 
   html[data-density="compact"] main table input[type='number'] {
-    padding-top: 0.15rem !important;
-    padding-bottom: 0.15rem !important;
-    font-size: 11px !important;
+    padding-top: calc(0.15rem * var(--gd-ui-scale, 1)) !important;
+    padding-bottom: calc(0.15rem * var(--gd-ui-scale, 1)) !important;
+    font-size: calc(11px * var(--gd-ui-scale, 1)) !important;
   }
 
   /* Global Sub-Window / Modal Size Presets & Overflow Safety */
@@ -315,9 +323,98 @@ html.dark thead tr.bg-\[\#1F4E78\] {
     max-width: var(--gd-main-max-w, 1600px);
   }
 
+  .gd-tab-bar {
+    min-height: calc(var(--gd-tab-bar-min-h, 36px) * var(--gd-ui-scale, 1));
+  }
+
+  .gd-tab-btn {
+    font-size: calc(var(--gd-tab-font-px, 12px) * var(--gd-ui-scale, 1)) !important;
+    padding: calc(var(--gd-tab-py, 3px) * var(--gd-ui-scale, 1)) calc(var(--gd-tab-px, 8px) * var(--gd-ui-scale, 1)) !important;
+  }
+
+  .gd-sidebar-tab {
+    font-size: calc(var(--gd-sidebar-tab-font-px, 12px) * var(--gd-ui-scale, 1)) !important;
+    padding: calc(var(--gd-sidebar-tab-py, 7px) * var(--gd-ui-scale, 1)) calc(var(--gd-sidebar-tab-px, 10px) * var(--gd-ui-scale, 1)) !important;
+  }
+
+  .gd-subtab-btn {
+    font-size: calc(var(--gd-subtab-font-px, 12px) * var(--gd-ui-scale, 1)) !important;
+    padding: calc(var(--gd-subtab-py, 6px) * var(--gd-ui-scale, 1)) calc(var(--gd-subtab-px, 12px) * var(--gd-ui-scale, 1)) !important;
+  }
+
+  .gd-action-btn {
+    font-size: calc(var(--gd-action-font-px, 12px) * var(--gd-ui-scale, 1)) !important;
+    padding: calc(var(--gd-action-py, 6px) * var(--gd-ui-scale, 1)) calc(var(--gd-action-px, 8px) * var(--gd-ui-scale, 1)) !important;
+  }
+
+  .gd-kpi-strip .gd-kpi-card {
+    padding: calc(var(--gd-kpi-pad-px, 16px) * var(--gd-ui-scale, 1)) !important;
+  }
+
+  .gd-kpi-strip .gd-kpi-label {
+    font-size: calc(var(--gd-kpi-label-px, 12px) * var(--gd-ui-scale, 1)) !important;
+  }
+
+  .gd-kpi-strip .gd-kpi-val {
+    font-size: calc(var(--gd-kpi-val-px, 24px) * var(--gd-ui-scale, 1)) !important;
+    line-height: 1.15 !important;
+  }
+
+  .gd-ui-btn {
+    font-size: calc(var(--gd-uibtn-font-px, 12px) * var(--gd-ui-scale, 1)) !important;
+    padding: calc(var(--gd-uibtn-py, 6px) * var(--gd-ui-scale, 1)) calc(var(--gd-uibtn-px, 12px) * var(--gd-ui-scale, 1)) !important;
+  }
+
+  .gd-op-btn {
+    padding-top: calc(var(--gd-uibtn-py, 6px) * var(--gd-ui-scale, 1)) !important;
+    padding-bottom: calc(var(--gd-uibtn-py, 6px) * var(--gd-ui-scale, 1)) !important;
+  }
+
+  .gd-op-btn .gd-op-title {
+    font-size: calc((var(--gd-uibtn-font-px, 12px) + 1px) * var(--gd-ui-scale, 1)) !important;
+  }
+
+  .gd-chip-btn {
+    font-size: calc(var(--gd-chip-font-px, 11px) * var(--gd-ui-scale, 1)) !important;
+    padding: calc(var(--gd-chip-py, 3px) * var(--gd-ui-scale, 1)) calc(var(--gd-chip-px, 8px) * var(--gd-ui-scale, 1)) !important;
+  }
+
+  .gd-form-card {
+    padding: calc(var(--gd-card-pad-px, 24px) * var(--gd-ui-scale, 1)) !important;
+  }
+
+  .gd-form-input {
+    font-size: calc(var(--gd-input-font-px, 14px) * var(--gd-ui-scale, 1)) !important;
+    padding-top: calc(var(--gd-input-py, 10px) * var(--gd-ui-scale, 1)) !important;
+    padding-bottom: calc(var(--gd-input-py, 10px) * var(--gd-ui-scale, 1)) !important;
+  }
+
+  html[data-custom-table="1"] main table th,
+  html[data-custom-table="1"] main table td {
+    font-size: calc(var(--gd-table-font-px, 12px) * var(--gd-ui-scale, 1)) !important;
+    padding-top: calc(var(--gd-table-py, 5px) * var(--gd-ui-scale, 1)) !important;
+    padding-bottom: calc(var(--gd-table-py, 5px) * var(--gd-ui-scale, 1)) !important;
+  }
+
+  html[data-header-compact="1"] .gd-header {
+    padding-top: 0.35rem !important;
+    padding-bottom: 0.35rem !important;
+    gap: 0.25rem !important;
+  }
+
+  html[data-header-compact="1"] .gd-header kbd,
+  html[data-hide-kbd="1"] kbd {
+    display: none !important;
+  }
+
   @media (min-width: 1024px) {
     .gd-sidebar {
       width: var(--gd-sidebar-w, 248px) !important;
+    }
+
+    .gd-sidebar-tab.lg\:justify-center {
+      padding-left: 8px !important;
+      padding-right: 8px !important;
     }
   }
 
@@ -325,6 +422,41 @@ html.dark thead tr.bg-\[\#1F4E78\] {
     max-width: 97vw !important;
     width: 97vw !important;
     max-height: 95vh !important;
+  }
+
+  @media (max-width: 639px) {
+    html {
+      font-size: 14px;
+    }
+
+    .gd-header {
+      padding-left: 0.625rem !important;
+      padding-right: 0.625rem !important;
+      padding-top: 0.375rem !important;
+      padding-bottom: 0.375rem !important;
+    }
+
+    .gd-main-viewport {
+      padding: 0.625rem !important;
+      max-width: 100% !important;
+    }
+
+    .gd-form-card {
+      padding: 0.75rem !important;
+    }
+
+    .gd-kpi-strip .gd-kpi-card {
+      padding: 0.625rem !important;
+    }
+
+    .gd-kpi-strip .gd-kpi-val {
+      font-size: 1.2rem !important;
+    }
+
+    .gd-action-btn {
+      padding: 0.3rem 0.45rem !important;
+      font-size: 11px !important;
+    }
   }
 }
 
@@ -454,84 +586,85 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   padding: var(--print-row-pad-y, 4px) 3px !important;
 }
 
-.gd-measuring-print .gd-demand-matrix-print .gd-col-sr {
-  width: 22px !important;
-  padding: var(--print-row-pad-y, 4px) 2px !important;
-}
-.gd-measuring-print .gd-demand-matrix-print .gd-col-veh {
-  width: 68px !important;
+.gd-measuring-print .gd-demand-matrix-print .gd-col-sr,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-veh,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-route,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-ag,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-dr,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-so,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-so-date,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-dist-ch,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-plant,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-total {
+  width: auto !important;
   white-space: nowrap !important;
 }
-.gd-measuring-print .gd-demand-matrix-print .gd-col-route {
-  width: 32px !important;
-}
-.gd-measuring-print .gd-demand-matrix-print .gd-col-ag {
-  width: 32px !important;
-}
-.gd-measuring-print .gd-demand-matrix-print .gd-col-dr {
-  width: 54px !important;
-  white-space: nowrap !important;
-}
-.gd-measuring-print .gd-demand-matrix-print .gd-col-so {
-  width: 70px !important;
-  white-space: nowrap !important;
-}
-.gd-measuring-print .gd-demand-matrix-print .gd-col-so-date {
-  width: 62px !important;
-  text-align: center !important;
-  white-space: nowrap !important;
-}
-.gd-measuring-print .gd-demand-matrix-print .gd-col-dist-ch {
-  width: 42px !important;
-  text-align: center !important;
-  white-space: nowrap !important;
-}
+
+.gd-measuring-print .gd-demand-matrix-print .gd-col-sr,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-route,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-ag,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-so-date,
+.gd-measuring-print .gd-demand-matrix-print .gd-col-dist-ch,
 .gd-measuring-print .gd-demand-matrix-print .gd-col-plant {
-  width: 42px !important;
   text-align: center !important;
-  white-space: nowrap !important;
 }
+
 .gd-measuring-print .gd-demand-matrix-print .gd-col-party {
-  min-width: 82px !important;
   width: var(--print-party-w, auto) !important;
-  max-width: 240px !important;
+  max-width: var(--print-party-max, none) !important;
   white-space: normal !important;
-  word-break: break-word !important;
+  overflow-wrap: break-word !important;
+  word-break: normal !important;
 }
+
 .gd-measuring-print .gd-demand-matrix-print .gd-col-sku-code,
 .gd-measuring-print .gd-demand-matrix-print .gd-col-sku-desc,
 .gd-measuring-print .gd-demand-matrix-print .gd-col-sku-cell {
-  min-width: 26px !important;
   width: var(--print-sku-col-w, auto) !important;
   max-width: var(--print-sku-max-w, none) !important;
   white-space: normal !important;
   overflow-wrap: break-word !important;
-  word-break: break-word !important;
+  word-break: normal !important;
   font-size: var(--print-sku-hdr-pt, 8.2pt) !important;
   line-height: 1.12 !important;
   padding: var(--print-row-pad-y, 4px) 3px !important;
 }
+
 .gd-measuring-print .gd-demand-matrix-print .gd-col-sku-cell {
   font-size: var(--print-font-pt, 10pt) !important;
 }
-.gd-measuring-print .gd-demand-matrix-print .gd-col-sku-code {
-  overflow-wrap: anywhere !important;
-  word-break: break-all !important;
-}
-.gd-measuring-print .gd-demand-matrix-print .gd-col-total {
-  width: 44px !important;
-  white-space: nowrap !important;
-}
+
 .gd-measuring-print .gd-demand-matrix-print .gd-col-remark {
-  width: 78px !important;
-  max-width: 96px !important;
+  width: var(--print-remark-w, auto) !important;
+  max-width: var(--print-remark-max, none) !important;
   white-space: normal !important;
-  word-break: break-word !important;
+  overflow-wrap: break-word !important;
+  word-break: normal !important;
   font-size: 8pt !important;
 }
+
+/* Space-first unwrap mode when all content fits on paper width without wrapping */
+.gd-measuring-print.gd-print-unwrap .gd-demand-matrix-print .gd-col-party,
+.gd-measuring-print.gd-print-unwrap .gd-demand-matrix-print .gd-col-sku-code,
+.gd-measuring-print.gd-print-unwrap .gd-demand-matrix-print .gd-col-sku-desc,
+.gd-measuring-print.gd-print-unwrap .gd-demand-matrix-print .gd-col-sku-cell,
+.gd-measuring-print.gd-print-unwrap .gd-demand-matrix-print .gd-col-remark,
+.gd-measuring-print.gd-print-unwrap.gd-demand-matrix-print .gd-col-party,
+.gd-measuring-print.gd-print-unwrap.gd-demand-matrix-print .gd-col-sku-code,
+.gd-measuring-print.gd-print-unwrap.gd-demand-matrix-print .gd-col-sku-desc,
+.gd-measuring-print.gd-print-unwrap.gd-demand-matrix-print .gd-col-sku-cell,
+.gd-measuring-print.gd-print-unwrap.gd-demand-matrix-print .gd-col-remark {
+  width: auto !important;
+  max-width: none !important;
+  white-space: nowrap !important;
+  overflow-wrap: normal !important;
+  word-break: normal !important;
+}
+
 .gd-measuring-print .gd-demand-matrix-print .gd-remark-empty {
   display: none !important;
 }
+
 .gd-measuring-print .gd-demand-matrix-print .gd-sku-subtags {
   display: flex !important;
   flex-wrap: wrap !important;
@@ -540,6 +673,7 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   padding: 0 !important;
   margin: 0 !important;
 }
+
 .gd-measuring-print .gd-demand-matrix-print .gd-line-item-tag,
 .gd-measuring-print .gd-demand-matrix-print .gd-plant-tag {
   font-size: 6.8pt !important;
@@ -548,6 +682,7 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   padding: 0 !important;
   margin: 0 !important;
 }
+
 .gd-measuring-print .gd-hide-veh .gd-col-veh,
 .gd-measuring-print .gd-hide-route .gd-col-route,
 .gd-measuring-print .gd-hide-ag .gd-col-ag,
@@ -761,6 +896,13 @@ html.dark thead tr.bg-\[\#1F4E78\] {
     page-break-inside: avoid !important;
   }
 
+  .gd-rowwise-print,
+  .gd-demand-matrix-print.gd-print-zoom-host:not(.print-a4-single-page) {
+    zoom: var(--print-fit-scale, 1);
+    width: var(--print-sheet-w, 100%) !important;
+    max-width: none !important;
+  }
+
   .print-demand-page-break {
     break-inside: avoid !important;
     page-break-inside: avoid !important;
@@ -821,14 +963,15 @@ html.dark thead tr.bg-\[\#1F4E78\] {
     border-color: #94a3b8 !important;
   }
 
-  .gd-demand-matrix-print.print-bw {
+  .gd-demand-matrix-print.print-bw,
+  .gd-print-colour-off .gd-demand-matrix-print {
     background-color: #ffffff !important;
     border: 1.5px solid #64748b !important;
     color: #0f172a !important;
   }
 
-  .gd-demand-matrix-print .gd-matrix-meta-bar,
-  .gd-demand-matrix-print.print-bw .gd-matrix-meta-bar {
+  .gd-demand-matrix-print.print-bw .gd-matrix-meta-bar,
+  .gd-print-colour-off .gd-demand-matrix-print .gd-matrix-meta-bar {
     background-color: #f1f5f9 !important;
     color: #0f172a !important;
     border-bottom: 1.5px solid #94a3b8 !important;
@@ -836,14 +979,19 @@ html.dark thead tr.bg-\[\#1F4E78\] {
     padding: var(--print-meta-pad-y, 5px) 8px !important;
   }
 
-  .gd-demand-matrix-print .gd-matrix-meta-bar *,
-  .gd-demand-matrix-print.print-bw .gd-matrix-meta-bar * {
+  .gd-demand-matrix-print.print-bw .gd-matrix-meta-bar *,
+  .gd-print-colour-off .gd-demand-matrix-print .gd-matrix-meta-bar * {
     background-color: transparent !important;
     color: #0f172a !important;
   }
 
+  .gd-demand-matrix-print:not(.print-bw) .gd-matrix-meta-bar {
+    font-size: var(--print-meta-pt, 9pt) !important;
+    padding: var(--print-meta-pad-y, 5px) 8px !important;
+  }
+
   .gd-demand-matrix-print.print-bw thead tr:first-child th,
-  .gd-demand-matrix-print thead tr:first-child th {
+  .gd-print-colour-off .gd-demand-matrix-print thead tr:first-child th {
     background-color: #f1f5f9 !important;
     color: #1e293b !important;
     border-bottom: 1px solid #94a3b8 !important;
@@ -851,7 +999,7 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   }
 
   .gd-demand-matrix-print.print-bw thead tr:nth-child(2) th,
-  .gd-demand-matrix-print thead tr:nth-child(2) th {
+  .gd-print-colour-off .gd-demand-matrix-print thead tr:nth-child(2) th {
     background-color: #e2e8f0 !important;
     color: #0f172a !important;
     border-bottom: 1.5px solid #64748b !important;
@@ -859,24 +1007,36 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   }
 
   .gd-demand-matrix-print.print-bw tbody tr[data-demand-row="true"]:nth-child(odd) td,
-  .gd-demand-matrix-print tbody tr[data-demand-row="true"]:nth-child(odd) td {
+  .gd-print-colour-off .gd-demand-matrix-print tbody tr[data-demand-row="true"]:nth-child(odd) td {
     background-color: #ffffff !important;
     color: #0f172a !important;
   }
 
   .gd-demand-matrix-print.print-bw tbody tr[data-demand-row="true"]:nth-child(even) td,
-  .gd-demand-matrix-print tbody tr[data-demand-row="true"]:nth-child(even) td {
+  .gd-print-colour-off .gd-demand-matrix-print tbody tr[data-demand-row="true"]:nth-child(even) td {
     background-color: #f8fafc !important;
     color: #0f172a !important;
   }
 
   .gd-demand-matrix-print.print-bw tbody tr[data-demand-row="true"] td *,
-  .gd-demand-matrix-print tbody tr[data-demand-row="true"] td * {
+  .gd-print-colour-off .gd-demand-matrix-print tbody tr[data-demand-row="true"] td * {
     background-color: transparent !important;
+    color: #0f172a !important;
+  }
+
+  .gd-demand-matrix-print.print-bw .gd-dist-badge,
+  .gd-demand-matrix-print.print-bw .gd-plant-badge,
+  .gd-demand-matrix-print.print-bw .gd-col-remark span,
+  .gd-print-colour-off .gd-demand-matrix-print .gd-dist-badge,
+  .gd-print-colour-off .gd-demand-matrix-print .gd-plant-badge,
+  .gd-print-colour-off .gd-demand-matrix-print .gd-col-remark span {
+    background-color: #ffffff !important;
+    color: #000000 !important;
+    border-color: #475569 !important;
   }
 
   .gd-demand-matrix-print.print-bw tbody tr.gd-matrix-total-row td,
-  .gd-demand-matrix-print tbody tr.gd-matrix-total-row td {
+  .gd-print-colour-off .gd-demand-matrix-print tbody tr.gd-matrix-total-row td {
     background-color: #e2e8f0 !important;
     color: #0f172a !important;
     font-weight: 800 !important;
@@ -885,71 +1045,48 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   }
 
   .gd-demand-matrix-print.print-bw tbody tr.gd-matrix-total-row td.gd-col-total,
-  .gd-demand-matrix-print tbody tr.gd-matrix-total-row td.gd-col-total {
+  .gd-print-colour-off .gd-demand-matrix-print tbody tr.gd-matrix-total-row td.gd-col-total {
     background-color: #cbd5e1 !important;
   }
 
   .gd-demand-matrix-print.print-bw .gd-matrix-print-footer,
-  .gd-demand-matrix-print .gd-matrix-print-footer {
+  .gd-print-colour-off .gd-demand-matrix-print .gd-matrix-print-footer {
     background-color: #f8fafc !important;
     color: #475569 !important;
     border-top: 1px solid #cbd5e1 !important;
   }
 
   .gd-demand-matrix-print.print-bw .gd-matrix-print-footer *,
-  .gd-demand-matrix-print .gd-matrix-print-footer * {
+  .gd-print-colour-off .gd-demand-matrix-print .gd-matrix-print-footer * {
     background-color: transparent !important;
     color: #475569 !important;
   }
 
+  .gd-demand-matrix-print .gd-col-sr,
+  .gd-demand-matrix-print .gd-col-veh,
+  .gd-demand-matrix-print .gd-col-route,
+  .gd-demand-matrix-print .gd-col-ag,
+  .gd-demand-matrix-print .gd-col-dr,
+  .gd-demand-matrix-print .gd-col-so,
+  .gd-demand-matrix-print .gd-col-so-date,
+  .gd-demand-matrix-print .gd-col-dist-ch,
+  .gd-demand-matrix-print .gd-col-plant {
+    width: auto !important;
+    white-space: nowrap !important;
+  }
+
+  .gd-demand-matrix-print .gd-col-sr,
+  .gd-demand-matrix-print .gd-col-route,
+  .gd-demand-matrix-print .gd-col-ag,
+  .gd-demand-matrix-print .gd-col-so-date,
+  .gd-demand-matrix-print .gd-col-dist-ch,
+  .gd-demand-matrix-print .gd-col-plant {
+    text-align: center !important;
+  }
+
   .gd-demand-matrix-print .gd-col-sr {
-    width: 22px !important;
     padding-left: 2px !important;
     padding-right: 2px !important;
-    text-align: center !important;
-  }
-
-  .gd-demand-matrix-print .gd-col-veh {
-    width: 68px !important;
-    white-space: nowrap !important;
-  }
-
-  .gd-demand-matrix-print .gd-col-route {
-    width: 32px !important;
-    text-align: center !important;
-  }
-
-  .gd-demand-matrix-print .gd-col-ag {
-    width: 32px !important;
-    text-align: center !important;
-  }
-
-  .gd-demand-matrix-print .gd-col-dr {
-    width: 54px !important;
-    white-space: nowrap !important;
-  }
-
-  .gd-demand-matrix-print .gd-col-so {
-    width: 70px !important;
-    white-space: nowrap !important;
-  }
-
-  .gd-demand-matrix-print .gd-col-so-date {
-    width: 62px !important;
-    text-align: center !important;
-    white-space: nowrap !important;
-  }
-
-  .gd-demand-matrix-print .gd-col-dist-ch {
-    width: 42px !important;
-    text-align: center !important;
-    white-space: nowrap !important;
-  }
-
-  .gd-demand-matrix-print .gd-col-plant {
-    width: 42px !important;
-    text-align: center !important;
-    white-space: nowrap !important;
   }
 
   .gd-demand-matrix-print table {
@@ -967,32 +1104,31 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   }
 
   .gd-demand-matrix-print .gd-col-party {
-    min-width: 82px !important;
     width: var(--print-party-w, auto) !important;
-    max-width: 240px !important;
+    max-width: var(--print-party-max, none) !important;
     white-space: normal !important;
-    word-break: break-word !important;
+    overflow-wrap: break-word !important;
+    word-break: normal !important;
     text-align: left !important;
   }
 
   .gd-demand-matrix-print .gd-col-sku-code,
   .gd-demand-matrix-print .gd-col-sku-desc,
   .gd-demand-matrix-print .gd-col-sku-cell {
-    min-width: 26px !important;
     width: var(--print-sku-col-w, auto) !important;
     max-width: var(--print-sku-max-w, none) !important;
     white-space: normal !important;
     overflow-wrap: break-word !important;
-    word-break: break-word !important;
+    word-break: normal !important;
     text-align: center !important;
   }
 
   .gd-demand-matrix-print .gd-col-sku-code {
     font-size: var(--print-sku-hdr-pt, 8.2pt) !important;
     line-height: 1.1 !important;
-    overflow-wrap: anywhere !important;
-    word-break: break-all !important;
-    padding: var(--print-row-pad-y, 4px) 2px !important;
+    overflow-wrap: break-word !important;
+    word-break: normal !important;
+    padding: var(--print-row-pad-y, 4px) 3px !important;
   }
 
   .gd-demand-matrix-print .gd-col-sku-desc {
@@ -1015,18 +1151,37 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   }
 
   .gd-demand-matrix-print .gd-col-total {
-    width: 44px !important;
+    width: auto !important;
     white-space: nowrap !important;
     font-weight: 700 !important;
     text-align: right !important;
   }
 
   .gd-demand-matrix-print .gd-col-remark {
-    width: 78px !important;
-    max-width: 96px !important;
+    width: var(--print-remark-w, auto) !important;
+    max-width: var(--print-remark-max, none) !important;
     white-space: normal !important;
-    word-break: break-word !important;
+    overflow-wrap: break-word !important;
+    word-break: normal !important;
     font-size: 8pt !important;
+  }
+
+  /* Unwrapped crisp single-line columns whenever page width has room */
+  .gd-print-unwrap .gd-demand-matrix-print .gd-col-party,
+  .gd-print-unwrap .gd-demand-matrix-print .gd-col-sku-code,
+  .gd-print-unwrap .gd-demand-matrix-print .gd-col-sku-desc,
+  .gd-print-unwrap .gd-demand-matrix-print .gd-col-sku-cell,
+  .gd-print-unwrap .gd-demand-matrix-print .gd-col-remark,
+  .gd-print-unwrap.gd-demand-matrix-print .gd-col-party,
+  .gd-print-unwrap.gd-demand-matrix-print .gd-col-sku-code,
+  .gd-print-unwrap.gd-demand-matrix-print .gd-col-sku-desc,
+  .gd-print-unwrap.gd-demand-matrix-print .gd-col-sku-cell,
+  .gd-print-unwrap.gd-demand-matrix-print .gd-col-remark {
+    width: auto !important;
+    max-width: none !important;
+    white-space: nowrap !important;
+    overflow-wrap: normal !important;
+    word-break: normal !important;
   }
 
   .gd-demand-matrix-print .gd-remark-empty {
@@ -1068,8 +1223,8 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   }
 
   .gd-demand-matrix-print.print-bw .gd-plant-tag,
-  .gd-demand-matrix-print .gd-plant-tag {
-    color: #1e293b !important;
+  .gd-print-colour-off .gd-demand-matrix-print .gd-plant-tag {
+    color: #000000 !important;
     font-weight: 600 !important;
   }
 
@@ -1487,3 +1642,596 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   }
 }
 
+/* =========================================================
+   1-Click Full Excel Workbook Mode (html[data-excel-mode="1"])
+   ========================================================= */
+@media screen {
+  html[data-excel-mode="1"] body,
+  html[data-excel-mode="1"] .gd-app-shell {
+    background-color: #e6e6e6 !important;
+  }
+
+  html[data-excel-mode="1"] .gd-main-viewport {
+    max-width: none !important;
+    width: 100% !important;
+    padding: 0 !important;
+  }
+
+  /* Excel Active Worksheet Canvas + Subtle Grid Backdrop */
+  html[data-excel-mode="1"] .gd-excel-sheet-surface {
+    background-color: #f2f2f2;
+    background-image:
+      linear-gradient(to right, rgba(203, 213, 225, 0.35) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(203, 213, 225, 0.35) 1px, transparent 1px);
+    background-size: 96px 24px;
+    padding: 0.35rem 0.45rem 0.75rem;
+  }
+
+  /* Crisp Excel Corners & Zero Shadows Inside All Functional Views */
+  html[data-excel-mode="1"] main .rounded-2xl,
+  html[data-excel-mode="1"] main .rounded-xl,
+  html[data-excel-mode="1"] main .rounded-lg,
+  html[data-excel-mode="1"] main .rounded-md,
+  html[data-excel-mode="1"] main .rounded {
+    border-radius: 1px !important;
+  }
+
+  html[data-excel-mode="1"] main .shadow-2xl,
+  html[data-excel-mode="1"] main .shadow-xl,
+  html[data-excel-mode="1"] main .shadow-lg,
+  html[data-excel-mode="1"] main .shadow-md,
+  html[data-excel-mode="1"] main .shadow-sm,
+  html[data-excel-mode="1"] main .shadow,
+  html[data-excel-mode="1"] main .shadow-xs {
+    box-shadow: none !important;
+  }
+
+  html[data-excel-mode="1"] main .border-slate-200:not([data-demand-row="true"]):not([data-demand-row="true"] *) {
+    border-color: #bfbfbf;
+  }
+
+  /* Compact Functional Panels / Cards -> Excel Sheet Blocks */
+  html[data-excel-mode="1"] main .gd-form-card,
+  html[data-excel-mode="1"] main section.bg-white.border {
+    padding: 0.45rem 0.55rem !important;
+    border-color: #bfbfbf !important;
+    background-color: #ffffff !important;
+  }
+
+  html[data-excel-mode="1"] main > div > .space-y-5,
+  html[data-excel-mode="1"] main .gd-form-card > .space-y-4,
+  html[data-excel-mode="1"] main .gd-form-card > .space-y-5 {
+    gap: 0.45rem !important;
+  }
+
+  html[data-excel-mode="1"] main .p-5 {
+    padding: 0.55rem !important;
+  }
+
+  html[data-excel-mode="1"] main .p-4 {
+    padding: 0.45rem !important;
+  }
+
+  html[data-excel-mode="1"] main .px-4.py-3,
+  html[data-excel-mode="1"] main .px-4.py-2\.5 {
+    padding: 0.35rem 0.5rem !important;
+  }
+
+  html[data-excel-mode="1"] main input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]),
+  html[data-excel-mode="1"] main select,
+  html[data-excel-mode="1"] main textarea,
+  html[data-excel-mode="1"] .gd-xl-cell-body {
+    scroll-margin-top: 148px;
+  }
+
+  html[data-excel-mode="1"] main input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]),
+  html[data-excel-mode="1"] main select,
+  html[data-excel-mode="1"] main textarea {
+    border-radius: 1px !important;
+    border: 1px solid #a6a6a6 !important;
+    background-color: #ffffff !important;
+    color: #111827 !important;
+    font-size: calc(11.5px * var(--gd-ui-scale, 1)) !important;
+    line-height: 1.3 !important;
+    box-shadow: none !important;
+  }
+
+  html[data-excel-mode="1"] main .gd-form-input {
+    padding: 0.24rem 0.45rem !important;
+    background-color: #ffffff !important;
+    font-weight: 600 !important;
+  }
+
+  html[data-excel-mode="1"] main input:not([type="checkbox"]):not([type="radio"]):hover,
+  html[data-excel-mode="1"] main select:hover,
+  html[data-excel-mode="1"] main textarea:hover {
+    border-color: #217346 !important;
+  }
+
+  html[data-excel-mode="1"] main input:not([type="checkbox"]):not([type="radio"]):focus,
+  html[data-excel-mode="1"] main select:focus,
+  html[data-excel-mode="1"] main textarea:focus {
+    outline: 2px solid #217346 !important;
+    outline-offset: -1px !important;
+    border-color: #217346 !important;
+    background-color: #ffffff !important;
+    box-shadow: none !important;
+  }
+
+  /* Preserve subtle edited-qty amber cell highlight in SKU tables */
+  html[data-excel-mode="1"] main table input.bg-amber-50 {
+    background-color: #fffbeb !important;
+    border-color: #d97706 !important;
+  }
+
+  /* ALL Functional Toolbar Buttons, Mode Switchers & Chips -> Flat Excel Ribbon Controls */
+  html[data-excel-mode="1"] main .gd-ui-btn {
+    padding: 0.22rem 0.5rem !important;
+    font-size: calc(11px * var(--gd-ui-scale, 1)) !important;
+    border-radius: 2px !important;
+    line-height: 1.25 !important;
+  }
+
+  html[data-excel-mode="1"] main .gd-chip-btn,
+  html[data-excel-mode="1"] main .gd-subtab-btn {
+    padding: 0.16rem 0.4rem !important;
+    font-size: calc(10.5px * var(--gd-ui-scale, 1)) !important;
+    border-radius: 1px !important;
+    line-height: 1.2 !important;
+  }
+
+  /* Primary Excel Green Accent on Default Neutral / Dark Action Pills in Forms */
+  html[data-excel-mode="1"] main .gd-ui-btn.bg-blue-700 {
+    background-color: #217346 !important;
+    border-color: #185c37 !important;
+  }
+  html[data-excel-mode="1"] main .gd-ui-btn.bg-blue-700:hover {
+    background-color: #185c37 !important;
+  }
+
+  html[data-excel-mode="1"] main .gd-chip-btn.bg-slate-900,
+  html[data-excel-mode="1"] main .gd-subtab-btn.bg-slate-900 {
+    background-color: #217346 !important;
+    border-color: #217346 !important;
+    color: #ffffff !important;
+  }
+
+  /* KPI Summary Strips -> Contiguous Excel Pivot Header Row */
+  html[data-excel-mode="1"] main .gd-kpi-strip,
+  html[data-excel-mode="1"] main .grid.border.bg-white.divide-x {
+    border: 1px solid #bfbfbf !important;
+    background-color: #ffffff !important;
+    border-radius: 1px !important;
+  }
+
+  html[data-excel-mode="1"] main .gd-kpi-strip .gd-kpi-card,
+  html[data-excel-mode="1"] main .grid.border.bg-white.divide-x > div {
+    padding: 0.35rem 0.6rem !important;
+    border-color: #d4d4d4 !important;
+    border-radius: 0 !important;
+  }
+
+  html[data-excel-mode="1"] main .gd-kpi-strip .gd-kpi-val {
+    font-size: 1.125rem !important;
+    line-height: 1.2 !important;
+  }
+
+  /* Excel Gridlines & Cell Focus Ring on All Sheet Tables */
+  html[data-excel-mode="1"] main table {
+    border-collapse: collapse !important;
+    border: 1px solid #bfbfbf !important;
+    background-color: #ffffff;
+  }
+
+  html[data-excel-mode="1"] main table th,
+  html[data-excel-mode="1"] main table td {
+    border: 1px solid #d4d4d4 !important;
+    font-variant-numeric: tabular-nums !important;
+    height: var(--gd-xl-row-h, auto);
+    padding-top: max(2px, calc((var(--gd-xl-row-h, 26px) - 18px) / 2)) !important;
+    padding-bottom: max(2px, calc((var(--gd-xl-row-h, 26px) - 18px) / 2)) !important;
+    padding-left: var(--gd-xl-cell-pad, 7px) !important;
+    padding-right: var(--gd-xl-cell-pad, 7px) !important;
+    font-size: calc(var(--gd-xl-font-size, 11.5px) * var(--gd-ui-scale, 1)) !important;
+    line-height: 1.28 !important;
+  }
+
+  html[data-excel-mode="1"] main table thead th {
+    border-color: #bfbfbf !important;
+    font-weight: 700 !important;
+    position: relative;
+  }
+
+  html[data-excel-mode="1"] main table td:focus-within {
+    outline: 2px solid #217346 !important;
+    outline-offset: -2px;
+    position: relative;
+    z-index: 5;
+  }
+
+  /* Quick Input Native Excel Worksheet Form & Macro Table Classes */
+  html[data-excel-mode="1"] .gd-qi-excel-table th.gd-xl-colhdr {
+    background-color: #f3f2f1 !important;
+    color: #323130 !important;
+    font-size: 10.5px !important;
+    font-weight: 700 !important;
+    text-align: center !important;
+    padding: 0.16rem 0.35rem !important;
+    border-bottom: 1px solid #a6a6a6 !important;
+  }
+
+  html[data-excel-mode="1"] .gd-qi-excel-table td.gd-xl-rowhdr {
+    background-color: #f3f2f1 !important;
+    color: #4b5563 !important;
+    font-size: 10.5px !important;
+    font-weight: 600 !important;
+    text-align: center !important;
+    width: 28px !important;
+    min-width: 28px !important;
+    padding: 0.2rem 0.15rem !important;
+    user-select: none;
+  }
+
+  html[data-excel-mode="1"] .gd-qi-excel-table td.gd-xl-field-lbl {
+    background-color: #f8f9fa !important;
+    color: #1f2937 !important;
+    font-weight: 700 !important;
+    font-size: 11px !important;
+    vertical-align: top !important;
+    width: var(--gd-qi-label-col, 132px);
+  }
+
+  html[data-excel-mode="1"] .gd-xl-section-bar {
+    background-color: #217346 !important;
+    color: #ffffff !important;
+    padding: 0.3rem 0.55rem !important;
+    border-bottom: 1px solid #185c37 !important;
+  }
+
+  /* Structured Excel Worksheet Form Grid for Quick Input Entry Cells */
+  html[data-excel-mode="1"] .gd-xl-form-sheet {
+    border: 1px solid #a6a6a6;
+    background-color: #ffffff;
+  }
+
+  html[data-excel-mode="1"] .gd-xl-form-sheet-hdr {
+    display: grid;
+    grid-template-columns: 28px var(--gd-qi-label-col, 112px) minmax(0, 1fr);
+    background-color: #f3f2f1;
+    border-bottom: 1px solid #a6a6a6;
+    font-size: 10.5px;
+    font-weight: 700;
+    color: #323130;
+  }
+
+  html[data-excel-mode="1"] .gd-xl-form-row {
+    display: grid;
+    grid-template-columns: 28px var(--gd-qi-label-col, 112px) minmax(0, 1fr);
+    min-height: var(--gd-xl-row-h, auto);
+    border-bottom: 1px solid #d4d4d4;
+    background-color: #ffffff;
+  }
+
+  @media (min-width: 1280px) {
+    html[data-excel-mode="1"] .gd-xl-form-sheet-hdr,
+    html[data-excel-mode="1"] .gd-xl-form-row {
+      grid-template-columns: 28px var(--gd-qi-label-col, 124px) minmax(0, 1fr) var(--gd-qi-hint-col, 92px);
+    }
+  }
+
+  html[data-excel-mode="1"] .gd-xl-form-row:last-child {
+    border-bottom: none;
+  }
+
+  html[data-excel-mode="1"] .gd-xl-form-row:focus-within .gd-xl-rowhdr-div {
+    background-color: #d9eadf !important;
+    color: #145331 !important;
+    border-right: 2px solid #217346 !important;
+  }
+
+  html[data-excel-mode="1"] .gd-xl-form-row:focus-within .gd-xl-cell-body {
+    outline: 2px solid #217346;
+    outline-offset: -2px;
+    position: relative;
+    z-index: 4;
+  }
+
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar {
+    -ms-overflow-style: none;
+    scrollbar-width: none;
+  }
+}
+
+.gd-qi-top-split-left,
+.gd-qi-bottom-split-left {
+  width: 100%;
+}
+
+@media (min-width: 768px) {
+  .gd-qi-top-split-left {
+    flex: 0 0 var(--gd-qi-top-split, 58%);
+    max-width: var(--gd-qi-top-split, 58%);
+  }
+}
+
+@media (min-width: 1024px) {
+  .gd-qi-bottom-split-left {
+    flex: 0 0 var(--gd-qi-bottom-split, 58%);
+    max-width: var(--gd-qi-bottom-split, 58%);
+  }
+}
+
+/* Universal Table & Box Flex Engine (Standard + Excel Mode) */
+.gd-universal-grid-surface[data-gd-custom-flex="1"] table th,
+.gd-universal-grid-surface[data-gd-custom-flex="1"] table td {
+  height: var(--gd-xl-row-h, auto);
+  padding-top: max(2px, calc((var(--gd-xl-row-h, 26px) - 18px) / 2)) !important;
+  padding-bottom: max(2px, calc((var(--gd-xl-row-h, 26px) - 18px) / 2)) !important;
+  padding-left: var(--gd-xl-cell-pad, 7px) !important;
+  padding-right: var(--gd-xl-cell-pad, 7px) !important;
+  font-size: calc(var(--gd-xl-font-size, 11.5px) * var(--gd-ui-scale, 1)) !important;
+  line-height: 1.28 !important;
+}
+
+.gd-universal-grid-surface table[data-gd-tbl-flex="1"] th,
+.gd-universal-grid-surface table[data-gd-tbl-flex="1"] td {
+  height: var(--gd-tbl-row-h, var(--gd-xl-row-h, auto));
+  padding-top: max(2px, calc((var(--gd-tbl-row-h, var(--gd-xl-row-h, 26px)) - 18px) / 2)) !important;
+  padding-bottom: max(2px, calc((var(--gd-tbl-row-h, var(--gd-xl-row-h, 26px)) - 18px) / 2)) !important;
+  padding-left: var(--gd-tbl-cell-pad, var(--gd-xl-cell-pad, 7px)) !important;
+  padding-right: var(--gd-tbl-cell-pad, var(--gd-xl-cell-pad, 7px)) !important;
+  font-size: calc(var(--gd-tbl-font, var(--gd-xl-font-size, 11.5px)) * var(--gd-ui-scale, 1)) !important;
+  line-height: 1.28 !important;
+}
+
+.gd-universal-grid-surface table thead th {
+  position: relative;
+}
+
+.gd-universal-grid-surface [data-gd-flex-box-sized="1"] table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+.gd-universal-grid-surface [data-gd-flex-box] {
+  transition: box-shadow 0.12s ease;
+}
+
+.gd-universal-grid-surface [data-gd-flex-box]:hover {
+  box-shadow: inset 0 -2px 0 0 rgba(33, 115, 70, 0.28);
+}
+
+.gd-per-table-adjust-slot {
+  width: 100%;
+  margin-bottom: 4px;
+}
+
+.gd-universal-grid-surface textarea {
+  resize: vertical;
+}
+
+/* =========================================================
+   Laptop Screen Ergonomics (1280px - 1480px / 1366x768 Fit)
+   ========================================================= */
+@media screen and (min-width: 1024px) and (max-width: 1480px) {
+  html:not([data-excel-mode="1"]) .gd-main-viewport {
+    padding: 0.625rem 0.875rem !important;
+  }
+
+  .gd-ui-btn,
+  .gd-action-btn,
+  .gd-subtab-btn {
+    min-height: 29px;
+    line-height: 1.25 !important;
+    white-space: nowrap;
+  }
+
+  .gd-chip-btn {
+    min-height: 25px;
+    line-height: 1.2 !important;
+  }
+
+  html:not([data-excel-mode="1"]):not([data-density="compact"]) main table th,
+  html:not([data-excel-mode="1"]):not([data-density="compact"]) main table td {
+    padding-top: max(5px, calc(var(--gd-table-py, 5px) * var(--gd-ui-scale, 1))) !important;
+    padding-bottom: max(5px, calc(var(--gd-table-py, 5px) * var(--gd-ui-scale, 1))) !important;
+    padding-left: 0.5rem;
+    padding-right: 0.5rem;
+    font-variant-numeric: tabular-nums;
+  }
+
+  html:not([data-excel-mode="1"]) main table input:not([type="checkbox"]):not([type="radio"]),
+  html:not([data-excel-mode="1"]) main table select {
+    min-height: 28px;
+  }
+
+  html:not([data-excel-mode="1"]) main table button:not(.p-0\.5):not(.p-1):not([data-compact-btn]) {
+    min-height: 26px;
+  }
+}
+
+/* =========================================================
+   1-Click Latest SAP S/4HANA Fiori Horizon Mode
+   ========================================================= */
+@media screen {
+  html[data-sap-mode="1"] body,
+  html[data-sap-mode="1"] .gd-app-shell {
+    background-color: #f5f6f7 !important;
+    color: #1d2d3e !important;
+  }
+
+  html[data-sap-mode="1"] .gd-main-viewport {
+    max-width: none !important;
+    width: 100% !important;
+    padding: 0 !important;
+  }
+
+  html[data-sap-mode="1"] .gd-sap-canvas-surface {
+    background-color: #f5f6f7;
+    padding: 0.625rem 0.875rem 1rem;
+  }
+
+  /* Horizon Clean Hairline Surfaces & Subtle Elevation */
+  html[data-sap-mode="1"] main .rounded-2xl,
+  html[data-sap-mode="1"] main .rounded-xl,
+  html[data-sap-mode="1"] main .rounded-lg {
+    border-radius: 8px !important;
+  }
+
+  html[data-sap-mode="1"] main .shadow-2xl,
+  html[data-sap-mode="1"] main .shadow-xl,
+  html[data-sap-mode="1"] main .shadow-lg,
+  html[data-sap-mode="1"] main .shadow-md {
+    box-shadow: 0 1px 3px rgba(27, 42, 58, 0.06), 0 1px 2px rgba(27, 42, 58, 0.04) !important;
+  }
+
+  html[data-sap-mode="1"] main .gd-form-card,
+  html[data-sap-mode="1"] main section.bg-white.border {
+    border: 1px solid #d9e0e7 !important;
+    background-color: #ffffff !important;
+    box-shadow: 0 1px 3px rgba(27, 42, 58, 0.05) !important;
+    padding: 0.75rem 0.9rem !important;
+  }
+
+  html[data-sap-mode="1"] main .border-slate-200:not([data-demand-row="true"]):not([data-demand-row="true"] *) {
+    border-color: #d9e0e7;
+  }
+
+  /* Crisp Horizon Controls & Input Fields */
+  html[data-sap-mode="1"] main input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):not([type="color"]),
+  html[data-sap-mode="1"] main select,
+  html[data-sap-mode="1"] main textarea {
+    border-radius: 6px !important;
+    border: 1px solid #89919a !important;
+    background-color: #ffffff !important;
+    color: #1d2d3e !important;
+    font-size: calc(12.5px * var(--gd-ui-scale, 1)) !important;
+    line-height: 1.35 !important;
+    scroll-margin-top: 156px;
+  }
+
+  html[data-sap-mode="1"] main .gd-form-input {
+    padding: 0.38rem 0.65rem !important;
+    min-height: 33px !important;
+    font-weight: 500 !important;
+  }
+
+  html[data-sap-mode="1"] main input:not([type="checkbox"]):not([type="radio"]):hover,
+  html[data-sap-mode="1"] main select:hover,
+  html[data-sap-mode="1"] main textarea:hover {
+    border-color: #0070f2 !important;
+  }
+
+  html[data-sap-mode="1"] main input:not([type="checkbox"]):not([type="radio"]):focus,
+  html[data-sap-mode="1"] main select:focus,
+  html[data-sap-mode="1"] main textarea:focus {
+    outline: 2px solid #0070f2 !important;
+    outline-offset: -1px !important;
+    border-color: #0070f2 !important;
+    box-shadow: 0 0 0 3px rgba(0, 112, 242, 0.14) !important;
+  }
+
+  /* Preserve subtle edited-qty amber cell highlight in SKU tables */
+  html[data-sap-mode="1"] main table input.bg-amber-50 {
+    background-color: #fffbeb !important;
+    border-color: #d97706 !important;
+  }
+
+  /* Comfortable Laptop Fiori Buttons & Action Strips */
+  html[data-sap-mode="1"] main .gd-ui-btn {
+    border-radius: 6px !important;
+    padding: 0.36rem 0.72rem !important;
+    min-height: 31px !important;
+    font-size: calc(12px * var(--gd-ui-scale, 1)) !important;
+    font-weight: 600 !important;
+    line-height: 1.25 !important;
+  }
+
+  html[data-sap-mode="1"] main .gd-chip-btn,
+  html[data-sap-mode="1"] main .gd-subtab-btn {
+    border-radius: 6px !important;
+    padding: 0.25rem 0.58rem !important;
+    min-height: 27px !important;
+    font-size: calc(11.5px * var(--gd-ui-scale, 1)) !important;
+    line-height: 1.25 !important;
+  }
+
+  html[data-sap-mode="1"] main .gd-ui-btn.bg-blue-700,
+  html[data-sap-mode="1"] main .gd-chip-btn.bg-slate-900,
+  html[data-sap-mode="1"] main .gd-subtab-btn.bg-slate-900 {
+    background-color: #0070f2 !important;
+    border-color: #0057c2 !important;
+    color: #ffffff !important;
+  }
+
+  html[data-sap-mode="1"] main .gd-ui-btn.bg-blue-700:hover {
+    background-color: #0057c2 !important;
+  }
+
+  /* SAP Fiori Analytical KPI Strip */
+  html[data-sap-mode="1"] main .gd-kpi-strip .gd-kpi-card {
+    background-color: #ffffff !important;
+    border-color: #d9e0e7 !important;
+    border-radius: 8px !important;
+    padding: 0.65rem 0.85rem !important;
+  }
+
+  html[data-sap-mode="1"] main .gd-kpi-strip .gd-kpi-val {
+    font-size: 1.35rem !important;
+    color: #1d2d3e;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* SAP Fiori Analytical Table Grid */
+  html[data-sap-mode="1"] main table {
+    border-collapse: collapse;
+    border: 1px solid #d9e0e7 !important;
+    background-color: #ffffff;
+  }
+
+  html[data-sap-mode="1"] .gd-universal-grid-surface:not([data-gd-custom-flex="1"]) table:not([data-gd-tbl-flex="1"]) thead th {
+    background-color: #eff2f5 !important;
+    color: #1d2d3e !important;
+    border: 1px solid #d9e0e7 !important;
+    font-weight: 700 !important;
+    font-size: calc(11.5px * var(--gd-ui-scale, 1)) !important;
+    padding-top: 7px !important;
+    padding-bottom: 7px !important;
+  }
+
+  html[data-sap-mode="1"] main table thead tr.bg-\[\#1F4E78\] th,
+  html[data-sap-mode="1"] main table thead tr.bg-\[\#0F766E\] th {
+    background-color: #0b4a8b !important;
+    color: #ffffff !important;
+    border-color: #1e5fa3 !important;
+  }
+
+  html[data-sap-mode="1"]:not([data-density="compact"]) .gd-universal-grid-surface:not([data-gd-custom-flex="1"]) table:not([data-gd-tbl-flex="1"]) td {
+    border: 1px solid #e5eaef !important;
+    font-variant-numeric: tabular-nums !important;
+    padding: 6px 8px !important;
+    font-size: calc(12px * var(--gd-ui-scale, 1)) !important;
+    line-height: 1.32 !important;
+  }
+
+  html[data-sap-mode="1"] .gd-universal-grid-surface .gd-freeze-panes thead th {
+    position: sticky;
+    top: 0;
+    z-index: 12;
+  }
+
+  html[data-sap-mode="1"] main table tbody tr:hover:not([data-demand-row="true"]) td {
+    background-color: #f3f7fc;
+  }
+
+  html[data-sap-mode="1"] main table td:focus-within {
+    outline: 2px solid #0070f2 !important;
+    outline-offset: -2px;
+    position: relative;
+    z-index: 5;
+  }
+}

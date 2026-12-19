@@ -11,7 +11,7 @@ export type WatchBackendKind =
 
 export type WatchDetectedFileType = 'fg_stock' | 'pending_orders' | 'billing_obd' | 'unknown';
 
-export const CURRENT_WATCH_CONFIG_VERSION = 7;
+export const CURRENT_WATCH_CONFIG_VERSION = 9;
 
 export interface WatchFolderConfig {
   configVersion?: number;
@@ -28,6 +28,7 @@ export interface WatchFolderConfig {
   autoResetReceiptsOnMorningFirstFg: boolean;
   autoAdjustUndeductedPendingSync: boolean;
   autoSyncBillingObd: boolean;
+  autoCreateDemandsFromWatchBilling: boolean;
   allowedPlantsCsv: string;
   allowedSlocsCsv: string;
   excludeBlockedPendingOrders: boolean;
@@ -201,7 +202,8 @@ export function getDefaultWatchFolderConfig(): WatchFolderConfig {
     folderLabel: '',
     fgKeywords: 'fg,stock,mb52,mmbe,inventory,unrestricted',
     pendingKeywords: 'pending,cleaned,va05,order,open_order,zsd',
-    billingKeywords: 'vl06,vl06o,vf05,billing,obd,delivery,invoice,punch',
+    billingKeywords:
+      'vl06,vl06o,vf05,billing,obd,delivery,invoice,punch,dispatch,despatch,register,sale_reg,sales_reg',
     skipExistingOnStart: false,
     pollIntervalSec: 4,
     clearDaytimeReceiptsOnFgSync: false,
@@ -209,6 +211,7 @@ export function getDefaultWatchFolderConfig(): WatchFolderConfig {
     autoResetReceiptsOnMorningFirstFg: true,
     autoAdjustUndeductedPendingSync: true,
     autoSyncBillingObd: true,
+    autoCreateDemandsFromWatchBilling: false,
     allowedPlantsCsv: '',
     allowedSlocsCsv: '',
     excludeBlockedPendingOrders: false,
@@ -222,10 +225,12 @@ export function loadWatchFolderConfig(): WatchFolderConfig {
     const raw = localStorage.getItem(WATCH_CONFIG_STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<WatchFolderConfig>;
-    // One-time migrations through v5/v6/v7
+    // One-time migrations through v5/v6/v7/v8/v9
     const needsV5Migration = (parsed.configVersion || 0) < 5;
     const needsV6Migration = (parsed.configVersion || 0) < 6;
-    const needsV7Migration = (parsed.configVersion || 0) < CURRENT_WATCH_CONFIG_VERSION;
+    const needsV8Migration = (parsed.configVersion || 0) < 8;
+    const needsV9Migration = (parsed.configVersion || 0) < 9;
+    const needsVersionSave = (parsed.configVersion || 0) < CURRENT_WATCH_CONFIG_VERSION;
     const migratedSkipExisting = needsV5Migration ? false : Boolean(parsed.skipExistingOnStart);
     const migratedMode: WatchMode =
       needsV6Migration && parsed.mode === 'FG_ONLY'
@@ -239,19 +244,38 @@ export function loadWatchFolderConfig(): WatchFolderConfig {
     const migratedAutoAdjust = needsV6Migration
       ? true
       : parsed.autoAdjustUndeductedPendingSync ?? defaults.autoAdjustUndeductedPendingSync;
+    let mergedBillingKeywords = (parsed.billingKeywords ?? defaults.billingKeywords).trim();
+    if (needsV8Migration && mergedBillingKeywords) {
+      const existingTokens = mergedBillingKeywords
+        .split(/[,;\n]+/)
+        .map((k) => k.trim().toLowerCase())
+        .filter(Boolean);
+      const existingSet = new Set(existingTokens);
+      for (const extra of ['dispatch', 'despatch', 'register', 'sale_reg', 'sales_reg']) {
+        if (!existingSet.has(extra)) {
+          existingTokens.push(extra);
+          existingSet.add(extra);
+        }
+      }
+      mergedBillingKeywords = existingTokens.join(',');
+    }
     const loaded: WatchFolderConfig = {
       ...defaults,
       ...parsed,
       configVersion: CURRENT_WATCH_CONFIG_VERSION,
       skipExistingOnStart: migratedSkipExisting,
       mode: migratedMode,
+      billingKeywords: mergedBillingKeywords || defaults.billingKeywords,
       autoAdjustUndeductedPendingSync: migratedAutoAdjust,
+      autoCreateDemandsFromWatchBilling: needsV9Migration
+        ? false
+        : parsed.autoCreateDemandsFromWatchBilling ?? defaults.autoCreateDemandsFromWatchBilling,
       pollIntervalSec: Math.min(30, Math.max(2, Number(parsed.pollIntervalSec) || 4)),
     };
     if (needsV5Migration) {
       saveWatchFolderConfig(loaded);
       clearProcessedWatchSignatures();
-    } else if (needsV6Migration || needsV7Migration) {
+    } else if (needsVersionSave) {
       saveWatchFolderConfig(loaded);
     }
     return loaded;
@@ -605,6 +629,9 @@ export async function classifyWatchedSpreadsheet(
       const customQty = normalizeHeaderCell(customMap.openQuantity || '');
       const customSo = normalizeHeaderCell(customMap.salesOrder || '');
       const customMat = normalizeHeaderCell(customMap.productCode || '');
+      const customBillObd = normalizeHeaderCell(customMap.billingObd || '');
+      const customBillQty = normalizeHeaderCell(customMap.billingQty || '');
+      const customBillVeh = normalizeHeaderCell(customMap.billingVeh || '');
 
       for (let r = 0; r < Math.min(45, grid.length); r++) {
         const hdrs = (grid[r] as unknown[]).map(normalizeHeaderCell);
@@ -630,6 +657,8 @@ export async function classifyWatchedSpreadsheet(
             'sku',
             'item code',
             'item no',
+            'grade',
+            'variety',
             'matnr',
             ...(customMat ? [customMat] : []),
           ].some((c) => h === c || (c.length >= 4 && h.includes(c)))
@@ -709,6 +738,8 @@ export async function classifyWatchedSpreadsheet(
             'sold to',
             'party code',
             'party id',
+            'party name',
+            'party',
             'customer code',
             'customer id',
             'customer no',
@@ -716,6 +747,8 @@ export async function classifyWatchedSpreadsheet(
             'customer',
             'dealer code',
             'dealer',
+            'consignee',
+            'buyer',
             'distributor code',
             'receiving plant',
             'ship-to party',
@@ -776,6 +809,7 @@ export async function classifyWatchedSpreadsheet(
           [
             'sales order',
             'sales document',
+            'sale order',
             'purchasing document',
             'order no',
             'order number',
@@ -786,8 +820,7 @@ export async function classifyWatchedSpreadsheet(
           h === 'so no'
         );
 
-        // Exclude Pending-Order columns such as "Delivery Block", "Delivery Date", "Req. Delivery Date",
-        // "Delivery Priority", or "Open Delivery Qty" so Pending Order files NEVER misclassify as billing_obd.
+        // Exclude Pending-Order / date / amount columns so Pending Order files NEVER misclassify as billing_obd.
         const isPendingDeliveryMetaCol = (h: string) =>
           h.includes('delivery block') ||
           h.includes('deliv. block') ||
@@ -798,7 +831,13 @@ export async function classifyWatchedSpreadsheet(
           h.includes('delivery priority') ||
           h.includes('open delivery') ||
           h.includes('open deliv') ||
-          h.includes('delivery creation');
+          h.includes('delivery creation') ||
+          h.includes('challan date') ||
+          h.includes('bill date') ||
+          h.includes('billing date') ||
+          h.includes('invoice date') ||
+          h.includes('amount') ||
+          /\bamt\b/.test(h);
 
         const hasObdOrBilling = hdrs.some(
           (h) =>
@@ -806,6 +845,10 @@ export async function classifyWatchedSpreadsheet(
             (h === 'delivery' ||
               h === 'deliv' ||
               h === 'obd' ||
+              h === 'vbeln' ||
+              h === 'bill' ||
+              h === 'challan' ||
+              h === 'invoice' ||
               [
                 'outbound delivery',
                 'delivery document',
@@ -813,25 +856,102 @@ export async function classifyWatchedSpreadsheet(
                 'obd no',
                 'billing document',
                 'billing doc',
+                'billing no',
+                'billing number',
+                'bill doc',
+                'bill no',
                 'invoice no',
                 'invoice number',
+                'inv no',
+                'inv. no',
+                'tax invoice',
+                'dispatch doc',
+                'despatch doc',
+                'dispatch no',
+                'despatch no',
+                'desp no',
+                'challan no',
+                'lr no',
+                'do no',
+                'waybill',
+                'slip no',
+                ...(customBillObd ? [customBillObd] : []),
               ].some((c) => h === c || h.includes(c)))
+        );
+
+        const hasVehCol = hdrs.some((h) =>
+          [
+            'vehicle',
+            'vechicle',
+            'truck',
+            'lorry',
+            'gaadi',
+            'reg no',
+            'registration',
+            ...(customBillVeh ? [customBillVeh] : []),
+          ].some((c) => h.includes(c))
         );
 
         const hasRefDocOrSo = hdrs.some((h) =>
           [
             'sales order',
             'sales document',
+            'sale order',
             'reference document',
             'ref. document',
             'ref. doc',
             'preceding doc',
             'originating doc',
+            'order ref',
+            'ord ref',
+            'so ref',
+            'order no',
+            'order number',
+            'so no',
+            'so number',
             'vgbel',
           ].some((c) => h === c || h.includes(c))
         );
 
-        if (hasObdOrBilling && hasRefDocOrSo && !hasStrictOpenQty) {
+        const hasExplicitDispatchOrBillingQty = hdrs.some((h) =>
+          [
+            'billed qty',
+            'billed quantity',
+            'billing qty',
+            'billing quantity',
+            'invoiced qty',
+            'invoiced quantity',
+            'invoice qty',
+            'fkimg',
+            'despatch qty',
+            'despatched qty',
+            'despatch quantity',
+            'dispatch qty',
+            'dispatched qty',
+            'dispatch quantity',
+            'desp qty',
+            'desp wt',
+            'despatch wt',
+            'dispatch wt',
+            'billed wt',
+            'actual gi',
+            'act gi',
+            'actual delivery',
+            'deliv qty',
+            'delivery qty',
+            'lfimg',
+            'net wt',
+            'net weight',
+            ...(customBillQty ? [customBillQty] : []),
+          ].some((c) => h.includes(c))
+        );
+
+        if (
+          !hasStrictOpenQty &&
+          !hasStrictFgStock &&
+          ((hasObdOrBilling && (hasRefDocOrSo || hasDr || hasMat || hasVehCol || hasExplicitDispatchOrBillingQty)) ||
+            (nameMatchesBilling && (hasVehCol || hasExplicitDispatchOrBillingQty || hasDr)))
+        ) {
           looksBilling = true;
         }
         if ((hasDr && (hasPendingQty || hasSo)) && !looksBilling) {

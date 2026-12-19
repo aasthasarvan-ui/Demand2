@@ -4,6 +4,7 @@ import { DemandLogisticsMeta, DemandMatrixData, WorkspaceBrandingConfig } from '
 import {
   buildDemandDistChannelStyleMap,
   buildDemandPlantStyleMap,
+  getDemandColorHexTheme,
   normalizeBadgePlantCode,
   normalizeDistChannelCode,
   splitRowPlantCodes,
@@ -41,6 +42,16 @@ function toPdfAscii(input: string): string {
     .replace(/[^\x20-\x7E\n\r]/g, '');
 }
 
+function argbToRgb(argb: string): [number, number, number] {
+  const hex = (argb || '').replace(/^FF/i, '');
+  if (hex.length !== 6) return [241, 245, 249];
+  const r = parseInt(hex.slice(0, 2), 16);
+  const g = parseInt(hex.slice(2, 4), 16);
+  const b = parseInt(hex.slice(4, 6), 16);
+  if ([r, g, b].some((n) => Number.isNaN(n))) return [241, 245, 249];
+  return [r, g, b];
+}
+
 export interface DemandPdfOptions {
   obdNo?: string;
   meta?: DemandLogisticsMeta;
@@ -65,6 +76,7 @@ export interface DemandPdfOptions {
   showLineItemNo?: boolean;
   showRemarkCol?: boolean;
   boldNumbers?: boolean;
+  bwPrint?: boolean;
   branding?: WorkspaceBrandingConfig;
   existingDoc?: jsPDF;
 }
@@ -130,8 +142,14 @@ export function buildDemandPdfDoc(
     showLineItemNo = saved.showLineItemNo,
     showRemarkCol = saved.showRemarkCol,
     boldNumbers = saved.boldDataNumbers,
+    bwPrint = saved.bwHighContrast,
     branding,
   } = options;
+  const useColorPrint = !bwPrint;
+  const colorHexTheme = getDemandColorHexTheme(matrix.colorCode);
+  const colorRowFillRgb = argbToRgb(colorHexTheme.rowFillArgb);
+  const colorRowFontRgb = argbToRgb(colorHexTheme.rowFontArgb);
+  const colorHdrFillRgb = argbToRgb(colorHexTheme.headerFillArgb);
   const brandTitle = getDisplayBrandName(branding);
 
   const resolvedFontFamily = normalizeDemandFontFamily(fontFamily);
@@ -185,56 +203,7 @@ export function buildDemandPdfDoc(
         Boolean(r.posCode)
     );
 
-  let wSr = 6.5;
-  let wVeh = showVehCol ? 17.5 : 0;
-  let wRoute = showRouteCol ? 10 : 0;
-  let wAg = showAgCol ? 9.5 : 0;
-  let wDr = showDrCol ? 15.5 : 0;
-  let wSo = showSoCol ? 19.5 : 0;
-  let wSoDate = showSoDateCol ? 16 : 0;
-  let wDistCh = showDistChCol ? 13 : 0;
-  let wPlant = showPlantCode ? 12.5 : 0;
-  let wTot = 11.5;
-  let wRem = hasAnyRemark ? 19 : 0;
-  const wPartyMin = orientation === 'landscape' ? 30 : 21;
-  const wPartyDefault = orientation === 'landscape' ? 40 : 27;
-
   const skuCount = Math.max(1, products.length);
-  const minDesiredSkuTotal = skuCount * (orientation === 'landscape' ? 9.5 : 7.5);
-  let nonSkuBase =
-    wSr + wVeh + wRoute + wAg + wDr + wSo + wSoDate + wDistCh + wPlant + wPartyDefault + wTot + wRem;
-
-  // Compress fixed text columns smoothly if a wide SKU count needs horizontal breathing room
-  if (usableWidth - nonSkuBase < minDesiredSkuTotal) {
-    const targetNonSkuMax = Math.max(
-      wSr + wPartyMin + wTot + 10,
-      usableWidth - skuCount * (orientation === 'landscape' ? 8.2 : 6.4)
-    );
-    if (nonSkuBase > targetNonSkuMax && nonSkuBase > 0) {
-      const hRatio = Math.max(0.68, targetNonSkuMax / nonSkuBase);
-      wSr = Math.max(5.2, wSr * hRatio);
-      if (wVeh > 0) wVeh = Math.max(13, wVeh * hRatio);
-      if (wRoute > 0) wRoute = Math.max(7.5, wRoute * hRatio);
-      if (wAg > 0) wAg = Math.max(7.5, wAg * hRatio);
-      if (wDr > 0) wDr = Math.max(12.5, wDr * hRatio);
-      if (wSo > 0) wSo = Math.max(15.5, wSo * hRatio);
-      if (wSoDate > 0) wSoDate = Math.max(13, wSoDate * hRatio);
-      if (wDistCh > 0) wDistCh = Math.max(9.5, wDistCh * hRatio);
-      if (wPlant > 0) wPlant = Math.max(9.5, wPlant * hRatio);
-      if (wRem > 0) wRem = Math.max(14, wRem * hRatio);
-      wTot = Math.max(9.5, wTot * hRatio);
-      nonSkuBase =
-        wSr + wVeh + wRoute + wAg + wDr + wSo + wSoDate + wDistCh + wPlant + wPartyDefault * hRatio + wTot + wRem;
-    }
-  }
-
-  const fixedMinusPartyAndSkus =
-    wSr + wVeh + wRoute + wAg + wDr + wSo + wSoDate + wDistCh + wPlant + wTot + wRem;
-  const rawRemainingForSkus = Math.max(skuCount * 5.6, usableWidth - fixedMinusPartyAndSkus - wPartyMin);
-  const wSku = Math.max(5.6, Math.min(26, rawRemainingForSkus / skuCount));
-  const usedSkuTotal = wSku * skuCount;
-  const wParty = Math.max(wPartyMin, usableWidth - (fixedMinusPartyAndSkus + usedSkuTotal));
-
   const customZoomFactor =
     effectiveFitMode === 'custom_scale'
       ? Math.max(0.35, Math.min(1.25, customScalePct / 100))
@@ -246,6 +215,45 @@ export function buildDemandPdfDoc(
     meta && (meta.driverName || meta.transporterName || meta.lrChallanNo || meta.kantaNetMt)
   );
 
+  // Pre-compute clean display strings per row for accurate width measurement & drawing
+  const rowPlantLabels = matrix.rows.map((row) => {
+    const plantSummary = summarizeRowPlants(row.plantCodes, row.quantities, row.plantCode);
+    const rowPlantCodes = splitRowPlantCodes(plantSummary);
+    return {
+      rowPlantCodes,
+      text:
+        rowPlantCodes.length > 0
+          ? rowPlantCodes
+              .map((p) => {
+                // Resolved plant short codes match draw step cleanly
+                return p;
+              })
+              .join(' / ')
+          : '-',
+    };
+  });
+  const pdfPlantStyleMap = buildDemandPlantStyleMap(matrix.rows);
+  const formattedPlantDisplayList = rowPlantLabels.map((entry) =>
+    entry.rowPlantCodes.length > 0
+      ? entry.rowPlantCodes
+          .map((p) => {
+            const st = pdfPlantStyleMap.get(p);
+            return st ? `${st.shortCode}:${p}` : p;
+          })
+          .join(' / ')
+      : '-'
+  );
+
+  const rowRemarkRawList = matrix.rows.map((row) => {
+    const remarks: string[] = [];
+    if (row.multiSoCount >= 2) remarks.push(`${row.multiSoCount} SOs`);
+    if (row.isManual) remarks.push('MANUAL');
+    if ((row.channel && row.channel !== 'STANDARD') || row.posCode) {
+      remarks.push(formatDispatchChannelLabel(row.channel, row.posCode));
+    }
+    return toPdfAscii(remarks.join(' | '));
+  });
+
   const fitMaterialCodeCell = (
     rawCode: string,
     cellW: number,
@@ -253,11 +261,11 @@ export function buildDemandPdfDoc(
   ): { fontPt: number; lines: string[] } => {
     const codeStr = toPdfAscii(rawCode).trim();
     if (!codeStr) return { fontPt: preferredPt, lines: [''] };
-    const innerW = Math.max(4.6, cellW - 0.7);
+    const innerW = Math.max(4.6, cellW - 0.8);
     doc.setFont(pdfFontName, 'bold');
 
-    // Step 1: Try keeping full material code on 1 crisp line by scaling font size down smoothly
-    const startPt = Math.min(preferredPt, 7.2);
+    // Step 1: Keep full material code on 1 crisp line whenever cellW fits (scaling down slightly only if needed)
+    const startPt = Math.min(preferredPt, 7.6);
     for (let pt = startPt; pt >= 3.1; pt -= 0.25) {
       doc.setFontSize(pt);
       if (doc.getTextWidth(codeStr) <= innerW) {
@@ -265,7 +273,7 @@ export function buildDemandPdfDoc(
       }
     }
 
-    // Step 2: Very narrow SKU column with extra-long code -> cleanly wrap into 2 full lines (never drop characters)
+    // Step 2: Ultra-narrow SKU column -> cleanly wrap into 2 full lines without dropping characters
     for (let pt = Math.min(preferredPt, 4.4); pt >= 2.7; pt -= 0.25) {
       doc.setFontSize(pt);
       const wrapped = doc.splitTextToSize(codeStr, innerW) as string[];
@@ -279,67 +287,423 @@ export function buildDemandPdfDoc(
     return { fontPt: 2.8, lines: [codeStr.slice(0, mid), codeStr.slice(mid)] };
   };
 
+  interface ColumnWidthAllocation {
+    wSr: number;
+    wVeh: number;
+    wRoute: number;
+    wAg: number;
+    wDr: number;
+    wSo: number;
+    wSoDate: number;
+    wDistCh: number;
+    wPlant: number;
+    wParty: number;
+    wSku: number;
+    wTot: number;
+    wRem: number;
+  }
+
+  // Content-aware, space-first column allocator:
+  // 1) Measures actual single-line text widths at the active font sizes.
+  // 2) If total desired single-line widths fit inside usableWidth -> expands horizontally so NO column wraps prematurely while free space remains!
+  // 3) Only wraps/shrinks proportionally when content genuinely exceeds usableWidth.
+  const allocateColumnWidths = (skuPt: number, bodyPt: number): ColumnWidthAllocation => {
+    const padCell = 2.4;
+    const padHdr = 2.6;
+
+    const measureMaxW = (
+      headerLbl: string,
+      values: string[],
+      fontPtHdr: number,
+      fontPtBody: number,
+      boldBody: boolean,
+      minMm: number,
+      maxMm: number
+    ): number => {
+      doc.setFont(pdfFontName, 'bold');
+      doc.setFontSize(fontPtHdr);
+      let best = doc.getTextWidth(toPdfAscii(headerLbl)) + padHdr;
+      doc.setFont(pdfFontName, boldBody ? 'bold' : 'normal');
+      doc.setFontSize(fontPtBody);
+      for (const v of values) {
+        if (!v) continue;
+        const w = doc.getTextWidth(toPdfAscii(v)) + padCell;
+        if (w > best) best = w;
+      }
+      return Math.max(minMm, Math.min(maxMm, best));
+    };
+
+    const desiredSr = measureMaxW(
+      'SR',
+      matrix.rows.map((_r, idx) => String(idx + 1)),
+      skuPt,
+      bodyPt,
+      false,
+      5.2,
+      10
+    );
+    const desiredVeh = showVehCol
+      ? measureMaxW(
+          'Vehicle No',
+          matrix.rows.map((r) => r.vehicleNo || matrix.vehicleNo || ''),
+          skuPt,
+          bodyPt,
+          false,
+          13.5,
+          28
+        )
+      : 0;
+    const desiredRoute = showRouteCol
+      ? measureMaxW(
+          'Route',
+          matrix.rows.map((r) => r.route || ''),
+          skuPt,
+          bodyPt,
+          false,
+          7.5,
+          17
+        )
+      : 0;
+    const desiredAg = showAgCol
+      ? measureMaxW(
+          'AG',
+          matrix.rows.map((r) => r.agNo || ''),
+          skuPt,
+          bodyPt,
+          true,
+          7.5,
+          15
+        )
+      : 0;
+    const desiredDr = showDrCol
+      ? measureMaxW(
+          'DR Code',
+          matrix.rows.map((r) => r.drCode || ''),
+          skuPt,
+          bodyPt,
+          false,
+          12.5,
+          24
+        )
+      : 0;
+    const desiredSo = showSoCol
+      ? measureMaxW(
+          'Sales Order',
+          matrix.rows.map((r) => r.salesOrder || ''),
+          skuPt,
+          bodyPt,
+          false,
+          15.5,
+          26
+        )
+      : 0;
+    const desiredSoDate = showSoDateCol
+      ? measureMaxW(
+          'SO Date',
+          matrix.rows.map((r) => (r.orderDate ? formatDisplayDate(r.orderDate) : '-')),
+          skuPt,
+          bodyPt,
+          false,
+          13,
+          22
+        )
+      : 0;
+    const desiredDistCh = showDistChCol
+      ? measureMaxW(
+          'Dist Chl',
+          matrix.rows.map((r) => r.distributionChannel || '-'),
+          skuPt,
+          bodyPt,
+          true,
+          10,
+          19
+        )
+      : 0;
+    const desiredPlant = showPlantCode
+      ? measureMaxW('Plant', formattedPlantDisplayList, skuPt, bodyPt, true, 10.5, 28)
+      : 0;
+
+    const rowTotalStrings = matrix.rows.map((r) =>
+      String(products.reduce((s, p) => s + (Number(r.quantities[p.key]) || 0), 0))
+    );
+    const desiredTot = measureMaxW(
+      'TOTAL',
+      [...rowTotalStrings, String(grandTotal)],
+      skuPt,
+      Math.max(bodyPt + 0.2, bodyPt),
+      true,
+      9.8,
+      19
+    );
+
+    const desiredRem = hasAnyRemark
+      ? measureMaxW(
+          'Remark',
+          [...rowRemarkRawList, `${weight.totalMt.toFixed(2)} MT`],
+          skuPt,
+          bodyPt,
+          false,
+          15,
+          44
+        )
+      : 0;
+
+    const desiredParty = measureMaxW(
+      'Farmer / Party Name',
+      ['Material Code ->', ...matrix.rows.map((r) => r.partyName || '')],
+      skuPt,
+      bodyPt,
+      true,
+      orientation === 'landscape' ? 28 : 20,
+      95
+    );
+
+    // Measure SKU single-line width across code, description, totals, and sub-tags
+    doc.setFont(pdfFontName, 'bold');
+    doc.setFontSize(skuPt);
+    let maxSkuDescW = 7.5;
+    let maxSkuCodeW = 7.5;
+    let maxSkuBodyW = 6.5;
+    products.forEach((p) => {
+      doc.setFont(pdfFontName, 'bold');
+      doc.setFontSize(skuPt);
+      const cw = doc.getTextWidth(toPdfAscii(p.materialCode || '')) + 2.2;
+      const dw = doc.getTextWidth(toPdfAscii(p.productDescription || p.materialCode || '')) + 2.4;
+      if (cw > maxSkuCodeW) maxSkuCodeW = cw;
+      if (dw > maxSkuDescW) maxSkuDescW = dw;
+
+      doc.setFontSize(Math.max(4.8, bodyPt + 0.2));
+      const tw = doc.getTextWidth(String(colTotals[p.key] || 0)) + 2.0;
+      if (tw > maxSkuBodyW) maxSkuBodyW = tw;
+
+      matrix.rows.forEach((row) => {
+        const q = Number(row.quantities[p.key]) || 0;
+        if (q <= 0) return;
+        const li = showLineItemNo ? (row.lineItemNos?.[p.key] || '').trim() : '';
+        const itemPlant = showPlantCode
+          ? normalizeBadgePlantCode(normalizePlantCode(row.plantCodes?.[p.key] || row.plantCode))
+          : '';
+        if (li || itemPlant) {
+          doc.setFont(pdfFontName, 'normal');
+          doc.setFontSize(Math.max(4.0, bodyPt - 1.2));
+          const subStr = [li ? `#${li}` : '', itemPlant ? `U1:${itemPlant}` : '']
+            .filter(Boolean)
+            .join(' ');
+          const sw = doc.getTextWidth(toPdfAscii(subStr)) + 1.8;
+          if (sw > maxSkuBodyW) maxSkuBodyW = sw;
+        }
+      });
+    });
+
+    const desiredSkuSingle = Math.max(7.2, maxSkuCodeW, maxSkuDescW, maxSkuBodyW);
+    const totalProtectedDesired =
+      desiredSr +
+      desiredVeh +
+      desiredRoute +
+      desiredAg +
+      desiredDr +
+      desiredSo +
+      desiredSoDate +
+      desiredDistCh +
+      desiredPlant +
+      desiredTot;
+
+    const totalAllSingleLineDesired =
+      totalProtectedDesired + desiredParty + desiredRem + desiredSkuSingle * skuCount;
+
+    // Case A: Everything fits on 1 single line with room to spare!
+    // Give EVERY column its exact unwrapped width first, then distribute surplus horizontally to Party, SKUs & Remark.
+    if (totalAllSingleLineDesired <= usableWidth) {
+      const surplus = usableWidth - totalAllSingleLineDesired;
+      const remShare = desiredRem > 0 ? Math.min(10, surplus * 0.1) : 0;
+      const afterRemSurplus = surplus - remShare;
+      // Bias extra breathing room toward Party & SKUs cleanly without distorting the sheet
+      const partyWeight = Math.max(20, desiredParty);
+      const skuWeight = Math.max(12, desiredSkuSingle) * skuCount;
+      const totalFlexWeight = partyWeight + skuWeight;
+      const partyExtra = afterRemSurplus * (partyWeight / totalFlexWeight);
+      const skuExtraEach = (afterRemSurplus - partyExtra) / skuCount;
+
+      return {
+        wSr: desiredSr,
+        wVeh: desiredVeh,
+        wRoute: desiredRoute,
+        wAg: desiredAg,
+        wDr: desiredDr,
+        wSo: desiredSo,
+        wSoDate: desiredSoDate,
+        wDistCh: desiredDistCh,
+        wPlant: desiredPlant,
+        wParty: desiredParty + partyExtra,
+        wSku: desiredSkuSingle + skuExtraEach,
+        wTot: desiredTot,
+        wRem: desiredRem + remShare,
+      };
+    }
+
+    // Case B: Tighter page width -> keep fixed IDs compact cleanly, allocate remaining space proportionally across Party + SKUs + Remark
+    let wSr = desiredSr;
+    let wVeh = desiredVeh;
+    let wRoute = desiredRoute;
+    let wAg = desiredAg;
+    let wDr = desiredDr;
+    let wSo = desiredSo;
+    let wSoDate = desiredSoDate;
+    let wDistCh = desiredDistCh;
+    let wPlant = desiredPlant;
+    let wTot = desiredTot;
+
+    const minPartyFloor = orientation === 'landscape' ? 24 : 18;
+    const minSkuFloor = skuCount > 16 ? 5.2 : 6.0;
+    const minRemFloor = desiredRem > 0 ? 12.5 : 0;
+    const minFlexNeeded = minPartyFloor + minSkuFloor * skuCount + minRemFloor;
+
+    const protectedSum = wSr + wVeh + wRoute + wAg + wDr + wSo + wSoDate + wDistCh + wPlant + wTot;
+    const availableForFlexRaw = usableWidth - protectedSum;
+
+    if (availableForFlexRaw < minFlexNeeded && protectedSum > 0) {
+      const maxProtectedBudget = Math.max(20, usableWidth - minFlexNeeded);
+      const pRatio = Math.max(0.7, maxProtectedBudget / protectedSum);
+      wSr = Math.max(5.0, wSr * pRatio);
+      if (wVeh > 0) wVeh = Math.max(12.5, wVeh * pRatio);
+      if (wRoute > 0) wRoute = Math.max(7.2, wRoute * pRatio);
+      if (wAg > 0) wAg = Math.max(7.0, wAg * pRatio);
+      if (wDr > 0) wDr = Math.max(11.5, wDr * pRatio);
+      if (wSo > 0) wSo = Math.max(14.5, wSo * pRatio);
+      if (wSoDate > 0) wSoDate = Math.max(12.0, wSoDate * pRatio);
+      if (wDistCh > 0) wDistCh = Math.max(9.0, wDistCh * pRatio);
+      if (wPlant > 0) wPlant = Math.max(9.0, wPlant * pRatio);
+      wTot = Math.max(9.0, wTot * pRatio);
+    }
+
+    const updatedProtectedSum =
+      wSr + wVeh + wRoute + wAg + wDr + wSo + wSoDate + wDistCh + wPlant + wTot;
+    const flexBudget = Math.max(minFlexNeeded, usableWidth - updatedProtectedSum);
+
+    // Proportional water-filling between Party, SKUs, and Remark based on real content desire
+    let wRem = desiredRem > 0 ? Math.max(minRemFloor, Math.min(desiredRem, flexBudget * 0.12)) : 0;
+    const partyAndSkuBudget = flexBudget - wRem;
+
+    // Never cap Party tightly when SKUs already fit, AND never bloat Party when SKUs need width to avoid 4-line wrapping!
+    const idealPartyCap = Math.min(desiredParty, partyAndSkuBudget * (skuCount <= 4 ? 0.36 : 0.28));
+    const idealSkuTotal = desiredSkuSingle * skuCount;
+
+    let wSku: number;
+    let wParty: number;
+    if (idealSkuTotal + minPartyFloor <= partyAndSkuBudget) {
+      // SKUs can stay 100% unwrapped or nearly unwrapped! Give SKUs what they need, give Party the rest (up to desired + spare)
+      wSku = Math.min(desiredSkuSingle, Math.max(minSkuFloor, idealSkuTotal / skuCount));
+      const leftoverForParty = partyAndSkuBudget - wSku * skuCount;
+      if (leftoverForParty <= desiredParty) {
+        wParty = leftoverForParty;
+      } else {
+        // Extra leftover width after Party already fits on 1 line -> share cleanly with SKUs
+        const extraAfterParty = leftoverForParty - desiredParty;
+        wParty = desiredParty + extraAfterParty * 0.45;
+        wSku += (extraAfterParty * 0.55) / skuCount;
+      }
+    } else {
+      // Both Party & SKUs need proportional budget
+      const partyDesireRatio = Math.max(
+        minPartyFloor,
+        Math.min(idealPartyCap, desiredParty)
+      );
+      const rawPartyShare =
+        partyAndSkuBudget * (partyDesireRatio / (partyDesireRatio + idealSkuTotal));
+      wParty = Math.max(minPartyFloor, Math.min(partyAndSkuBudget - minSkuFloor * skuCount, rawPartyShare));
+      wSku = Math.max(minSkuFloor, (partyAndSkuBudget - wParty) / skuCount);
+    }
+
+    // Final normalization guarantee so sum === usableWidth within 0.01mm
+    const finalTotal =
+      wSr + wVeh + wRoute + wAg + wDr + wSo + wSoDate + wDistCh + wPlant + wParty + wSku * skuCount + wTot + wRem;
+    if (Math.abs(finalTotal - usableWidth) > 0.05 && finalTotal > 0) {
+      wParty = Math.max(12, wParty + (usableWidth - finalTotal));
+    }
+
+    return {
+      wSr,
+      wVeh,
+      wRoute,
+      wAg,
+      wDr,
+      wSo,
+      wSoDate,
+      wDistCh,
+      wPlant,
+      wParty,
+      wSku,
+      wTot,
+      wRem,
+    };
+  };
+
   // Compute complete vertical layout at a given vertical compression multiplier `vComp` (1.0 = full natural)
   const measureLayout = (vComp: number) => {
     const baseSkuPt =
-      (skuCount > 16 ? 5.4 : skuCount > 11 ? 6.2 : skuCount > 7 ? 6.8 : 7.5) * clampUserFontScale;
+      (skuCount > 16 ? 5.6 : skuCount > 11 ? 6.4 : skuCount > 7 ? 7.0 : 7.8) * clampUserFontScale;
     const baseBodyPt =
-      (skuCount > 16 ? 5.8 : skuCount > 11 ? 6.5 : 7.3) * clampUserFontScale;
+      (skuCount > 16 ? 6.0 : skuCount > 11 ? 6.7 : 7.5) * clampUserFontScale;
 
-    const fontShrink = vComp < 0.92 ? Math.max(0.6, Math.pow(vComp, 0.55)) : 1;
-    const skuFontPt = Math.max(4.4, baseSkuPt * fontShrink);
-    const bodyFontPt = Math.max(4.6, baseBodyPt * fontShrink);
+    const fontShrink = vComp < 0.92 ? Math.max(0.58, Math.pow(vComp, 0.56)) : 1;
+    const skuFontPt = Math.max(4.2, baseSkuPt * fontShrink);
+    const bodyFontPt = Math.max(4.4, baseBodyPt * fontShrink);
+
+    // Re-allocate column widths dynamically for this font size!
+    // Smaller fonts when compressing vertically allow even more text to stay on 1 line horizontally!
+    const colsW = allocateColumnWidths(skuFontPt, bodyFontPt);
 
     const bannerRawH = hasMetaLine ? 18.5 : 14;
-    const bannerH = Math.max(9.2, bannerRawH * (halfPage ? Math.min(0.76, vComp + 0.08) : Math.max(0.66, vComp)));
+    const bannerH = Math.max(9.0, bannerRawH * (halfPage ? Math.min(0.76, vComp + 0.08) : Math.max(0.64, vComp)));
     const bannerGap = Math.max(1.0, (halfPage ? 1.4 : 2.3) * Math.max(0.55, vComp));
 
-    const matLayouts = products.map((p) => fitMaterialCodeCell(p.materialCode, wSku, skuFontPt));
+    const matLayouts = products.map((p) => fitMaterialCodeCell(p.materialCode, colsW.wSku, skuFontPt));
     const maxMatLines = Math.max(1, ...matLayouts.map((m) => m.lines.length));
     const matH =
       maxMatLines >= 2
-        ? Math.max(5.4, (halfPage ? 5.8 : 7.4) * Math.max(0.68, vComp))
-        : Math.max(3.4, (halfPage ? 4.0 : 5.2) * Math.max(0.62, vComp));
+        ? Math.max(5.2, (halfPage ? 5.6 : 7.2) * Math.max(0.66, vComp))
+        : Math.max(3.3, (halfPage ? 3.9 : 5.1) * Math.max(0.62, vComp));
 
     doc.setFont(pdfFontName, 'bold');
     doc.setFontSize(skuFontPt);
-    const maxDescLineCount = vComp < 0.6 ? 2 : halfPage ? 3 : 4;
     const descLinesByProd = products.map((p) => {
       const wrapped = doc.splitTextToSize(
         toPdfAscii(p.productDescription || p.materialCode),
-        Math.max(4, wSku - 1.2)
+        Math.max(4, colsW.wSku - 1.4)
       ) as string[];
-      return wrapped.slice(0, maxDescLineCount);
+      return wrapped.length > 0 ? wrapped : [toPdfAscii(p.productDescription || p.materialCode)];
     });
     const maxDescLines = Math.max(1, ...descLinesByProd.map((arr) => arr.length));
-    const descStep = Math.max(1.75, (halfPage ? 2.25 : 2.85) * Math.max(0.62, vComp));
-    const descH = Math.max(4.2, maxDescLines * descStep + Math.max(0.9, 2.0 * vComp));
+    const descStep = Math.max(1.7, skuFontPt * 0.41);
+    const descH = Math.max(4.2, maxDescLines * descStep + Math.max(1.0, 2.0 * vComp));
 
-    const lineStep = Math.max(1.8, (halfPage ? 2.25 : 2.95) * Math.max(0.6, vComp));
-    const cellPadY = Math.max(0.75, (halfPage ? 1.0 : 1.9) * Math.max(0.45, vComp));
-    const minRowH = Math.max(2.9, 5.8 * vComp * customZoomFactor);
+    const lineStep = Math.max(1.75, bodyFontPt * 0.42);
+    const cellPadY = Math.max(0.75, (halfPage ? 0.95 : 1.8) * Math.max(0.45, vComp));
+    const minRowH = Math.max(2.8, 5.4 * vComp * customZoomFactor);
 
-    doc.setFont(pdfFontName, 'normal');
-    doc.setFontSize(bodyFontPt);
-    const maxPartyLines = vComp < 0.58 || halfPage ? 2 : 3;
-
-    const rowLayouts: ComputedRowLayout[] = matrix.rows.map((row) => {
+    const rowLayouts: ComputedRowLayout[] = matrix.rows.map((row, idx) => {
+      doc.setFont(pdfFontName, 'bold');
+      doc.setFontSize(bodyFontPt);
       const partyText = toPdfAscii(row.partyName || '');
-      const partyLines = (
-        doc.splitTextToSize(partyText, Math.max(12, wParty - 2.0)) as string[]
-      ).slice(0, maxPartyLines);
+      const partyWrapped = doc.splitTextToSize(
+        partyText,
+        Math.max(12, colsW.wParty - 2.0)
+      ) as string[];
+      const partyLines = partyWrapped.length > 0 ? partyWrapped : [''];
 
-      const remarks: string[] = [];
-      if (row.multiSoCount >= 2) remarks.push(`${row.multiSoCount} SOs`);
-      if (row.isManual) remarks.push('MANUAL');
-      if ((row.channel && row.channel !== 'STANDARD') || row.posCode) {
-        remarks.push(formatDispatchChannelLabel(row.channel, row.posCode));
-      }
-      const remarkStr = toPdfAscii(remarks.join(' | '));
+      doc.setFont(pdfFontName, 'normal');
+      doc.setFontSize(bodyFontPt);
+      const remarkStr = rowRemarkRawList[idx] || '';
       const remarkLines =
-        wRem > 0 && remarkStr
-          ? (doc.splitTextToSize(remarkStr, Math.max(8, wRem - 1.8)) as string[]).slice(0, 2)
+        colsW.wRem > 0 && remarkStr
+          ? (doc.splitTextToSize(remarkStr, Math.max(8, colsW.wRem - 1.8)) as string[])
           : [];
+
+      const plantStr = formattedPlantDisplayList[idx] || '-';
+      const plantLinesCount =
+        colsW.wPlant > 0 && plantStr
+          ? (doc.splitTextToSize(toPdfAscii(plantStr), Math.max(6, colsW.wPlant - 1.6)) as string[]).length
+          : 1;
 
       const hasAnyLineItemInRow = products.some((p) => {
         if ((Number(row.quantities[p.key]) || 0) <= 0) return false;
@@ -352,18 +716,28 @@ export function buildDemandPdfDoc(
         1,
         partyLines.length,
         remarkLines.length,
+        plantLinesCount,
         hasAnyLineItemInRow ? 2 : 1
       );
       const rowH = Math.max(minRowH, maxLines * lineStep + cellPadY);
       return { partyLines, remarkLines, hasAnyLineItemInRow, rowH };
     });
 
-    const totRowH = Math.max(3.6, (halfPage ? 4.6 : 6.5) * Math.max(0.6, vComp) * Math.min(1.15, customZoomFactor));
+    const totRowH = Math.max(
+      3.5,
+      (halfPage ? 4.5 : 6.4) * Math.max(0.58, vComp) * Math.min(1.15, customZoomFactor)
+    );
     const rowsHeightSum = rowLayouts.reduce((s, r) => s + r.rowH, 0);
-    const projectedBottomY = topY + bannerH + bannerGap + matH + descH + rowsHeightSum + totRowH;
+    const stampAllowance =
+      branding?.showStampOnDemand && (branding.stampDataUrl || branding.signatureDataUrl)
+        ? 14 * Math.max(0.65, vComp)
+        : 0;
+    const projectedBottomY =
+      topY + bannerH + bannerGap + matH + descH + rowsHeightSum + totRowH + stampAllowance;
 
     return {
       vComp,
+      colsW,
       skuFontPt,
       bodyFontPt,
       bannerH,
@@ -385,19 +759,35 @@ export function buildDemandPdfDoc(
   let layout = measureLayout(halfPage ? 0.8 : 1.0);
   if (fitOnePage) {
     let iter = 0;
-    while (layout.projectedBottomY > targetMaxY && iter < 8 && layout.vComp > 0.34) {
+    while (layout.projectedBottomY > targetMaxY && iter < 10 && layout.vComp > 0.30) {
       const usableSpan = Math.max(20, targetMaxY - topY);
       const currentSpan = Math.max(20, layout.projectedBottomY - topY);
       const ratio = usableSpan / currentSpan;
-      const nextComp = Math.max(0.34, layout.vComp * ratio * 0.96);
+      const nextComp = Math.max(0.30, layout.vComp * ratio * 0.96);
       if (Math.abs(nextComp - layout.vComp) < 0.01) {
-        layout = measureLayout(Math.max(0.34, layout.vComp - 0.04));
+        layout = measureLayout(Math.max(0.30, layout.vComp - 0.04));
       } else {
         layout = measureLayout(nextComp);
       }
       iter += 1;
     }
   }
+
+  const {
+    wSr,
+    wVeh,
+    wRoute,
+    wAg,
+    wDr,
+    wSo,
+    wSoDate,
+    wDistCh,
+    wPlant,
+    wParty,
+    wSku,
+    wTot,
+    wRem,
+  } = layout.colsW;
 
   const drawHeaderBanner = (): number => {
     let y = topY;
@@ -407,13 +797,23 @@ export function buildDemandPdfDoc(
     const qrBoxMm = hasQr ? Math.min(19, bannerH - 0.8) : 0;
     const textBoxW = hasQr ? usableWidth - qrBoxMm - 3 : usableWidth;
 
-    doc.setFillColor(241, 245, 249);
+    const bannerFillRgb: [number, number, number] = useColorPrint
+      ? colorRowFillRgb
+      : [241, 245, 249];
+    const bannerTitleRgb: [number, number, number] = useColorPrint
+      ? colorRowFontRgb
+      : [15, 23, 42];
+    const bannerSubRgb: [number, number, number] = useColorPrint
+      ? colorRowFontRgb
+      : [51, 65, 85];
+
+    doc.setFillColor(bannerFillRgb[0], bannerFillRgb[1], bannerFillRgb[2]);
     doc.setDrawColor(148, 163, 184);
     doc.rect(marginX, y, usableWidth, bannerH, 'FD');
 
     doc.setFont(pdfFontName, 'bold');
     doc.setFontSize(compactBanner ? 8.8 : 10.8);
-    doc.setTextColor(15, 23, 42);
+    doc.setTextColor(bannerTitleRgb[0], bannerTitleRgb[1], bannerTitleRgb[2]);
     const titleStr = toPdfAscii(
       `VEHICLE DEMAND SHEET - ${matrix.vehicleNo || 'ALL'} (${matrix.colorCode || 'CLR'})`
     );
@@ -423,7 +823,7 @@ export function buildDemandPdfDoc(
 
     doc.setFont(pdfFontName, 'normal');
     doc.setFontSize(compactBanner ? 6.4 : 7.7);
-    doc.setTextColor(51, 65, 85);
+    doc.setTextColor(bannerSubRgb[0], bannerSubRgb[1], bannerSubRgb[2]);
     const channelLbl =
       matrix.planChannel && (matrix.planChannel !== 'STANDARD' || matrix.posCode)
         ? ` | Plan: ${formatDispatchChannelLabel(matrix.planChannel, matrix.posCode)}`
@@ -549,10 +949,17 @@ export function buildDemandPdfDoc(
       { label: 'Farmer / Party Name', w: wParty, align: 'left' },
     ];
 
+    const hdr2FillRgb: [number, number, number] = useColorPrint
+      ? colorHdrFillRgb
+      : [226, 232, 240];
+    const hdr2TextRgb: [number, number, number] = useColorPrint
+      ? [255, 255, 255]
+      : [15, 23, 42];
+
     staticCols.forEach((col) => {
-      doc.setFillColor(226, 232, 240);
+      doc.setFillColor(hdr2FillRgb[0], hdr2FillRgb[1], hdr2FillRgb[2]);
       doc.rect(x, y, col.w, descH, 'FD');
-      doc.setTextColor(15, 23, 42);
+      doc.setTextColor(hdr2TextRgb[0], hdr2TextRgb[1], hdr2TextRgb[2]);
       const tx =
         col.align === 'center' ? x + col.w / 2 : col.align === 'right' ? x + col.w - 1.0 : x + 1.0;
       doc.text(col.label, tx, y + descH / 2 + 0.8, {
@@ -563,9 +970,9 @@ export function buildDemandPdfDoc(
     });
 
     products.forEach((_p, idx) => {
-      doc.setFillColor(226, 232, 240);
+      doc.setFillColor(hdr2FillRgb[0], hdr2FillRgb[1], hdr2FillRgb[2]);
       doc.rect(x, y, wSku, descH, 'FD');
-      doc.setTextColor(15, 23, 42);
+      doc.setTextColor(hdr2TextRgb[0], hdr2TextRgb[1], hdr2TextRgb[2]);
       const lines = layout.descLinesByProd[idx];
       const textBlockH = lines.length * descStep;
       const startTextY = y + Math.max(1.8, (descH - textBlockH) / 2 + descStep * 0.65);
@@ -578,14 +985,16 @@ export function buildDemandPdfDoc(
       x += wSku;
     });
 
-    doc.setFillColor(226, 232, 240);
+    doc.setFillColor(hdr2FillRgb[0], hdr2FillRgb[1], hdr2FillRgb[2]);
     doc.rect(x, y, wTot, descH, 'FD');
+    doc.setTextColor(hdr2TextRgb[0], hdr2TextRgb[1], hdr2TextRgb[2]);
     doc.text('TOTAL', x + wTot / 2, y + descH / 2 + 0.8, { align: 'center' });
     x += wTot;
 
     if (wRem > 0) {
-      doc.setFillColor(226, 232, 240);
+      doc.setFillColor(hdr2FillRgb[0], hdr2FillRgb[1], hdr2FillRgb[2]);
       doc.rect(x, y, wRem, descH, 'FD');
+      doc.setTextColor(hdr2TextRgb[0], hdr2TextRgb[1], hdr2TextRgb[2]);
       doc.text('Remark', x + 1.0, y + descH / 2 + 0.8);
     }
 
@@ -643,7 +1052,13 @@ export function buildDemandPdfDoc(
 
     let x = marginX;
     const isAlt = rIdx % 2 === 1;
-    const fillRgb: [number, number, number] = isAlt ? [248, 250, 252] : [255, 255, 255];
+    const fillRgb: [number, number, number] = useColorPrint
+      ? isAlt
+        ? colorRowFillRgb
+        : [255, 255, 255]
+      : isAlt
+      ? [248, 250, 252]
+      : [255, 255, 255];
 
     const drawCell = (
       w: number,
@@ -658,24 +1073,30 @@ export function buildDemandPdfDoc(
       }
     ) => {
       const cFill = cellColors?.fillRgb || fillRgb;
-      const cText = cellColors?.textRgb || [15, 23, 42];
+      const cText = cellColors?.textRgb || (useColorPrint ? colorRowFontRgb : [15, 23, 42]);
       doc.setFillColor(cFill[0], cFill[1], cFill[2]);
       doc.setDrawColor(148, 163, 184);
       doc.rect(x, curY, w, rowH, 'FD');
       doc.setFont(pdfFontName, bold ? 'bold' : 'normal');
       doc.setFontSize(layout.bodyFontPt);
       doc.setTextColor(cText[0], cText[1], cText[2]);
-      const arr = Array.isArray(txt) ? txt : [txt];
+      const innerCellW = Math.max(3.5, w - 1.6);
+      const rawArr = Array.isArray(txt) ? txt : [txt];
+      const arr = rawArr.flatMap((item) => {
+        const clean = toPdfAscii(item);
+        if (!clean) return [''];
+        const split = doc.splitTextToSize(clean, innerCellW) as string[];
+        return split.length > 0 ? split : [clean];
+      });
       const hasSub = Boolean(subLineTag);
       const totalLines = arr.length + (hasSub ? 1 : 0);
       const blockH = totalLines * lineStep;
       const startTxtY = curY + Math.max(1.9, (rowH - blockH) / 2 + lineStep * 0.72);
-      arr.forEach((ln, i) => {
-        const cleanLn = toPdfAscii(ln);
+      arr.forEach((cleanLn, i) => {
         const tx = align === 'center' ? x + w / 2 : align === 'right' ? x + w - 1.0 : x + 1.0;
         doc.text(cleanLn, tx, startTxtY + i * lineStep, {
           align,
-          maxWidth: Math.max(3.5, w - 1.4),
+          maxWidth: innerCellW + 0.4,
         });
       });
       if (hasSub && subLineTag) {
@@ -710,7 +1131,9 @@ export function buildDemandPdfDoc(
         'center',
         Boolean(distStyle),
         undefined,
-        distStyle ? { fillRgb: distStyle.rgbFill, textRgb: distStyle.rgbText } : undefined
+        useColorPrint && distStyle
+          ? { fillRgb: distStyle.rgbFill, textRgb: distStyle.rgbText }
+          : undefined
       );
     }
     if (wPlant > 0) {
@@ -732,7 +1155,7 @@ export function buildDemandPdfDoc(
         'center',
         true,
         undefined,
-        firstPlantStyle
+        useColorPrint && firstPlantStyle
           ? { fillRgb: firstPlantStyle.rgbFill, textRgb: firstPlantStyle.rgbText }
           : undefined
       );
@@ -761,7 +1184,7 @@ export function buildDemandPdfDoc(
         'center',
         q > 0 && boldNumbers,
         subTag,
-        itemPlantStyle ? { subTagTextRgb: itemPlantStyle.rgbText } : undefined
+        useColorPrint && itemPlantStyle ? { subTagTextRgb: itemPlantStyle.rgbText } : undefined
       );
     });
 
@@ -783,12 +1206,14 @@ export function buildDemandPdfDoc(
 
   let fx = marginX;
   const labelW = wSr + wVeh + wRoute + wAg + wDr + wSo + wSoDate + wDistCh + wPlant + wParty;
-  doc.setFillColor(226, 232, 240);
+  const totFillRgb: [number, number, number] = useColorPrint ? colorRowFillRgb : [226, 232, 240];
+  const totTextRgb: [number, number, number] = useColorPrint ? colorRowFontRgb : [15, 23, 42];
+  doc.setFillColor(totFillRgb[0], totFillRgb[1], totFillRgb[2]);
   doc.setDrawColor(71, 85, 105);
   doc.rect(fx, curY, labelW, totRowH, 'FD');
   doc.setFont(pdfFontName, 'bold');
   doc.setFontSize(Math.max(4.8, layout.bodyFontPt + 0.2));
-  doc.setTextColor(15, 23, 42);
+  doc.setTextColor(totTextRgb[0], totTextRgb[1], totTextRgb[2]);
   const totBaselineY = curY + Math.max(2.3, totRowH * 0.68);
   doc.text(`TOTAL (${matrix.rows.length} PARTIES)`, fx + labelW - 1.8, totBaselineY, {
     align: 'right',
@@ -796,7 +1221,7 @@ export function buildDemandPdfDoc(
   fx += labelW;
 
   products.forEach((p) => {
-    doc.setFillColor(226, 232, 240);
+    doc.setFillColor(totFillRgb[0], totFillRgb[1], totFillRgb[2]);
     doc.rect(fx, curY, wSku, totRowH, 'FD');
     const cTot = colTotals[p.key] || 0;
     doc.text(cTot > 0 ? String(cTot) : '0', fx + wSku / 2, totBaselineY, {
@@ -805,13 +1230,14 @@ export function buildDemandPdfDoc(
     fx += wSku;
   });
 
-  doc.setFillColor(203, 213, 225);
+  const totGrandFillRgb: [number, number, number] = useColorPrint ? colorRowFillRgb : [203, 213, 225];
+  doc.setFillColor(totGrandFillRgb[0], totGrandFillRgb[1], totGrandFillRgb[2]);
   doc.rect(fx, curY, wTot, totRowH, 'FD');
   doc.text(String(grandTotal), fx + wTot - 1.2, totBaselineY, { align: 'right' });
   fx += wTot;
 
   if (wRem > 0) {
-    doc.setFillColor(226, 232, 240);
+    doc.setFillColor(totFillRgb[0], totFillRgb[1], totFillRgb[2]);
     doc.rect(fx, curY, wRem, totRowH, 'FD');
     doc.text(`${weight.totalMt.toFixed(2)} MT`, fx + 1.2, totBaselineY);
   }

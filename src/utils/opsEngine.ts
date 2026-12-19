@@ -1,9 +1,11 @@
 import {
   AdjacentRoutePair,
   AgencyRule,
+  ArchiveBackupSnapshot,
   ArchiveRecord,
   CleanedOrderRow,
   CustomDemandFieldDef,
+  DailyAuditIssue,
   DailyPlanVsBillingDemandRow,
   DailyPlanVsBillingReport,
   DailyPlanVsBillingSkuRow,
@@ -23,23 +25,37 @@ import {
   GateQueueEntry,
   LiveFgBalanceRow,
   MillPipelineBatch,
+  MillProductionPriorityRow,
   MonthlyMisPartyRow,
   MonthlyMisReport,
   MonthlyMisRouteRow,
   MonthlyMisTransporterRow,
   MultiTruckPackPlan,
   PartialMaterialRow,
+  PartyRouteMasterEntry,
   PendingDiffChangeItem,
   PendingDiffSummary,
   PendingOrderBaselineItem,
+  PodStatus,
+  ProductColumn,
   ReverseLoadingStop,
+  RouteFreightRateCard,
   RoutePlanLine,
   RouteStarvationRow,
+  SapBillingAuditSummary,
+  SapBillingDateBucket,
+  SapBillingDateDemandRow,
+  SapBillingDateSummarySheet,
   SapBillingDemandMatch,
   SapBillingExcelLine,
+  SapBillingLineAuditRow,
+  SapBillingLineAuditStatus,
+  SapBillingMatchedLineObd,
   SapBillingQtyMismatch,
+  SapBillingRecoCategory,
   SapBillingReconcileResult,
   SapPunchLine,
+  SapUnmatchedDemandGroup,
   SkuSubstituteRule,
   TruckDowngradePreview,
   TruckSplitCostComparison,
@@ -52,20 +68,30 @@ import {
   buildFgStockMaps,
   buildOrderPlanKey,
   buildPlannedQtyMap,
+  buildUniqueDemandId,
   computeDateDiffDays,
   computeRoutePlanAllocation,
+  enrichMatrixOrderMetadata,
   extractAgency,
   formatDisplayDate,
   formatDisplayDateTime,
   getDemandMetaEntry,
   localDateIso,
+  lookupPartyMeta,
+  lookupProductDescription,
   matchesPartyToken,
   normalizeDateIso,
+  normalizeDemandMetaKey,
+  normalizeLineItemNo,
+  normalizePlantCode,
   normalizeSkuKey,
   parseFlexibleDateTimeMs,
   parseUnitWeightKg,
+  resolveEffectiveDemandDateTime,
   routeMatches,
+  summarizeRowPlants,
 } from './demandEngine';
+import { nextUnusedColorCode } from './colorEngine';
 import {
   createEmptyCustomBuilderConfig,
   normalizeCustomBuilderConfig,
@@ -88,6 +114,7 @@ export const DEFAULT_WORKSPACE_OPS_CONFIG: WorkspaceOpsConfig = {
   billingSkuRates: {},
   partyBillingDetails: {},
   customBuilder: createEmptyCustomBuilderConfig(),
+  routeRateCards: [],
 };
 
 export function createEmptyWorkspaceOpsConfig(): WorkspaceOpsConfig {
@@ -108,6 +135,7 @@ export function createEmptyWorkspaceOpsConfig(): WorkspaceOpsConfig {
     billingSkuRates: {},
     partyBillingDetails: {},
     customBuilder: createEmptyCustomBuilderConfig(),
+    routeRateCards: [],
   };
 }
 
@@ -349,6 +377,7 @@ export function buildLiveFgBalanceRows(params: {
   const globalBaselineMs = parseFlexibleDateTimeMs(params.fgBaselineAt);
   const skuCutoffMs = new Map<string, number>();
   for (const item of effectiveFg) {
+    if (item.id && item.id.startsWith('prod_live_')) continue;
     const norm = normalizeSkuKey(item.materialCode || '');
     if (!norm) continue;
     const itemMs = parseFlexibleDateTimeMs(item.updatedAt);
@@ -360,15 +389,34 @@ export function buildLiveFgBalanceRows(params: {
     }
   }
   let currentMatrixIsPunched = false;
+  let currentMatrixPunchedMs: number | null = curMatrixMs;
   if (params.currentMatrix && !params.currentMatrix.isMultiDemand) {
     const curIdUp = params.currentMatrix.demandId.trim().toUpperCase();
-    currentMatrixIsPunched = params.archive.some(
+    const punchedRows = params.archive.filter(
       (r) =>
         r.demandId.trim().toUpperCase() === curIdUp &&
         (Boolean((r.sapObdNo || '').trim()) ||
           (r.status || '').trim().toUpperCase().includes('PUNCHED'))
     );
+    currentMatrixIsPunched = punchedRows.length > 0;
+    if (currentMatrixIsPunched) {
+      let latestMs: number | null = null;
+      for (const r of punchedRows) {
+        const ms =
+          parseFlexibleDateTimeMs(r.obdPunchedAt) ??
+          parseFlexibleDateTimeMs(r.dateTime);
+        if (ms !== null && (latestMs === null || ms > latestMs)) {
+          latestMs = ms;
+        }
+      }
+      currentMatrixPunchedMs = latestMs ?? curMatrixMs;
+    }
   }
+
+  const todayIso = localDateIso();
+  const curMatrixDateIso = params.currentMatrix
+    ? normalizeDateIso(params.currentMatrix.dateTime)
+    : '';
 
   const rows: LiveFgBalanceRow[] = [];
   const slocMap = params.materialSlocs || {};
@@ -387,23 +435,49 @@ export function buildLiveFgBalanceRows(params: {
         : itemCutoff !== undefined
         ? itemCutoff
         : globalBaselineMs;
+    const cutoffDateIso =
+      effectiveCutoffMs !== null ? localDateIso(new Date(effectiveCutoffMs)) : '';
+    const isCurrentPunchedBeforeBaseline =
+      currentMatrixIsPunched &&
+      ((params.fgDeductionMode === 'UNPUNCHED' && effectiveCutoffMs === null) ||
+        (effectiveCutoffMs !== null &&
+          currentMatrixPunchedMs !== null &&
+          currentMatrixPunchedMs <= effectiveCutoffMs));
+    const isCurrentUnpunchedPreBaseline =
+      !currentMatrixIsPunched &&
+      params.fgDeductionMode !== 'NONE' &&
+      ((effectiveCutoffMs !== null &&
+        ((curMatrixMs !== null && curMatrixMs <= effectiveCutoffMs) ||
+          (Boolean(curMatrixDateIso) &&
+            Boolean(cutoffDateIso) &&
+            curMatrixDateIso < cutoffDateIso))) ||
+        (effectiveCutoffMs === null &&
+          params.fgDeductionMode === 'UNPUNCHED' &&
+          Boolean(curMatrixDateIso) &&
+          curMatrixDateIso < todayIso));
     const isCurrentPreBaseline =
-      effectiveCutoffMs !== null && curMatrixMs !== null && curMatrixMs < effectiveCutoffMs;
-    const isExcludedByMode =
-      params.fgDeductionMode === 'NONE' ||
-      (params.fgDeductionMode === 'UNPUNCHED' && currentMatrixIsPunched);
-    const activeCurDemandQty =
-      isCurrentPreBaseline || isExcludedByMode ? 0 : currentDemandQty;
+      isCurrentPunchedBeforeBaseline || isCurrentUnpunchedPreBaseline;
+    const activeCurDemandQty = isCurrentPreBaseline ? 0 : currentDemandQty;
 
     const availForCurrentDemand = Math.max(0, livePhysical - otherCommitted);
     const readyAvailable =
-      activeCurDemandQty > 0
+      params.fgDeductionMode === 'NONE'
+        ? Math.max(0, livePhysical - activeCurDemandQty)
+        : currentMatrixIsPunched
+        ? Math.max(0, livePhysical - committed)
+        : activeCurDemandQty > 0
         ? Math.max(0, availForCurrentDemand - activeCurDemandQty)
         : Math.max(0, livePhysical - committed);
-    const balanceAfterCurrentDemand =
-      activeCurDemandQty > 0 ? availForCurrentDemand - activeCurDemandQty : readyAvailable;
+    // Once a demand has OBD punched in SAP, its active minus/shortage is cleared (never negative).
+    const balanceAfterCurrentDemand = currentMatrixIsPunched
+      ? readyAvailable
+      : activeCurDemandQty > 0
+      ? availForCurrentDemand - activeCurDemandQty
+      : readyAvailable;
     const currentDemandShortQty =
-      activeCurDemandQty > 0 ? Math.max(0, activeCurDemandQty - availForCurrentDemand) : 0;
+      currentMatrixIsPunched || activeCurDemandQty <= 0
+        ? 0
+        : Math.max(0, activeCurDemandQty - availForCurrentDemand);
     const pendingAll = pendingByNorm.get(norm) || 0;
     const pipe = pipeByNorm.get(norm);
     const pipelineExpected = pipe?.qty || 0;
@@ -2528,6 +2602,47 @@ function normalizeSapDocKey(val: string | number | null | undefined): string {
   return up;
 }
 
+function normalizeSapDrKey(val: string | number | null | undefined): string {
+  let up = String(val ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/^(DR|AG|POS)[-\s:_]*/i, '')
+    .replace(/[\s-]+/g, '');
+  if (!up || up === 'MANUAL' || up === 'NODR' || up === 'NA' || up === '-') return '';
+  if (/^\d+$/.test(up)) {
+    up = up.replace(/^0+/, '') || '0';
+  }
+  return up;
+}
+
+function isPlaceholderSoKey(normSo: string): boolean {
+  if (!normSo) return true;
+  return (
+    normSo === 'MANUAL-ORD' ||
+    normSo === 'MANUAL' ||
+    normSo === 'NO-SO' ||
+    normSo === 'NA' ||
+    normSo === '-'
+  );
+}
+
+export function isCustomFeedFg500014Family(code: string | null | undefined): boolean {
+  const clean = String(code ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[\s_-]+/g, '');
+  return clean === 'FG500014' || /^FG500014N[A-Z0-9]*$/.test(clean);
+}
+
+function materialsMatchForSapReco(demandNormMat: string, sapNormMat: string): boolean {
+  if (!demandNormMat || !sapNormMat) return false;
+  if (demandNormMat === sapNormMat) return true;
+  if (isCustomFeedFg500014Family(demandNormMat) && isCustomFeedFg500014Family(sapNormMat)) {
+    return true;
+  }
+  return false;
+}
+
 function parseObdTokenSet(raw: string | undefined): Set<string> {
   const out = new Set<string>();
   const parts = String(raw || '')
@@ -2536,6 +2651,111 @@ function parseObdTokenSet(raw: string | undefined): Set<string> {
     .filter(Boolean);
   for (const p of parts) out.add(p);
   return out;
+}
+
+export function mergeObdStrings(a: string | undefined, b: string | undefined): string {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const src of [a, b]) {
+    const parts = String(src || '')
+      .split(/[,;\s/]+/)
+      .map((p) => p.trim().toUpperCase())
+      .filter(Boolean);
+    for (const p of parts) {
+      const k = normalizeSapDocKey(p) || p;
+      if (!seen.has(k)) {
+        seen.add(k);
+        ordered.push(p);
+      }
+    }
+  }
+  return ordered.join(', ');
+}
+
+export function normalizeSapVehKey(raw: string | null | undefined): string {
+  return String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+}
+
+function normalizeSapPartyKey(raw: string | null | undefined): string {
+  return String(raw ?? '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]+/g, ' ')
+    .replace(/\b(?:M\/S|MS|PVT|LTD|LIMITED|TRADERS|TRADING|AGRO|FARMS|FEED|ENTERPRISES)\b/g, '')
+    .replace(/\s+/g, '')
+    .trim();
+}
+
+function vehMatchesForSapReco(aNormVeh: string, bNormVeh: string): boolean {
+  if (!aNormVeh || !bNormVeh) return false;
+  if (aNormVeh === bNormVeh) return true;
+  if (aNormVeh.length >= 6 && bNormVeh.length >= 4 && aNormVeh.endsWith(bNormVeh)) return true;
+  if (bNormVeh.length >= 6 && aNormVeh.length >= 4 && bNormVeh.endsWith(aNormVeh)) return true;
+  if (aNormVeh.length >= 4 && bNormVeh.length >= 4 && aNormVeh.slice(-4) === bNormVeh.slice(-4)) {
+    if (aNormVeh.length >= 8 && bNormVeh.length >= 8) {
+      return aNormVeh.slice(0, 2) === bNormVeh.slice(0, 2);
+    }
+    return true;
+  }
+  return false;
+}
+
+function vehNearMatchesForSapReco(aNormVeh: string, bNormVeh: string): boolean {
+  if (!aNormVeh || !bNormVeh) return false;
+  if (vehMatchesForSapReco(aNormVeh, bNormVeh)) return true;
+  // Tolerate a single-character typo on full Indian registration plates (e.g. PB29G9986 vs PB29G9886)
+  // only as a secondary preference when no exact-vehicle demand claims the SAP row.
+  if (
+    aNormVeh.length >= 8 &&
+    aNormVeh.length === bNormVeh.length &&
+    aNormVeh.slice(0, 2) === bNormVeh.slice(0, 2)
+  ) {
+    let diff = 0;
+    for (let i = 2; i < aNormVeh.length; i += 1) {
+      if (aNormVeh[i] !== bNormVeh[i]) {
+        diff += 1;
+        if (diff > 1) return false;
+      }
+    }
+    return diff === 1;
+  }
+  return false;
+}
+
+export function buildCombinedRecoArchiveWithBackups(
+  activeArchive: ArchiveRecord[],
+  backups: ArchiveBackupSnapshot[]
+): {
+  combinedArchive: ArchiveRecord[];
+  backupDemandIds: Set<string>;
+} {
+  const seenDemandIds = new Set<string>();
+  const combinedArchive: ArchiveRecord[] = [...activeArchive];
+  for (const rec of activeArchive) {
+    const didUp = (rec.demandId || '').trim().toUpperCase();
+    if (didUp) seenDemandIds.add(didUp);
+  }
+  const backupDemandIds = new Set<string>();
+  for (const bkp of backups) {
+    if (!bkp || !Array.isArray(bkp.records) || bkp.records.length === 0) continue;
+    const perDemand = new Map<string, ArchiveRecord[]>();
+    for (const rec of bkp.records) {
+      const didUp = (rec.demandId || '').trim().toUpperCase();
+      if (!didUp || seenDemandIds.has(didUp)) continue;
+      const arr = perDemand.get(didUp);
+      if (arr) arr.push(rec);
+      else perDemand.set(didUp, [rec]);
+    }
+    perDemand.forEach((recs, didUp) => {
+      seenDemandIds.add(didUp);
+      backupDemandIds.add(didUp);
+      combinedArchive.push(...recs);
+    });
+  }
+  return { combinedArchive, backupDemandIds };
 }
 
 export function reconcileSapBillingAgainstArchive(
@@ -2547,16 +2767,29 @@ export function reconcileSapBillingAgainstArchive(
     detectedSoHeader?: string;
     detectedObdHeader?: string;
     detectedMatHeader?: string;
+    recoDateIso?: string;
+    vl06oPlantOverride?: string;
+    backupDemandIds?: Set<string>;
   }
 ): SapBillingReconcileResult {
+  const normalizedPlantOverride = normalizePlantCode(meta?.vl06oPlantOverride);
+
   interface SapDeliveryBucket {
     id: number;
     obdNo: string;
     normObd: string;
     normSo: string;
     normDr: string;
+    normDrKey: string;
+    normAgKey: string;
+    normPosKey: string;
+    partyName: string;
+    normParty: string;
+    materialCode: string;
     normMat: string;
     normVeh: string;
+    plantCode: string;
+    docDateIso: string;
     totalQty: number;
     remainingQty: number;
     rowIndices: number[];
@@ -2573,12 +2806,22 @@ export function reconcileSapBillingAgainstArchive(
     const normObd = normalizeSapDocKey(obd);
     const normSo = normalizeSapDocKey(s.salesOrder);
     const normDr = normalizeSapDocKey(s.drCode);
+    const normDrKey = normalizeSapDrKey(s.drCode);
+    const normAgKey = normalizeSapDrKey(s.agNo);
+    const normPosKey = String(s.posCode || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[\s-]+/g, '');
+    const partyName = (s.partyName || '').trim();
+    const normParty = normalizeSapPartyKey(partyName);
     const normMat = normalizeSkuKey(s.materialCode);
-    const normVeh = (s.vehicleNo || '').trim().toUpperCase().replace(/\s+/g, '');
+    const normVeh = normalizeSapVehKey(s.vehicleNo);
+    const bucketPlant = normalizePlantCode(s.plantCode) || normalizedPlantOverride;
+    const docDateIso = normalizeDateIso(s.docDateIso);
     const qty = Math.max(0, Number(s.billedQty) || 0);
 
     // Group rows belonging to the exact same OBD + SO + Material (e.g. batch split lines inside 1 delivery)
-    const bucketKey = `${normObd || `ROW_${idx}`}||${normSo}||${normDr}||${normMat}`;
+    const bucketKey = `${normObd || `ROW_${idx}`}||${normSo}||${normDr || normAgKey || normParty}||${normMat}`;
     let bucket = deliveryBucketMap.get(bucketKey);
     if (!bucket) {
       bucket = {
@@ -2587,8 +2830,16 @@ export function reconcileSapBillingAgainstArchive(
         normObd,
         normSo,
         normDr,
+        normDrKey,
+        normAgKey,
+        normPosKey,
+        partyName,
+        normParty,
+        materialCode: (s.materialCode || '').trim().toUpperCase(),
         normMat,
         normVeh,
+        plantCode: bucketPlant,
+        docDateIso,
         totalQty: qty,
         remainingQty: qty,
         rowIndices: [idx],
@@ -2600,6 +2851,14 @@ export function reconcileSapBillingAgainstArchive(
       bucket.remainingQty += qty;
       bucket.rowIndices.push(idx);
       if (!bucket.normVeh && normVeh) bucket.normVeh = normVeh;
+      if (!bucket.plantCode && bucketPlant) bucket.plantCode = bucketPlant;
+      if (!bucket.normAgKey && normAgKey) bucket.normAgKey = normAgKey;
+      if (!bucket.normPosKey && normPosKey) bucket.normPosKey = normPosKey;
+      if (!bucket.normParty && normParty) {
+        bucket.partyName = partyName;
+        bucket.normParty = normParty;
+      }
+      if (!bucket.docDateIso && docDateIso) bucket.docDateIso = docDateIso;
     }
   });
 
@@ -2607,10 +2866,14 @@ export function reconcileSapBillingAgainstArchive(
   const matchedRowIndices = new Set<number>();
 
   // Group archive by demandId and aggregate per SO+Material inside each demand
+  const recoDateIso = normalizeDateIso(meta?.recoDateIso) || localDateIso();
+  const todayIso = recoDateIso;
   const demandBuckets = new Map<
     string,
     {
       demandId: string;
+      demandDateIso: string;
+      obdDateIso: string;
       vehicleNo: string;
       normVeh: string;
       colorCode: string;
@@ -2622,6 +2885,16 @@ export function reconcileSapBillingAgainstArchive(
     }
   >();
 
+  const extractDemandDateIso = (did: string, dateTimeVal: string): string => {
+    const norm = normalizeDateIso(dateTimeVal);
+    if (norm) return norm;
+    const demMatch = (did || '').match(/(\d{4})(\d{2})(\d{2})/);
+    if (demMatch) {
+      return `${demMatch[1]}-${demMatch[2]}-${demMatch[3]}`;
+    }
+    return '';
+  };
+
   for (const rec of archive) {
     const did = (rec.demandId || '').trim();
     if (!did) continue;
@@ -2630,8 +2903,10 @@ export function reconcileSapBillingAgainstArchive(
       const existingObd = rec.sapObdNo || '';
       b = {
         demandId: did,
+        demandDateIso: extractDemandDateIso(did, rec.dateTime),
+        obdDateIso: normalizeDateIso(rec.obdDateIso),
         vehicleNo: rec.vehicleNo,
-        normVeh: (rec.vehicleNo || '').trim().toUpperCase().replace(/\s+/g, ''),
+        normVeh: normalizeSapVehKey(rec.vehicleNo),
         colorCode: rec.colorCode,
         route: rec.route,
         status: rec.status || 'Planned',
@@ -2640,211 +2915,1930 @@ export function reconcileSapBillingAgainstArchive(
         records: [],
       };
       demandBuckets.set(did, b);
+    } else if (!b.demandDateIso) {
+      b.demandDateIso = extractDemandDateIso(did, rec.dateTime);
+    }
+    const recObdDt = normalizeDateIso(rec.obdDateIso);
+    if (recObdDt && (!b.obdDateIso || recObdDt > b.obdDateIso)) {
+      b.obdDateIso = recObdDt;
     }
     if (rec.sapObdNo) {
-      if (!b.existingObd) b.existingObd = rec.sapObdNo;
+      b.existingObd = mergeObdStrings(b.existingObd, rec.sapObdNo);
       parseObdTokenSet(rec.sapObdNo).forEach((tok) => b!.existingObdSet.add(tok));
     }
     b.records.push(rec);
   }
 
-  // Prioritize demands that already have an existing OBD punched so they claim their exact OBD first
+  // Prioritize demands that already have an existing OBD punched (then real SOs) so they claim their exact lines first
   const orderedDemands = Array.from(demandBuckets.values()).sort((a, b) => {
     const aHas = a.existingObdSet.size > 0 ? 1 : 0;
     const bHas = b.existingObdSet.size > 0 ? 1 : 0;
-    return bHas - aHas;
+    if (bHas !== aHas) return bHas - aHas;
+    const aRealSo = a.records.some((r) => !isPlaceholderSoKey(normalizeSapDocKey(r.salesOrder))) ? 1 : 0;
+    const bRealSo = b.records.some((r) => !isPlaceholderSoKey(normalizeSapDocKey(r.salesOrder))) ? 1 : 0;
+    return bRealSo - aRealSo;
   });
 
-  const demandMatches: SapBillingDemandMatch[] = [];
-  const mismatches: SapBillingQtyMismatch[] = [];
-
-  orderedDemands.forEach((b) => {
-    const lineGroups = new Map<
-      string,
-      {
-        salesOrder: string;
-        normSo: string;
-        drCode: string;
-        normDr: string;
-        partyName: string;
-        materialCode: string;
-        productDescription: string;
-        normMat: string;
-        plannedQty: number;
+  const obdOwnerDemandMap = new Map<string, Set<string>>();
+  for (const d of orderedDemands) {
+    d.existingObdSet.forEach((tok) => {
+      let set = obdOwnerDemandMap.get(tok);
+      if (!set) {
+        set = new Set<string>();
+        obdOwnerDemandMap.set(tok, set);
       }
-    >();
+      set.add(d.demandId);
+    });
+  }
+
+  interface LineGroupItem {
+    groupKey: string;
+    salesOrder: string;
+    normSo: string;
+    drCode: string;
+    agNo: string;
+    normDr: string;
+    normDrKey: string;
+    normAgKey: string;
+    normPosKey: string;
+    partyName: string;
+    normParty: string;
+    materialCode: string;
+    productDescription: string;
+    normMat: string;
+    plannedPlantCode: string;
+    plannedQty: number;
+    lineObdSet: Set<string>;
+    matched: boolean;
+    sapBilledQty: number;
+    matchedObds: string[];
+    matchedObdDateIso: string;
+    matchedSapVehicles: string[];
+    matchedSapMaterials: string[];
+    matchedSapPlants: string[];
+    matchedRowDetails: string;
+  }
+
+  interface DemandRecoState {
+    b: (typeof orderedDemands)[number];
+    lineGroups: Map<string, LineGroupItem>;
+    lineGroupList: LineGroupItem[];
+    distinctPartyOrderCount: number;
+    obdsForDemand: Set<string>;
+    matchedNormObdSet: Set<string>;
+    matchedSapNormVehSet: Set<string>;
+    obdDatesForDemand: Set<string>;
+    matchedExistingObdSet: Set<string>;
+    matchedLineObds: SapBillingMatchedLineObd[];
+    matchedLines: number;
+    totalPlanned: number;
+    totalBilled: number;
+    extraUnplannedBilled: number;
+    extraSapBuckets: SapDeliveryBucket[];
+    anyMismatch: boolean;
+  }
+
+  const demandStates: DemandRecoState[] = orderedDemands.map((b) => {
+    const lineGroups = new Map<string, LineGroupItem>();
+    const distinctAgencyKeys = new Set<string>();
 
     for (const r of b.records) {
       const so = (r.salesOrder || '').trim().toUpperCase();
       const normSo = normalizeSapDocKey(so);
       const dr = (r.drCode || '').trim().toUpperCase();
       const normDr = normalizeSapDocKey(dr);
+      const normDrKey = normalizeSapDrKey(dr);
+      const normAgKey = normalizeSapDrKey(r.agNo);
+      const normPosKey = String(r.posCode || '')
+        .trim()
+        .toUpperCase()
+        .replace(/[\s-]+/g, '');
+      const normParty = normalizeSapPartyKey(r.partyName);
       const normMat = normalizeSkuKey(r.materialCode);
       const gk = `${normSo}||${normDr}||${normMat}`;
+      const agencyKey =
+        (!isPlaceholderSoKey(normSo) ? `SO:${normSo}` : '') ||
+        (normDrKey ? `DR:${normDrKey}` : '') ||
+        (normAgKey ? `AG:${normAgKey}` : '') ||
+        (normParty ? `PT:${normParty}` : '');
+      if (agencyKey) distinctAgencyKeys.add(agencyKey);
+
+      const recObds = parseObdTokenSet(r.sapObdNo);
+      const recPlant = normalizePlantCode(r.plantCode);
       const existing = lineGroups.get(gk);
       if (!existing) {
         lineGroups.set(gk, {
+          groupKey: gk,
           salesOrder: so,
           normSo,
           drCode: dr,
+          agNo: (r.agNo || '').trim().toUpperCase(),
           normDr,
+          normDrKey,
+          normAgKey,
+          normPosKey,
           partyName: r.partyName,
+          normParty,
           materialCode: r.materialCode,
           productDescription: r.productDescription,
           normMat,
+          plannedPlantCode: recPlant,
           plannedQty: Number(r.qty) || 0,
+          lineObdSet: new Set(recObds),
+          matched: false,
+          sapBilledQty: 0,
+          matchedObds: [],
+          matchedObdDateIso: '',
+          matchedSapVehicles: [],
+          matchedSapMaterials: [],
+          matchedSapPlants: [],
+          matchedRowDetails: '',
         });
       } else {
         existing.plannedQty += Number(r.qty) || 0;
+        recObds.forEach((tok) => existing.lineObdSet.add(tok));
+        if (!existing.plannedPlantCode && recPlant) existing.plannedPlantCode = recPlant;
+        if (!existing.agNo && r.agNo) existing.agNo = r.agNo.trim().toUpperCase();
+        if (!existing.normAgKey && normAgKey) existing.normAgKey = normAgKey;
+        if (!existing.normPosKey && normPosKey) existing.normPosKey = normPosKey;
       }
     }
 
-    const obdsForDemand = new Set<string>();
-    let matchedLines = 0;
-    let totalPlanned = 0;
-    let totalBilled = 0;
-    let anyMismatch = false;
+    const lineGroupList = Array.from(lineGroups.values());
+    const totalPlanned = lineGroupList.reduce((sum, lg) => sum + lg.plannedQty, 0);
 
-    lineGroups.forEach((lg) => {
-      totalPlanned += lg.plannedQty;
+    return {
+      b,
+      lineGroups,
+      lineGroupList,
+      distinctPartyOrderCount: Math.max(1, distinctAgencyKeys.size),
+      obdsForDemand: new Set<string>(),
+      matchedNormObdSet: new Set<string>(),
+      matchedSapNormVehSet: new Set<string>(),
+      obdDatesForDemand: new Set<string>(),
+      matchedExistingObdSet: new Set<string>(),
+      matchedLineObds: [],
+      matchedLines: 0,
+      totalPlanned,
+      totalBilled: 0,
+      extraUnplannedBilled: 0,
+      extraSapBuckets: [],
+      anyMismatch: false,
+    };
+  });
 
-      // 1. Find candidate unconsumed SAP delivery buckets for this exact line
-      let candidates: SapDeliveryBucket[] = [];
+  const demandMatches: SapBillingDemandMatch[] = [];
+  const mismatches: SapBillingQtyMismatch[] = [];
+  const summaryDemandRows: SapBillingDateDemandRow[] = [];
+  const lineAuditRows: SapBillingLineAuditRow[] = [];
 
-      if (lg.normSo && lg.normMat) {
-        candidates = allBuckets.filter(
-          (sb) => !sb.consumed && sb.normSo === lg.normSo && sb.normMat === lg.normMat
-        );
-      }
+  const drOrAgMatches = (lg: LineGroupItem, sb: SapDeliveryBucket): boolean => {
+    if (lg.normDrKey && sb.normDrKey && lg.normDrKey === sb.normDrKey) return true;
+    if (lg.normAgKey && sb.normAgKey && lg.normAgKey === sb.normAgKey) return true;
+    if (lg.normDrKey && sb.normAgKey && lg.normDrKey === sb.normAgKey) return true;
+    if (lg.normAgKey && sb.normDrKey && lg.normAgKey === sb.normDrKey) return true;
+    if (lg.normPosKey && sb.normPosKey && lg.normPosKey === sb.normPosKey) return true;
+    return false;
+  };
 
-      // 2. Only fall back to SO-only match when the SAP file has NO Material codes (header-level VL06O)
-      if (candidates.length === 0 && lg.normSo && !sapHasMaterialCodes) {
-        candidates = allBuckets.filter(
-          (sb) => !sb.consumed && sb.normSo === lg.normSo && !sb.normMat
-        );
-      }
+  const partyNameMatches = (lg: LineGroupItem, sb: SapDeliveryBucket): boolean =>
+    Boolean(
+      lg.normParty &&
+        sb.normParty &&
+        (sb.normParty === lg.normParty ||
+          (lg.normParty.length >= 4 && sb.normParty.includes(lg.normParty)) ||
+          (sb.normParty.length >= 4 && lg.normParty.includes(sb.normParty)))
+    );
 
-      // 3. Fallback to DR + Material when SO is missing on either side
-      if (candidates.length === 0 && lg.normDr && lg.normMat) {
-        candidates = allBuckets.filter(
-          (sb) =>
-            !sb.consumed &&
-            sb.normDr === lg.normDr &&
-            sb.normMat === lg.normMat &&
-            (!lg.normSo || !sb.normSo || sb.normSo === lg.normSo)
-        );
-      }
+  const isDateCompatibleForDemand = (
+    ds: DemandRecoState,
+    sb: SapDeliveryBucket,
+    requireExactDate = false
+  ): boolean => {
+    if (ds.b.existingObdSet.size > 0 && sb.normObd && ds.b.existingObdSet.has(sb.normObd)) {
+      return true;
+    }
+    if (sb.docDateIso && ds.b.demandDateIso) {
+      if (sb.docDateIso < ds.b.demandDateIso) return false;
+      if (requireExactDate && sb.docDateIso !== ds.b.demandDateIso) return false;
+    }
+    return true;
+  };
 
-      if (candidates.length === 0) return;
-
-      // Narrow candidates cleanly when multiple deliveries exist for the same SO+Material:
-      // Priority A: matches demand's existing punched OBD No
-      let picked: SapDeliveryBucket[] = [];
-      if (b.existingObdSet.size > 0) {
-        const byObd = candidates.filter((sb) => sb.normObd && b.existingObdSet.has(sb.normObd));
-        if (byObd.length > 0) picked = byObd;
-      }
-
-      // Priority B: matches demand's Vehicle No (if SAP file has Vehicle column)
-      if (picked.length === 0 && b.normVeh) {
-        const byVeh = candidates.filter(
-          (sb) =>
-            sb.normVeh &&
-            (sb.normVeh === b.normVeh ||
-              sb.normVeh.endsWith(b.normVeh.slice(-4)) && b.normVeh.length >= 4)
-        );
-        if (byVeh.length > 0) picked = byVeh;
-      }
-
-      // Priority C: If we still have multiple distinct OBDs/buckets AND one single bucket matches plannedQty
-      // (e.g. Truck A planned 80 & OBD1 billed 80 while OBD2 has residual 20 on another truck), pick the matching bucket instead of summing 80+20=100!
-      const poolToRefine = picked.length > 0 ? picked : candidates;
-      if (poolToRefine.length > 1) {
-        const distinctObds = new Set(poolToRefine.map((sb) => sb.normObd).filter(Boolean));
-        if (picked.length === 0 || distinctObds.size > 1 || b.existingObdSet.size <= 1) {
-          const exactMatch = poolToRefine.find(
-            (sb) => Math.abs(sb.totalQty - lg.plannedQty) < 0.001
-          );
-          if (exactMatch) {
-            picked = [exactMatch];
-          } else if (picked.length === 0) {
-            const sortedByDiff = [...poolToRefine].sort(
-              (a, c) =>
-                Math.abs(a.totalQty - lg.plannedQty) - Math.abs(c.totalQty - lg.plannedQty)
-            );
-            picked = [sortedByDiff[0]];
-          }
+  // Detect if another unmatched demand has an EXACT vehicle + party/SO + material claim on this SAP bucket.
+  // Prevents Demand A (e.g. different truck or 1-digit vehicle typo) from stealing Demand B's exact truck OBD!
+  const otherDemandHasExactVehicleClaim = (
+    sb: SapDeliveryBucket,
+    excludeDemandId: string
+  ): boolean => {
+    if (!sb.normVeh) return false;
+    return demandStates.some((other) => {
+      if (other.b.demandId === excludeDemandId) return false;
+      if (!other.b.normVeh || !vehMatchesForSapReco(sb.normVeh, other.b.normVeh)) return false;
+      if (!isDateCompatibleForDemand(other, sb, false)) return false;
+      return other.lineGroupList.some((olg) => {
+        if (olg.matched) return false;
+        if (olg.normMat && sb.normMat && !materialsMatchForSapReco(olg.normMat, sb.normMat)) {
+          return false;
         }
-      }
+        const otherEffSo = isPlaceholderSoKey(olg.normSo) ? '' : olg.normSo;
+        return (
+          (Boolean(otherEffSo) && Boolean(sb.normSo) && sb.normSo === otherEffSo) ||
+          drOrAgMatches(olg, sb) ||
+          partyNameMatches(olg, sb)
+        );
+      });
+    });
+  };
 
-      if (picked.length === 0) {
-        picked = candidates;
-      }
-
-      let lineBilledQty = 0;
-      const lineObds = new Set<string>();
-      const rowTraceParts: string[] = [];
-      for (const sb of picked) {
-        sb.consumed = true;
-        lineBilledQty += sb.totalQty;
-        if (sb.obdNo) {
-          lineObds.add(sb.obdNo);
-          obdsForDemand.add(sb.obdNo);
+  // Detect if another demand has an exact-qty + party/SO + material claim (used only to release
+  // previously mis-punched cross-truck OBDs that contradict both Vehicle No AND Planned Qty).
+  const otherDemandHasExactQtyPartyClaim = (
+    sb: SapDeliveryBucket,
+    excludeDemandId: string,
+    includeAlreadyMatched = false
+  ): boolean => {
+    return demandStates.some((other) => {
+      if (other.b.demandId === excludeDemandId) return false;
+      if (!isDateCompatibleForDemand(other, sb, false)) return false;
+      return other.lineGroupList.some((olg) => {
+        if (!includeAlreadyMatched && olg.matched) return false;
+        if (Math.abs(sb.totalQty - olg.plannedQty) >= 0.001) return false;
+        if (olg.normMat && sb.normMat && !materialsMatchForSapReco(olg.normMat, sb.normMat)) {
+          return false;
         }
-        sb.rowIndices.forEach((ri) => {
-          matchedRowIndices.add(ri);
-          const srcLine = sapLines[ri];
-          if (srcLine) {
-            rowTraceParts.push(
-              `Row ${srcLine.rowNum}${srcLine.obdNo ? ` (${srcLine.obdNo})` : ''}: ${srcLine.billedQty}`
-            );
-          }
-        });
-      }
+        const otherEffSo = isPlaceholderSoKey(olg.normSo) ? '' : olg.normSo;
+        return (
+          (Boolean(otherEffSo) && Boolean(sb.normSo) && sb.normSo === otherEffSo) ||
+          drOrAgMatches(olg, sb) ||
+          partyNameMatches(olg, sb)
+        );
+      });
+    });
+  };
 
-      matchedLines += 1;
-      totalBilled += lineBilledQty;
-      if (lineBilledQty > 0 && Math.abs(lineBilledQty - lg.plannedQty) >= 0.001) {
-        anyMismatch = true;
-        mismatches.push({
-          demandId: b.demandId,
-          vehicleNo: b.vehicleNo,
-          colorCode: b.colorCode,
-          salesOrder: lg.salesOrder,
-          drCode: lg.drCode,
-          partyName: lg.partyName,
-          materialCode: lg.materialCode,
-          productDescription: lg.productDescription,
-          plannedQty: lg.plannedQty,
-          sapBilledQty: Math.round(lineBilledQty * 100) / 100,
-          diffQty: Math.round((lineBilledQty - lg.plannedQty) * 100) / 100,
-          obdNo: Array.from(lineObds).join(', '),
-          matchedRowDetails: rowTraceParts.join(' + '),
-        });
+  // True if this line's previously stamped OBD(s) are present in the current VL06O file on a DIFFERENT truck
+  // with a different quantity (cross-truck mis-punch from an earlier run), so we release it for exact re-matching.
+  const isStaleCrossTruckExistingObd = (
+    ds: DemandRecoState,
+    lg: LineGroupItem,
+    sb: SapDeliveryBucket
+  ): boolean => {
+    if (sb.consumed) return true;
+    if (!ds.b.normVeh || !sb.normVeh) return false;
+    if (vehMatchesForSapReco(sb.normVeh, ds.b.normVeh)) return false;
+    if (Math.abs(sb.totalQty - lg.plannedQty) < 0.001) return false;
+    return (
+      otherDemandHasExactVehicleClaim(sb, ds.b.demandId) ||
+      otherDemandHasExactQtyPartyClaim(sb, ds.b.demandId, true)
+    );
+  };
+
+  const hasStaleMisPunchedLineObdInFile = (ds: DemandRecoState, lg: LineGroupItem): boolean => {
+    if (lg.lineObdSet.size === 0 || !ds.b.normVeh) return false;
+    const presentBuckets = allBuckets.filter(
+      (x) =>
+        x.normObd &&
+        lg.lineObdSet.has(x.normObd) &&
+        (!lg.normMat || !x.normMat || materialsMatchForSapReco(lg.normMat, x.normMat))
+    );
+    if (presentBuckets.length === 0) return false;
+    return presentBuckets.every((x) => x.consumed || isStaleCrossTruckExistingObd(ds, lg, x));
+  };
+
+  // Staggered-OBD aware Trip guard:
+  // Allows a demand that already had partial OBDs (e.g. 3 of 5 agencies billed 1 hr ago)
+  // to match the remaining 2 agencies' new OBDs without breaking Double-Trip protection
+  // (where a single-agency Trip 1 already has its OBD and a delta file carries Trip 2).
+  const isObdTripCompatibleForLine = (
+    ds: DemandRecoState,
+    sb: SapDeliveryBucket,
+    lg: LineGroupItem
+  ): boolean => {
+    if (ds.b.existingObdSet.size === 0) return true;
+    if (!sb.normObd) return true;
+    if (ds.b.existingObdSet.has(sb.normObd)) return true;
+    // 1) This specific agency line has NO OBD stamped yet -> open for its new OBD!
+    if (lg.lineObdSet.size === 0) return true;
+    // 2) This demand has MORE distinct agencies/orders than existing OBDs -> remaining agencies need OBDs!
+    if (ds.b.existingObdSet.size < ds.distinctPartyOrderCount) return true;
+    // 3) One or more of this demand's earlier OBDs already matched OTHER lines in this VL06O sync
+    if (ds.matchedExistingObdSet.size > 0) return true;
+    // 4) Previously stamped OBD on this line is visibly a cross-truck mis-punch in this VL06O file -> allow recovery!
+    if (hasStaleMisPunchedLineObdInFile(ds, lg)) return true;
+    // 5) Cross-day partial OBD completion: a prior-day demand had earlier partial OBD(s)
+    // not present in today's incremental VL06O extract and its remaining qty is billed today
+    if (
+      ds.b.demandDateIso &&
+      sb.docDateIso &&
+      ds.b.demandDateIso < sb.docDateIso &&
+      !allBuckets.some((x) => x.normObd && lg.lineObdSet.has(x.normObd))
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const obdGroupSumMatchesQty = (
+    candidates: SapDeliveryBucket[],
+    targetQty: number
+  ): SapDeliveryBucket[] => {
+    if (candidates.length === 0) return [];
+    const byObd = new Map<string, SapDeliveryBucket[]>();
+    for (const sb of candidates) {
+      const ok = sb.normObd || `NOOBD_${sb.id}`;
+      const arr = byObd.get(ok) || [];
+      arr.push(sb);
+      byObd.set(ok, arr);
+    }
+    const exactBuckets: SapDeliveryBucket[] = [];
+    byObd.forEach((grp) => {
+      const sum = grp.reduce((s, x) => s + x.totalQty, 0);
+      if (Math.abs(sum - targetQty) < 0.001) {
+        exactBuckets.push(...grp);
       }
     });
+    if (exactBuckets.length > 0) return exactBuckets;
+    return candidates.filter((sb) => Math.abs(sb.totalQty - targetQty) < 0.001);
+  };
 
-    if (matchedLines > 0) {
+  const commitLineMatch = (
+    ds: DemandRecoState,
+    lg: LineGroupItem,
+    candidates: SapDeliveryBucket[]
+  ) => {
+    if (candidates.length === 0 || lg.matched) return;
+    const { b } = ds;
+
+    // Narrow candidates cleanly when multiple deliveries exist for the same SO/Party+Material:
+    // Priority A: matches demand's existing punched OBD No (unless it's a stale cross-truck mis-punch)
+    let picked: SapDeliveryBucket[] = [];
+    if (lg.lineObdSet.size > 0) {
+      const byLineObd = candidates.filter(
+        (sb) =>
+          sb.normObd &&
+          lg.lineObdSet.has(sb.normObd) &&
+          !isStaleCrossTruckExistingObd(ds, lg, sb)
+      );
+      if (byLineObd.length > 0) picked = byLineObd;
+    }
+    if (picked.length === 0 && b.existingObdSet.size > 0) {
+      const byObd = candidates.filter(
+        (sb) =>
+          sb.normObd &&
+          b.existingObdSet.has(sb.normObd) &&
+          !isStaleCrossTruckExistingObd(ds, lg, sb)
+      );
+      if (byObd.length > 0) picked = byObd;
+    }
+
+    // Priority A2: Already-anchored OBD on this demand (e.g. multi-SKU delivery where 1st SKU already matched this OBD)
+    if (picked.length === 0 && ds.matchedNormObdSet.size > 0) {
+      const byAnchoredObd = candidates.filter(
+        (sb) => sb.normObd && ds.matchedNormObdSet.has(sb.normObd)
+      );
+      if (byAnchoredObd.length > 0) picked = byAnchoredObd;
+    }
+
+    // Priority B: Exact demand date + Vehicle No (Exact > Anchored SAP Vehicle > 1-char typo match)
+    if (picked.length === 0 && b.demandDateIso) {
+      const sameDateCandidates = candidates.filter((sb) => sb.docDateIso === b.demandDateIso);
+      if (sameDateCandidates.length > 0) {
+        const sameDateExactVeh = b.normVeh
+          ? sameDateCandidates.filter(
+              (sb) => sb.normVeh && vehMatchesForSapReco(sb.normVeh, b.normVeh)
+            )
+          : [];
+        if (sameDateExactVeh.length > 0) {
+          picked = sameDateExactVeh;
+        } else {
+          const sameDateAnchoredVeh =
+            ds.matchedSapNormVehSet.size > 0
+              ? sameDateCandidates.filter(
+                  (sb) => sb.normVeh && ds.matchedSapNormVehSet.has(sb.normVeh)
+                )
+              : [];
+          if (sameDateAnchoredVeh.length > 0) {
+            picked = sameDateAnchoredVeh;
+          } else {
+            const sameDateNearVeh = b.normVeh
+              ? sameDateCandidates.filter(
+                  (sb) =>
+                    sb.normVeh &&
+                    vehNearMatchesForSapReco(sb.normVeh, b.normVeh) &&
+                    !otherDemandHasExactVehicleClaim(sb, b.demandId)
+                )
+              : [];
+            picked = sameDateNearVeh.length > 0 ? sameDateNearVeh : sameDateCandidates;
+          }
+        }
+      }
+    }
+    if (picked.length === 0 && b.normVeh) {
+      const byVeh = candidates.filter(
+        (sb) => sb.normVeh && vehMatchesForSapReco(sb.normVeh, b.normVeh)
+      );
+      if (byVeh.length > 0) {
+        picked = byVeh;
+      } else if (ds.matchedSapNormVehSet.size > 0) {
+        const byAnchoredVeh = candidates.filter(
+          (sb) => sb.normVeh && ds.matchedSapNormVehSet.has(sb.normVeh)
+        );
+        if (byAnchoredVeh.length > 0) picked = byAnchoredVeh;
+      }
+      if (picked.length === 0) {
+        const byNearVeh = candidates.filter(
+          (sb) =>
+            sb.normVeh &&
+            vehNearMatchesForSapReco(sb.normVeh, b.normVeh) &&
+            !otherDemandHasExactVehicleClaim(sb, b.demandId)
+        );
+        if (byNearVeh.length > 0) picked = byNearVeh;
+      }
+    }
+
+    // Priority C: Group by OBD so custom-split rows under the SAME OBD (e.g. FG500014N1 + FG500014N2 on 1 delivery)
+    // stay together as a single delivery, while multi-truck split OBDs or Double Trips pick ONLY the single matching OBD!
+    const poolToRefine = picked.length > 0 ? picked : candidates;
+    if (poolToRefine.length > 1) {
+      const byObdGroup = new Map<string, SapDeliveryBucket[]>();
+      for (const sb of poolToRefine) {
+        const ok = sb.normObd || `NOOBD_${sb.id}`;
+        const arr = byObdGroup.get(ok) || [];
+        arr.push(sb);
+        byObdGroup.set(ok, arr);
+      }
+
+      if (byObdGroup.size <= 1) {
+        picked = poolToRefine;
+      } else if (picked.length === 0 || byObdGroup.size > 1 || b.existingObdSet.size <= 1) {
+        const obdEntries = Array.from(byObdGroup.values()).map((grp) => ({
+          grp,
+          sumQty: grp.reduce((s, x) => s + x.totalQty, 0),
+        }));
+        const exactObdGrp = obdEntries.find(
+          (e) => Math.abs(e.sumQty - lg.plannedQty) < 0.001
+        );
+        if (exactObdGrp) {
+          picked = exactObdGrp.grp;
+        } else {
+          const exactSingle = poolToRefine.find(
+            (sb) => Math.abs(sb.totalQty - lg.plannedQty) < 0.001
+          );
+          if (exactSingle) {
+            picked = [exactSingle];
+          } else {
+            obdEntries.sort(
+              (a, c) =>
+                Math.abs(a.sumQty - lg.plannedQty) - Math.abs(c.sumQty - lg.plannedQty)
+            );
+            picked = obdEntries[0].grp;
+          }
+        }
+      }
+    }
+
+    if (picked.length === 0) {
+      picked = candidates;
+    }
+
+    // Priority D (ATP Split Delivery Combiner):
+    // When SAP splits a single planned SKU on the SAME truck into 2+ deliveries due to ATP/stock shortage
+    // (e.g. Planned 30 -> OBD #1 = 22 + OBD #2 = 8 on the same truck, party & SKU), combine eligible
+    // same-truck unconsumed OBDs up to lg.plannedQty so 22 + 8 = 30 matches cleanly with 0 mismatch & 0 unmatched!
+    const initialPickedSum = picked.reduce((s, x) => s + x.totalQty, 0);
+    const shortfallQty = lg.plannedQty - initialPickedSum;
+    if (shortfallQty > 0.001) {
+      const pickedIdSet = new Set(picked.map((x) => x.id));
+      const effectiveSoForSplit = isPlaceholderSoKey(lg.normSo) ? '' : lg.normSo;
+      const primaryDates = new Set(picked.map((x) => x.docDateIso).filter(Boolean));
+      const primarySapVehs = new Set(picked.map((x) => x.normVeh).filter(Boolean));
+
+      const otherPendingDemandNeedsExactQty = (sb: SapDeliveryBucket, groupSumQty: number): boolean => {
+        return demandStates.some((other) => {
+          if (other.b.demandId === b.demandId) return false;
+          if (sb.normVeh && other.b.normVeh && !vehMatchesForSapReco(sb.normVeh, other.b.normVeh)) {
+            return false;
+          }
+          if (sb.docDateIso && other.b.demandDateIso && sb.docDateIso < other.b.demandDateIso) {
+            return false;
+          }
+          let matchedOtherQty = 0;
+          let hasOtherLine = false;
+          for (const olg of other.lineGroupList) {
+            if (olg.matched) continue;
+            if (lg.normMat && olg.normMat && !materialsMatchForSapReco(lg.normMat, olg.normMat)) {
+              continue;
+            }
+            const oEffSo = isPlaceholderSoKey(olg.normSo) ? '' : olg.normSo;
+            const samePartyOrSo =
+              (Boolean(sb.normSo) && Boolean(oEffSo) && sb.normSo === oEffSo) ||
+              drOrAgMatches(olg, sb) ||
+              partyNameMatches(olg, sb);
+            if (!samePartyOrSo) continue;
+            hasOtherLine = true;
+            matchedOtherQty += olg.plannedQty;
+          }
+          return hasOtherLine && Math.abs(matchedOtherQty - groupSumQty) < 0.001;
+        });
+      };
+
+      const extraSplitBuckets = allBuckets.filter((sb) => {
+        if (sb.consumed || pickedIdSet.has(sb.id)) return false;
+        if (sb.totalQty <= 0) return false;
+        if (otherDemandHasExactVehicleClaim(sb, b.demandId)) return false;
+        if (sb.normObd) {
+          const owners = obdOwnerDemandMap.get(sb.normObd);
+          if (owners && owners.size > 0 && !owners.has(b.demandId)) {
+            // Only skip if that owner actually matches the vehicle or doesn't have a stale cross-truck OBD
+            if (otherDemandHasExactVehicleClaim(sb, b.demandId)) return false;
+          }
+        }
+        if (lg.normMat) {
+          if (!sb.normMat || !materialsMatchForSapReco(lg.normMat, sb.normMat)) return false;
+        }
+        if (effectiveSoForSplit && sb.normSo && sb.normSo !== effectiveSoForSplit) return false;
+        const partyOrSoOk =
+          (Boolean(effectiveSoForSplit) && sb.normSo === effectiveSoForSplit) ||
+          drOrAgMatches(lg, sb) ||
+          partyNameMatches(lg, sb);
+        if (!partyOrSoOk) return false;
+        if (b.normVeh && sb.normVeh) {
+          const sameAsDemandVeh = vehMatchesForSapReco(sb.normVeh, b.normVeh);
+          const sameAsPrimarySapVeh = primarySapVehs.has(sb.normVeh);
+          if (!sameAsDemandVeh && !sameAsPrimarySapVeh) return false;
+        } else if (!effectiveSoForSplit || !sb.normSo) {
+          if (b.demandDateIso && sb.docDateIso && sb.docDateIso !== b.demandDateIso) return false;
+        }
+        return isDateCompatibleForDemand(ds, sb, false);
+      });
+
+      if (extraSplitBuckets.length > 0) {
+        const extraByObd = new Map<string, SapDeliveryBucket[]>();
+        for (const sb of extraSplitBuckets) {
+          const ok = sb.normObd || `NOOBD_${sb.id}`;
+          const arr = extraByObd.get(ok) || [];
+          arr.push(sb);
+          extraByObd.set(ok, arr);
+        }
+
+        const extraGroups = Array.from(extraByObd.values())
+          .map((grp) => {
+            const sumQty = grp.reduce((s, x) => s + x.totalQty, 0);
+            const sameVeh = Boolean(
+              grp.some(
+                (x) =>
+                  x.normVeh &&
+                  ((b.normVeh && vehMatchesForSapReco(x.normVeh, b.normVeh)) ||
+                    primarySapVehs.has(x.normVeh))
+              )
+            );
+            const sameDate = Boolean(
+              grp.some(
+                (x) =>
+                  (x.docDateIso && primaryDates.has(x.docDateIso)) ||
+                  (b.demandDateIso && x.docDateIso === b.demandDateIso)
+              )
+            );
+            return { grp, sumQty, sameVeh, sameDate };
+          })
+          .filter(
+            (g) =>
+              g.sumQty > 0 &&
+              g.sumQty <= shortfallQty + 0.001 &&
+              !otherPendingDemandNeedsExactQty(g.grp[0], g.sumQty)
+          )
+          .sort((a, c) => {
+            if (Number(c.sameVeh) !== Number(a.sameVeh)) return Number(c.sameVeh) - Number(a.sameVeh);
+            if (Number(c.sameDate) !== Number(a.sameDate)) return Number(c.sameDate) - Number(a.sameDate);
+            return c.sumQty - a.sumQty;
+          });
+
+        if (extraGroups.length > 0) {
+          const bounded = extraGroups.slice(0, 12);
+          const searchExact = (
+            idx: number,
+            rem: number,
+            chosen: typeof extraGroups
+          ): typeof extraGroups | null => {
+            if (Math.abs(rem) < 0.001) {
+              return [...chosen];
+            }
+            if (rem < -0.001 || idx >= bounded.length) return null;
+            const cur = bounded[idx];
+            if (cur.sumQty <= rem + 0.001) {
+              chosen.push(cur);
+              const hit = searchExact(idx + 1, rem - cur.sumQty, chosen);
+              if (hit) return hit;
+              chosen.pop();
+            }
+            return searchExact(idx + 1, rem, chosen);
+          };
+
+          const bestExactSubset = searchExact(0, shortfallQty, []);
+
+          if (bestExactSubset && bestExactSubset.length > 0) {
+            for (const eg of bestExactSubset) {
+              picked = [...picked, ...eg.grp];
+            }
+          } else {
+            let remainingShort = shortfallQty;
+            for (const eg of extraGroups) {
+              if (b.normVeh && !eg.sameVeh) continue;
+              if (b.demandDateIso && !eg.sameDate) continue;
+              if (eg.sumQty <= remainingShort + 0.001) {
+                picked = [...picked, ...eg.grp];
+                remainingShort -= eg.sumQty;
+              }
+            }
+          }
+        }
+      }
+    }
+
+    let lineBilledQty = 0;
+    const lineObds = new Set<string>();
+    const lineObdDates = new Set<string>();
+    const lineSapVehicles = new Set<string>();
+    const lineSapMats = new Set<string>();
+    const lineSapPlants = new Set<string>();
+    const rowTraceParts: string[] = [];
+    for (const sb of picked) {
+      sb.consumed = true;
+      lineBilledQty += sb.totalQty;
+      if (sb.obdNo) {
+        lineObds.add(sb.obdNo);
+        ds.obdsForDemand.add(sb.obdNo);
+        if (sb.normObd) {
+          ds.matchedNormObdSet.add(sb.normObd);
+          if (b.existingObdSet.has(sb.normObd)) {
+            ds.matchedExistingObdSet.add(sb.normObd);
+          }
+        }
+      }
+      if (sb.normVeh) {
+        ds.matchedSapNormVehSet.add(sb.normVeh);
+      }
+      const sbPlant = normalizePlantCode(sb.plantCode) || normalizedPlantOverride;
+      if (sbPlant) lineSapPlants.add(sbPlant);
+      if (sb.docDateIso) {
+        ds.obdDatesForDemand.add(sb.docDateIso);
+        lineObdDates.add(sb.docDateIso);
+      }
+      sb.rowIndices.forEach((ri) => {
+        matchedRowIndices.add(ri);
+        const srcLine = sapLines[ri];
+        if (srcLine) {
+          const vClean = (srcLine.vehicleNo || '').trim().toUpperCase();
+          if (vClean) lineSapVehicles.add(vClean);
+          const mClean = (srcLine.materialCode || '').trim().toUpperCase();
+          if (mClean) lineSapMats.add(mClean);
+          const pClean = normalizePlantCode(srcLine.plantCode) || normalizedPlantOverride;
+          if (pClean) lineSapPlants.add(pClean);
+          const dtIso = normalizeDateIso(srcLine.docDateIso);
+          if (dtIso) {
+            ds.obdDatesForDemand.add(dtIso);
+            lineObdDates.add(dtIso);
+          }
+          const customMatTag =
+            srcLine.materialCode &&
+            normalizeSkuKey(srcLine.materialCode) !== lg.normMat
+              ? `, ${srcLine.materialCode}`
+              : '';
+          rowTraceParts.push(
+            `Row ${srcLine.rowNum}${srcLine.obdNo ? ` (${srcLine.obdNo}${customMatTag})` : customMatTag ? ` (${customMatTag.slice(2)})` : ''}: ${srcLine.billedQty}`
+          );
+        }
+      });
+    }
+
+    lg.matched = true;
+    ds.matchedLines += 1;
+    ds.totalBilled += lineBilledQty;
+    const joinedLineObds = Array.from(lineObds).join(', ');
+    const sortedLineDates = Array.from(lineObdDates).filter(Boolean).sort();
+    const roundedLineBilled = Math.round(lineBilledQty * 100) / 100;
+    const primarySapPlant = Array.from(lineSapPlants)[0] || normalizedPlantOverride || '';
+    lg.sapBilledQty = roundedLineBilled;
+    lg.matchedObds = Array.from(lineObds);
+    lg.matchedObdDateIso = sortedLineDates[sortedLineDates.length - 1] || '';
+    lg.matchedSapVehicles = Array.from(lineSapVehicles);
+    lg.matchedSapMaterials = Array.from(lineSapMats);
+    lg.matchedSapPlants = Array.from(lineSapPlants);
+    lg.matchedRowDetails = rowTraceParts.join(' + ');
+
+    if (joinedLineObds) {
+      ds.matchedLineObds.push({
+        salesOrder: lg.salesOrder,
+        drCode: lg.drCode,
+        materialCode: lg.materialCode,
+        obdNo: joinedLineObds,
+        obdDateIso: sortedLineDates[sortedLineDates.length - 1] || undefined,
+        plantCode: primarySapPlant || undefined,
+      });
+    }
+
+    const dDateIso = b.demandDateIso || todayIso;
+    if (lineBilledQty > 0 && Math.abs(lineBilledQty - lg.plannedQty) >= 0.001) {
+      ds.anyMismatch = true;
+      mismatches.push({
+        demandId: b.demandId,
+        demandDateIso: dDateIso,
+        vehicleNo: b.vehicleNo,
+        colorCode: b.colorCode,
+        salesOrder: lg.salesOrder,
+        drCode: lg.drCode,
+        partyName: lg.partyName,
+        materialCode: lg.materialCode,
+        productDescription: lg.productDescription,
+        plannedQty: lg.plannedQty,
+        sapBilledQty: roundedLineBilled,
+        diffQty: Math.round((lineBilledQty - lg.plannedQty) * 100) / 100,
+        obdNo: joinedLineObds,
+        plantCode: primarySapPlant || undefined,
+        isFromBackup: meta?.backupDemandIds?.has(b.demandId.trim().toUpperCase()) || undefined,
+        matchedRowDetails: lg.matchedRowDetails,
+      });
+    }
+  };
+
+  // =========================================================================
+  // GLOBAL MULTI-PASS MATCHING ACROSS ALL DEMANDS
+  // Ensures exact Vehicle + Party/SO + Material matches claim their true OBDs
+  // across ALL trucks FIRST, preventing earlier demands from stealing another
+  // truck's OBD when the same party & SKU is loaded on multiple trucks!
+  // =========================================================================
+  const runGlobalPass = (
+    findCandidates: (ds: DemandRecoState, lg: LineGroupItem, effectiveSo: string) => SapDeliveryBucket[]
+  ) => {
+    for (const ds of demandStates) {
+      for (const lg of ds.lineGroupList) {
+        if (lg.matched) continue;
+        const effectiveSo = isPlaceholderSoKey(lg.normSo) ? '' : lg.normSo;
+        const candidates = findCandidates(ds, lg, effectiveSo);
+        if (candidates.length > 0) {
+          commitLineMatch(ds, lg, candidates);
+        }
+      }
+    }
+  };
+
+  // PASS 0: Verified Already-Punched OBD Lock (releases stale cross-truck mis-punched OBDs so real truck claims them)
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (ds.b.existingObdSet.size === 0) return [];
+    return allBuckets.filter((sb) => {
+      if (sb.consumed || !sb.normObd) return false;
+      const inObd =
+        lg.lineObdSet.size > 0
+          ? lg.lineObdSet.has(sb.normObd)
+          : ds.b.existingObdSet.has(sb.normObd);
+      if (!inObd) return false;
+      if (sb.normMat && lg.normMat && !materialsMatchForSapReco(lg.normMat, sb.normMat)) {
+        return false;
+      }
+      if (effectiveSo && sb.normSo && sb.normSo !== effectiveSo) return false;
+      const partyOrSo =
+        (Boolean(effectiveSo) && sb.normSo === effectiveSo) ||
+        drOrAgMatches(lg, sb) ||
+        partyNameMatches(lg, sb);
+      if (!partyOrSo) return false;
+      if (isStaleCrossTruckExistingObd(ds, lg, sb)) return false;
+      return true;
+    });
+  });
+
+  // PASS 1A: Exact Vehicle + Exact SO + Material + Exact Qty
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!ds.b.normVeh || !effectiveSo || !lg.normMat) return [];
+    const base = allBuckets.filter(
+      (sb) =>
+        !sb.consumed &&
+        sb.normVeh &&
+        vehMatchesForSapReco(sb.normVeh, ds.b.normVeh) &&
+        sb.normSo === effectiveSo &&
+        materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+        isDateCompatibleForDemand(ds, sb, false) &&
+        isObdTripCompatibleForLine(ds, sb, lg)
+    );
+    return obdGroupSumMatchesQty(base, lg.plannedQty);
+  });
+
+  // PASS 1B: Exact Vehicle + Exact SO + Material (any qty)
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!ds.b.normVeh || !effectiveSo || !lg.normMat) return [];
+    return allBuckets.filter(
+      (sb) =>
+        !sb.consumed &&
+        sb.normVeh &&
+        vehMatchesForSapReco(sb.normVeh, ds.b.normVeh) &&
+        sb.normSo === effectiveSo &&
+        materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+        isDateCompatibleForDemand(ds, sb, false) &&
+        isObdTripCompatibleForLine(ds, sb, lg)
+    );
+  });
+
+  // PASS 2A: Exact Vehicle + Party (DR/AG/POS or Name) + Material + Non-contradicting SO + Exact Qty
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!ds.b.normVeh || !lg.normMat) return [];
+    const base = allBuckets.filter(
+      (sb) =>
+        !sb.consumed &&
+        sb.normVeh &&
+        vehMatchesForSapReco(sb.normVeh, ds.b.normVeh) &&
+        (drOrAgMatches(lg, sb) || partyNameMatches(lg, sb)) &&
+        materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+        (!effectiveSo || !sb.normSo || sb.normSo === effectiveSo) &&
+        isDateCompatibleForDemand(ds, sb, false) &&
+        isObdTripCompatibleForLine(ds, sb, lg)
+    );
+    return obdGroupSumMatchesQty(base, lg.plannedQty);
+  });
+
+  // PASS 2B: Exact Vehicle + Party + Material + Exact Qty (even if SAP billed a sibling SO of the same party on the SAME physical truck!)
+  runGlobalPass((ds, lg) => {
+    if (!ds.b.normVeh || !lg.normMat) return [];
+    const base = allBuckets.filter(
+      (sb) =>
+        !sb.consumed &&
+        sb.normVeh &&
+        vehMatchesForSapReco(sb.normVeh, ds.b.normVeh) &&
+        (drOrAgMatches(lg, sb) || partyNameMatches(lg, sb)) &&
+        materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+        isDateCompatibleForDemand(ds, sb, false) &&
+        isObdTripCompatibleForLine(ds, sb, lg)
+    );
+    return obdGroupSumMatchesQty(base, lg.plannedQty);
+  });
+
+  // PASS 2C: Exact Vehicle + Party + Material + Non-contradicting SO (any qty)
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!ds.b.normVeh || !lg.normMat) return [];
+    return allBuckets.filter(
+      (sb) =>
+        !sb.consumed &&
+        sb.normVeh &&
+        vehMatchesForSapReco(sb.normVeh, ds.b.normVeh) &&
+        (drOrAgMatches(lg, sb) || partyNameMatches(lg, sb)) &&
+        materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+        (!effectiveSo || !sb.normSo || sb.normSo === effectiveSo) &&
+        isDateCompatibleForDemand(ds, sb, false) &&
+        isObdTripCompatibleForLine(ds, sb, lg)
+    );
+  });
+
+  // PASS 2D: Exact Vehicle + Party + Material (any qty, sibling SO allowed on same truck)
+  runGlobalPass((ds, lg) => {
+    if (!ds.b.normVeh || !lg.normMat) return [];
+    return allBuckets.filter(
+      (sb) =>
+        !sb.consumed &&
+        sb.normVeh &&
+        vehMatchesForSapReco(sb.normVeh, ds.b.normVeh) &&
+        (drOrAgMatches(lg, sb) || partyNameMatches(lg, sb)) &&
+        materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+        isDateCompatibleForDemand(ds, sb, false) &&
+        isObdTripCompatibleForLine(ds, sb, lg)
+    );
+  });
+
+  // PASS 3A: Demand-Anchored OBD / Anchored SAP Vehicle / 1-char Vehicle Typo + Party/SO + Material + Exact Qty
+  // (e.g. Demand PB29G9986 vs VL06O PB29G9886 — matches its true OBD PNL8125670 cleanly without stealing other trucks!)
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!lg.normMat) return [];
+    const base = allBuckets.filter((sb) => {
+      if (sb.consumed) return false;
+      if (otherDemandHasExactVehicleClaim(sb, ds.b.demandId)) return false;
+      const anchored =
+        (Boolean(sb.normObd) && ds.matchedNormObdSet.has(sb.normObd)) ||
+        (Boolean(sb.normVeh) && ds.matchedSapNormVehSet.has(sb.normVeh)) ||
+        (Boolean(ds.b.normVeh) && Boolean(sb.normVeh) && vehNearMatchesForSapReco(sb.normVeh, ds.b.normVeh));
+      if (!anchored) return false;
+      if (!materialsMatchForSapReco(lg.normMat, sb.normMat)) return false;
+      const partyOrSo =
+        (Boolean(effectiveSo) && sb.normSo === effectiveSo) ||
+        drOrAgMatches(lg, sb) ||
+        partyNameMatches(lg, sb);
+      if (!partyOrSo) return false;
+      return isDateCompatibleForDemand(ds, sb, false) && isObdTripCompatibleForLine(ds, sb, lg);
+    });
+    return obdGroupSumMatchesQty(base, lg.plannedQty);
+  });
+
+  // PASS 3B: Demand-Anchored OBD / Anchored SAP Vehicle / 1-char Vehicle Typo + Party/SO + Material (any qty)
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!lg.normMat) return [];
+    return allBuckets.filter((sb) => {
+      if (sb.consumed) return false;
+      if (otherDemandHasExactVehicleClaim(sb, ds.b.demandId)) return false;
+      const anchored =
+        (Boolean(sb.normObd) && ds.matchedNormObdSet.has(sb.normObd)) ||
+        (Boolean(sb.normVeh) && ds.matchedSapNormVehSet.has(sb.normVeh)) ||
+        (Boolean(ds.b.normVeh) && Boolean(sb.normVeh) && vehNearMatchesForSapReco(sb.normVeh, ds.b.normVeh));
+      if (!anchored) return false;
+      if (!materialsMatchForSapReco(lg.normMat, sb.normMat)) return false;
+      const partyOrSo =
+        (Boolean(effectiveSo) && sb.normSo === effectiveSo) ||
+        drOrAgMatches(lg, sb) ||
+        partyNameMatches(lg, sb);
+      if (!partyOrSo) return false;
+      return isDateCompatibleForDemand(ds, sb, false) && isObdTripCompatibleForLine(ds, sb, lg);
+    });
+  });
+
+  // PASS 4A: Exact SO + Material + Exact Qty (when Vehicle is blank or changed at gate, avoiding other trucks' exact claims)
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!effectiveSo || !lg.normMat) return [];
+    const base = allBuckets.filter(
+      (sb) =>
+        !sb.consumed &&
+        !otherDemandHasExactVehicleClaim(sb, ds.b.demandId) &&
+        sb.normSo === effectiveSo &&
+        materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+        isDateCompatibleForDemand(ds, sb, false)
+    );
+    return obdGroupSumMatchesQty(base, lg.plannedQty);
+  });
+
+  // PASS 4B: Exact SO + Material (any qty, avoiding other trucks' exact claims)
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!effectiveSo || !lg.normMat) return [];
+    return allBuckets.filter(
+      (sb) =>
+        !sb.consumed &&
+        !otherDemandHasExactVehicleClaim(sb, ds.b.demandId) &&
+        sb.normSo === effectiveSo &&
+        materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+        isDateCompatibleForDemand(ds, sb, false)
+    );
+  });
+
+  // PASS 4C: Header-level SO match ONLY when SAP file has NO Material codes
+  runGlobalPass((ds, _lg, effectiveSo) => {
+    if (!effectiveSo || sapHasMaterialCodes) return [];
+    return allBuckets.filter(
+      (sb) =>
+        !sb.consumed &&
+        !otherDemandHasExactVehicleClaim(sb, ds.b.demandId) &&
+        sb.normSo === effectiveSo &&
+        !sb.normMat &&
+        isDateCompatibleForDemand(ds, sb, false)
+    );
+  });
+
+  // PASS 5A: DR/AG/POS + Material + Exact Qty (preferring non-conflicting vehicles)
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!(lg.normDrKey || lg.normAgKey || lg.normPosKey) || !lg.normMat) return [];
+    const base = allBuckets.filter(
+      (sb) =>
+        !sb.consumed &&
+        !otherDemandHasExactVehicleClaim(sb, ds.b.demandId) &&
+        drOrAgMatches(lg, sb) &&
+        materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+        (!effectiveSo || !sb.normSo || sb.normSo === effectiveSo) &&
+        isDateCompatibleForDemand(ds, sb, false) &&
+        isObdTripCompatibleForLine(ds, sb, lg)
+    );
+    return obdGroupSumMatchesQty(base, lg.plannedQty);
+  });
+
+  // PASS 5B: DR/AG/POS + Material (any qty, avoiding other trucks' exact claims)
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!(lg.normDrKey || lg.normAgKey || lg.normPosKey) || !lg.normMat) return [];
+    return allBuckets.filter(
+      (sb) =>
+        !sb.consumed &&
+        !otherDemandHasExactVehicleClaim(sb, ds.b.demandId) &&
+        drOrAgMatches(lg, sb) &&
+        materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+        (!effectiveSo || !sb.normSo || sb.normSo === effectiveSo) &&
+        isDateCompatibleForDemand(ds, sb, false) &&
+        isObdTripCompatibleForLine(ds, sb, lg)
+    );
+  });
+
+  // PASS 6A: Existing OBD (+ Material) ONLY if neither SO nor DR explicitly contradicts this line
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (ds.b.existingObdSet.size === 0) return [];
+    return allBuckets.filter((sb) => {
+      if (sb.consumed || !sb.normObd || !ds.b.existingObdSet.has(sb.normObd)) return false;
+      if (sb.normMat && lg.normMat && !materialsMatchForSapReco(lg.normMat, sb.normMat)) {
+        return false;
+      }
+      if (effectiveSo && sb.normSo && sb.normSo !== effectiveSo) return false;
+      if (lg.normDrKey && sb.normDrKey && sb.normDrKey !== lg.normDrKey) return false;
+      return true;
+    });
+  });
+
+  // PASS 6B: Vehicle + Material when SO or DR is missing on archive side
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!lg.normMat || !ds.b.normVeh || (effectiveSo && lg.normDrKey)) return [];
+    return allBuckets.filter(
+      (sb) =>
+        !sb.consumed &&
+        sb.normVeh &&
+        vehMatchesForSapReco(sb.normVeh, ds.b.normVeh) &&
+        materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+        (!effectiveSo || !sb.normSo || sb.normSo === effectiveSo) &&
+        (!lg.normDrKey || !sb.normDrKey || sb.normDrKey === lg.normDrKey) &&
+        isDateCompatibleForDemand(ds, sb, true) &&
+        isObdTripCompatibleForLine(ds, sb, lg)
+    );
+  });
+
+  // PASS 6C: Dispatch Register / Staggered VL06O match: same Vehicle + Material + (DR/AG/POS OR Party OR unlabelled same-date)
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!ds.b.normVeh) return [];
+    return allBuckets.filter((sb) => {
+      if (sb.consumed || !sb.normVeh) return false;
+      if (!vehMatchesForSapReco(sb.normVeh, ds.b.normVeh)) return false;
+      if (!isObdTripCompatibleForLine(ds, sb, lg)) return false;
+      if (effectiveSo && sb.normSo && sb.normSo !== effectiveSo) return false;
+      const matOk =
+        !sb.normMat || !lg.normMat || materialsMatchForSapReco(lg.normMat, sb.normMat);
+      if (!matOk) return false;
+      const drMatch = drOrAgMatches(lg, sb);
+      const pMatch = partyNameMatches(lg, sb);
+      if (drMatch || pMatch) {
+        return isDateCompatibleForDemand(ds, sb, false);
+      }
+      return (
+        !sb.normSo &&
+        !sb.normDrKey &&
+        !sb.normParty &&
+        isDateCompatibleForDemand(ds, sb, true)
+      );
+    });
+  });
+
+  // PASS 6D: Party Name + Material fallback when VL06O omits Vehicle No & DR Code
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!lg.normParty || !lg.normMat) return [];
+    return allBuckets.filter(
+      (sb) =>
+        !sb.consumed &&
+        !otherDemandHasExactVehicleClaim(sb, ds.b.demandId) &&
+        partyNameMatches(lg, sb) &&
+        materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+        (!effectiveSo || !sb.normSo || sb.normSo === effectiveSo) &&
+        (!ds.b.normVeh || !sb.normVeh || vehMatchesForSapReco(sb.normVeh, ds.b.normVeh)) &&
+        isDateCompatibleForDemand(ds, sb, false) &&
+        isObdTripCompatibleForLine(ds, sb, lg)
+    );
+  });
+
+  // PASS 6E: Final safety net for genuine gate-swapped vehicle lines (remaining unconsumed exact SO or DR+Material)
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!lg.normMat) return [];
+    if (effectiveSo) {
+      const bySo = allBuckets.filter(
+        (sb) =>
+          !sb.consumed &&
+          sb.normSo === effectiveSo &&
+          materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+          isDateCompatibleForDemand(ds, sb, false)
+      );
+      if (bySo.length > 0) return bySo;
+    }
+    if (lg.normDrKey || lg.normAgKey || lg.normPosKey) {
+      return allBuckets.filter(
+        (sb) =>
+          !sb.consumed &&
+          drOrAgMatches(lg, sb) &&
+          materialsMatchForSapReco(lg.normMat, sb.normMat) &&
+          (!effectiveSo || !sb.normSo || sb.normSo === effectiveSo) &&
+          isDateCompatibleForDemand(ds, sb, false) &&
+          isObdTripCompatibleForLine(ds, sb, lg)
+      );
+    }
+    return [];
+  });
+
+  // =========================================================================
+  // EXTRA / UNPLANNED SAP ATTRIBUTION (SAME MATCHED OBD OR UNIQUE SAME-DATE TRUCK)
+  // Captures cases where Planned Demand was 86 bags but SAP billed 91 bags across
+  // the same OBD(s) or same physical truck + date (e.g. an extra 5-bag SKU/party
+  // added directly in SAP without being in the Demand), so Diff shows +5 & MISMATCH!
+  // =========================================================================
+  const attributedExtraByRowIdx = new Map<
+    number,
+    { demandId: string; colorCode: string; vehicleNo: string }
+  >();
+
+  for (const sb of allBuckets) {
+    if (sb.consumed || sb.totalQty <= 0) continue;
+
+    let ownerDs: DemandRecoState | undefined;
+
+    // Rule 1: Exact same matched or punched SAP OBD already belonging to a Demand
+    if (sb.normObd) {
+      const obdOwners = demandStates.filter((ds) => {
+        const ownsObd =
+          ds.matchedNormObdSet.has(sb.normObd) || ds.b.existingObdSet.has(sb.normObd);
+        if (!ownsObd) return false;
+        if (sb.docDateIso && ds.b.demandDateIso && sb.docDateIso < ds.b.demandDateIso) {
+          return false;
+        }
+        if (sb.normVeh && ds.b.normVeh) {
+          return (
+            vehMatchesForSapReco(sb.normVeh, ds.b.normVeh) ||
+            ds.matchedSapNormVehSet.has(sb.normVeh)
+          );
+        }
+        return true;
+      });
+      if (obdOwners.length === 1) {
+        ownerDs = obdOwners[0];
+      } else if (obdOwners.length > 1) {
+        ownerDs =
+          obdOwners.find((ds) => ds.matchedNormObdSet.has(sb.normObd)) || obdOwners[0];
+      }
+    }
+
+    // Rule 2: Same physical truck + same date when ONLY ONE demand exists for that truck+date
+    // and that demand already matched VL06O (prevents Double-Trip cross-attribution).
+    if (!ownerDs && sb.normVeh) {
+      const sameVehDateDemands = demandStates.filter((ds) => {
+        const vehOk =
+          (Boolean(ds.b.normVeh) && vehMatchesForSapReco(sb.normVeh, ds.b.normVeh)) ||
+          ds.matchedSapNormVehSet.has(sb.normVeh);
+        if (!vehOk) return false;
+        if (sb.docDateIso) {
+          if (ds.b.demandDateIso && sb.docDateIso < ds.b.demandDateIso) return false;
+          return (
+            ds.obdDatesForDemand.has(sb.docDateIso) ||
+            ds.b.demandDateIso === sb.docDateIso ||
+            ds.b.obdDateIso === sb.docDateIso
+          );
+        }
+        return ds.matchedLines > 0;
+      });
+      if (sameVehDateDemands.length === 1 && sameVehDateDemands[0].matchedLines > 0) {
+        ownerDs = sameVehDateDemands[0];
+      }
+    }
+
+    if (ownerDs) {
+      ownerDs.extraSapBuckets.push(sb);
+      ownerDs.extraUnplannedBilled += sb.totalQty;
+      ownerDs.totalBilled += sb.totalQty;
+      ownerDs.anyMismatch = true;
+      if (sb.obdNo) {
+        ownerDs.obdsForDemand.add(sb.obdNo);
+        if (sb.normObd) ownerDs.matchedNormObdSet.add(sb.normObd);
+      }
+      if (sb.docDateIso) {
+        ownerDs.obdDatesForDemand.add(sb.docDateIso);
+      }
+      if (sb.normVeh) {
+        ownerDs.matchedSapNormVehSet.add(sb.normVeh);
+      }
+      sb.rowIndices.forEach((ri) => {
+        attributedExtraByRowIdx.set(ri, {
+          demandId: ownerDs!.b.demandId,
+          colorCode: ownerDs!.b.colorCode,
+          vehicleNo: ownerDs!.b.vehicleNo,
+        });
+      });
+    }
+  }
+
+  // Finalize per-demand summaries & detailed audit rows after ALL global passes complete
+  demandStates.forEach((ds) => {
+    const {
+      b,
+      lineGroups,
+      lineGroupList,
+      obdsForDemand,
+      obdDatesForDemand,
+      matchedLineObds,
+      matchedLines,
+      totalPlanned,
+      totalBilled,
+      extraSapBuckets,
+      anyMismatch,
+    } = ds;
+
+    const dDateIso = b.demandDateIso || todayIso;
+    const roundedPlanned = Math.round(totalPlanned * 100) / 100;
+    const roundedBilled = Math.round(totalBilled * 100) / 100;
+    const diffBags = Math.round((roundedBilled - roundedPlanned) * 100) / 100;
+    const unbilledGapBags = Math.max(0, Math.round((roundedPlanned - roundedBilled) * 100) / 100);
+    const vl06oMatched = matchedLines > 0;
+    const hasDemandQtyMismatch =
+      anyMismatch ||
+      (vl06oMatched && (Math.abs(diffBags) >= 0.001 || extraSapBuckets.length > 0));
+    const suggestedList = Array.from(obdsForDemand);
+
+    extraSapBuckets.forEach((sb) => {
+      const sampleLine = sb.rowIndices.length > 0 ? sapLines[sb.rowIndices[0]] : undefined;
+      const rowTraceParts = sb.rowIndices
+        .map((ri) => {
+          const sl = sapLines[ri];
+          if (!sl) return '';
+          return `Extra Row ${sl.rowNum}${sl.obdNo ? ` (${sl.obdNo})` : ''}: +${sl.billedQty}`;
+        })
+        .filter(Boolean);
+      const roundedExtraQty = Math.round(sb.totalQty * 100) / 100;
+      mismatches.push({
+        demandId: b.demandId,
+        demandDateIso: dDateIso,
+        vehicleNo: b.vehicleNo,
+        colorCode: b.colorCode,
+        salesOrder: sampleLine?.salesOrder || '',
+        drCode: sampleLine?.drCode || '',
+        partyName: sb.partyName || sampleLine?.partyName || '',
+        materialCode: sb.materialCode || sampleLine?.materialCode || '',
+        productDescription:
+          sampleLine?.productDescription || sb.materialCode || 'Extra / Unplanned SAP Line',
+        plannedQty: 0,
+        sapBilledQty: roundedExtraQty,
+        diffQty: roundedExtraQty,
+        obdNo: sb.obdNo || '',
+        plantCode: sb.plantCode || normalizedPlantOverride || undefined,
+        isFromBackup: meta?.backupDemandIds?.has(b.demandId.trim().toUpperCase()) || undefined,
+        isExtraUnplanned: true,
+        matchedRowDetails: rowTraceParts.join(' + ') || 'Extra SAP row (not in Demand)',
+      });
+    });
+
+    // Check if any matched line is still missing its matched OBD or SAP Punched status
+    const hasMissingMatchedLineObd = matchedLineObds.some((ml) => {
+      const mlSo = normalizeSapDocKey(ml.salesOrder);
+      const mlDr = normalizeSapDrKey(ml.drCode);
+      const mlMat = normalizeSkuKey(ml.materialCode);
+      const mlObds = parseObdTokenSet(ml.obdNo);
+      return b.records.some((r) => {
+        const rSo = normalizeSapDocKey(r.salesOrder);
+        const rDr = normalizeSapDrKey(r.drCode);
+        const rMat = normalizeSkuKey(r.materialCode);
+        if (rSo !== mlSo || rDr !== mlDr || rMat !== mlMat) return false;
+        if (!/SAP\s*PUNCHED|BILLED/i.test(r.status || '')) return true;
+        const rObds = parseObdTokenSet(r.sapObdNo);
+        return Array.from(mlObds).some((tok) => !rObds.has(tok));
+      });
+    });
+    const hasNewSuggestedObd = suggestedList.some(
+      (obd) => !b.existingObdSet.has(normalizeSapDocKey(obd))
+    );
+    const needsObdUpdate =
+      suggestedList.length > 0 && (hasMissingMatchedLineObd || hasNewSuggestedObd);
+
+    const sapMatchedObdDates = Array.from(obdDatesForDemand).filter(Boolean).sort();
+    const sapMatchedObdDate = sapMatchedObdDates[sapMatchedObdDates.length - 1] || '';
+    const hasExistingObd = Boolean(b.existingObd?.trim());
+    const hasPriorPunchedStatus = /SAP\s*PUNCHED|BILLED/i.test(b.status || '');
+    const hasObdRecord = hasExistingObd || hasPriorPunchedStatus;
+    const isSapAutoCreated =
+      b.records.length > 0 &&
+      b.records.every((r) => /^SAP-/i.test(String(r.salesOrder || '').trim()));
+
+    let effectiveObdDateIso = '';
+    if (vl06oMatched) {
+      effectiveObdDateIso = sapMatchedObdDate || b.obdDateIso || recoDateIso;
+    } else if (hasObdRecord) {
+      effectiveObdDateIso = b.obdDateIso || dDateIso;
+    }
+
+    let recoCategory: SapBillingRecoCategory;
+    if (vl06oMatched) {
+      if (dDateIso < recoDateIso) {
+        recoCategory =
+          effectiveObdDateIso && effectiveObdDateIso < recoDateIso
+            ? 'OLDER_OBD_EARLIER'
+            : 'CARRY_FWD_OBD_TODAY';
+      } else {
+        recoCategory = 'TODAY_OBD_TODAY';
+      }
+    } else if (isSapAutoCreated && hasObdRecord) {
+      recoCategory = 'SAP_OBD_ABSENT_IN_FILE';
+    } else if (hasObdRecord) {
+      if (dDateIso < recoDateIso) {
+        recoCategory =
+          effectiveObdDateIso === recoDateIso
+            ? 'CARRY_FWD_OBD_TODAY'
+            : 'OLDER_OBD_EARLIER';
+      } else {
+        recoCategory =
+          effectiveObdDateIso === recoDateIso ? 'TODAY_OBD_TODAY' : 'CARRY_FWD_NEXT_DAY';
+      }
+    } else {
+      recoCategory = dDateIso >= recoDateIso ? 'CARRY_FWD_NEXT_DAY' : 'OLDER_STILL_OPEN';
+    }
+
+    const sapAutoObdAbsent = !vl06oMatched && recoCategory === 'SAP_OBD_ABSENT_IN_FILE';
+    const alreadyObdEarlier =
+      !vl06oMatched && recoCategory === 'OLDER_OBD_EARLIER' && hasObdRecord;
+    const obdPunchedNotInFile =
+      !vl06oMatched && !sapAutoObdAbsent && recoCategory === 'TODAY_OBD_TODAY' && hasObdRecord;
+    const zeroOutNonPendingGap = sapAutoObdAbsent || alreadyObdEarlier || obdPunchedNotInFile;
+    const rowDiffBags = zeroOutNonPendingGap ? 0 : diffBags;
+    const rowUnbilledGapBags = zeroOutNonPendingGap ? 0 : unbilledGapBags;
+
+    summaryDemandRows.push({
+      demandId: b.demandId,
+      demandDateIso: dDateIso,
+      obdDateIso: effectiveObdDateIso || undefined,
+      recoCategory,
+      isToday: dDateIso === todayIso,
+      isBackdate: dDateIso < todayIso,
+      vehicleNo: b.vehicleNo,
+      colorCode: b.colorCode,
+      route: b.route,
+      status: b.status,
+      existingObdNo: b.existingObd,
+      suggestedObdNos: suggestedList,
+      vl06oMatched,
+      alreadyObdEarlier,
+      sapAutoObdAbsent,
+      obdPunchedNotInFile,
+      matchedLines,
+      totalLines: lineGroups.size,
+      plannedBags: roundedPlanned,
+      sapBilledBags: roundedBilled,
+      diffBags: rowDiffBags,
+      unbilledGapBags: rowUnbilledGapBags,
+      hasMismatch: hasDemandQtyMismatch,
+    });
+
+    const dDateIsoAudit = b.demandDateIso || todayIso;
+    lineGroupList.forEach((lg, lineIdx) => {
+      const sapQty = lg.matched ? lg.sapBilledQty : 0;
+      const diff = Math.round((sapQty - lg.plannedQty) * 100) / 100;
+      const sapVehJoined = lg.matchedSapVehicles.join(', ');
+      const vehicleMismatch = Boolean(
+        b.normVeh &&
+          lg.matchedSapVehicles.some((sv) => !vehMatchesForSapReco(normalizeSapVehKey(sv), b.normVeh))
+      );
+      const sapMatJoined = lg.matchedSapMaterials.join(', ');
+      const hasVariantSwap = Boolean(
+        lg.matchedSapMaterials.some((sm) => {
+          const nsm = normalizeSkuKey(sm);
+          return nsm && lg.normMat && nsm !== lg.normMat;
+        })
+      );
+      const isAtpSplit = lg.matchedObds.length > 1;
+      let auditStatus: SapBillingLineAuditStatus;
+      let diagnosisReason = '';
+      let isIssue = false;
+
+      const plannedPlant = normalizePlantCode(lg.plannedPlantCode);
+      const sapPlant = normalizePlantCode(lg.matchedSapPlants[0]) || (lg.matched ? normalizedPlantOverride : '');
+      const plantMismatch = Boolean(
+        lg.matched && sapPlant && plannedPlant && sapPlant !== plannedPlant
+      );
+
+      if (lg.matched && sapQty > 0) {
+        if (diff < -0.001) {
+          auditStatus = 'SHORT_BILLED';
+          isIssue = true;
+          diagnosisReason = `Short Billed (${diff} bags): Demand ${lg.plannedQty} vs SAP ${sapQty}${
+            isAtpSplit ? ` (${lg.matchedObds.length} OBDs combined)` : ''
+          } — ATP stock shortage, credit limit cut, ya partial loading.`;
+        } else if (diff > 0.001) {
+          auditStatus = 'OVER_BILLED';
+          isIssue = true;
+          diagnosisReason = `Over Billed (+${diff} bags): Demand ${lg.plannedQty} se zyada SAP ${sapQty} bill hua — VL06O Qty column (Order vs GI/Picked) ya extra loading check karein.`;
+        } else if (isAtpSplit) {
+          auditStatus = 'MATCHED_ATP_SPLIT';
+          diagnosisReason = `ATP Split Combined OK: ${lg.matchedObds.length} OBDs (${lg.matchedObds.join(
+            ' + '
+          )}) milkar exact ${lg.plannedQty} bags match hue.`;
+        } else if (hasVariantSwap) {
+          auditStatus = 'SKU_VARIANT_SWAP';
+          diagnosisReason = `Custom Feed / Variant Swap: Planned ${lg.materialCode} -> SAP billed as ${sapMatJoined} (${sapQty} bags exact).`;
+        } else {
+          auditStatus = 'MATCHED_EXACT';
+          diagnosisReason = `100% Exact Match (${lg.plannedQty} bags · OBD ${
+            lg.matchedObds.join(', ') || b.existingObd || '—'
+          }).`;
+        }
+        if (vehicleMismatch) {
+          isIssue = true;
+          diagnosisReason += ` ⚠️ Gaadi No mismatch: Demand ${b.vehicleNo} vs SAP ${sapVehJoined}!`;
+        }
+        if (plantMismatch) {
+          isIssue = true;
+          diagnosisReason += ` 🏭 Plant Shift: Demand/Order Plant ${plannedPlant} → SAP VL06O ${sapPlant} (Sync Plant karein)!`;
+        }
+      } else if (vl06oMatched) {
+        auditStatus = 'UNBILLED_LINE';
+        isIssue = true;
+        const effectiveSoCheck = isPlaceholderSoKey(lg.normSo) ? '' : lg.normSo;
+        const sapOtherHint = sapLines.find(
+          (sl) =>
+            (effectiveSoCheck && normalizeSapDocKey(sl.salesOrder) === effectiveSoCheck) ||
+            (lg.normDrKey && normalizeSapDrKey(sl.drCode) === lg.normDrKey)
+        );
+        if (sapOtherHint) {
+          diagnosisReason = `Same truck (${b.vehicleNo}) ki baaki ${matchedLines}/${lineGroupList.length} lines bill hui, par ye SKU/line 0 hai (SAP mein ${
+            sapOtherHint.materialCode || 'other'
+          } / Qty ${sapOtherHint.billedQty} / Veh ${sapOtherHint.vehicleNo || '—'} dikh raha — check karein).`;
+        } else {
+          diagnosisReason = `Same truck (${b.vehicleNo}) ki baaki ${matchedLines}/${lineGroupList.length} lines bill ho gayi, par ye party/SKU VL06O mein 0 bill hai — ATP cut, Credit Block, ya VL01N pending!`;
+        }
+      } else {
+        auditStatus = 'NO_SAP_MATCH';
+        const isPriorObdAudit =
+          !sapAutoObdAbsent &&
+          (obdPunchedNotInFile || (Boolean(b.existingObd) && dDateIsoAudit < recoDateIso));
+        isIssue = !sapAutoObdAbsent && !isPriorObdAudit;
+        diagnosisReason = sapAutoObdAbsent
+          ? `SAP-Auto Demand (${b.existingObd || lg.salesOrder}) aaj ki latest VL06O file mein nahi mili — purane VL06O export se auto-create hui thi (cancelled ya already closed).`
+          : b.existingObd
+          ? `Punched OBD (${b.existingObd}) is VL06O Excel mein nahi mila (purani date, PGI/closed, ya VL06O date filter check karein).`
+          : `Poori gaadi (${b.vehicleNo}) ki koi bhi line VL06O sheet mein nahi mili — SAP billing pending hai ya SO/Date mismatch.`;
+      }
+
+      const isPriorObdAuditRow =
+        auditStatus === 'NO_SAP_MATCH' &&
+        !sapAutoObdAbsent &&
+        (obdPunchedNotInFile || (Boolean(b.existingObd) && dDateIsoAudit < recoDateIso));
+      const auditDiffQty = auditStatus === 'NO_SAP_MATCH' && !isIssue ? 0 : diff;
+
+      lineAuditRows.push({
+        auditId: `DEM::${b.demandId}::${lineIdx}::${lg.groupKey}`,
+        source: 'DEMAND_LINE',
+        auditStatus,
+        demandId: b.demandId,
+        colorCode: b.colorCode,
+        demandDateIso: dDateIsoAudit,
+        route: b.route,
+        vehicleNo: b.vehicleNo,
+        sapVehicleNo: sapVehJoined,
+        vehicleMismatch,
+        salesOrder: lg.salesOrder,
+        drCode: lg.drCode,
+        agNo: lg.agNo,
+        partyName: lg.partyName,
+        materialCode: lg.materialCode,
+        sapMaterialCode: sapMatJoined || lg.materialCode,
+        productDescription: lg.productDescription,
+        plannedQty: lg.plannedQty,
+        sapBilledQty: sapQty,
+        diffQty: auditDiffQty,
+        obdNo: lg.matchedObds.join(', ') || b.existingObd || '',
+        obdDateIso: lg.matchedObdDateIso || effectiveObdDateIso || undefined,
+        obdCount: lg.matchedObds.length,
+        matchedRowDetails: lg.matchedRowDetails || undefined,
+        diagnosisReason,
+        isIssue,
+        plantCode: sapPlant || plannedPlant || undefined,
+        plannedPlantCode: plannedPlant || undefined,
+        sapPlantCode: sapPlant || undefined,
+        plantMismatch,
+        isSapAutoAbsent: auditStatus === 'NO_SAP_MATCH' && sapAutoObdAbsent ? true : undefined,
+        isPriorObdNotInFile: isPriorObdAuditRow ? true : undefined,
+      });
+    });
+
+    if (vl06oMatched) {
       demandMatches.push({
         demandId: b.demandId,
+        demandDateIso: dDateIso,
         vehicleNo: b.vehicleNo,
         colorCode: b.colorCode,
         route: b.route,
         currentStatus: b.status,
         existingObdNo: b.existingObd,
-        suggestedObdNos: Array.from(obdsForDemand),
+        suggestedObdNos: suggestedList,
+        suggestedObdDateIso: effectiveObdDateIso || recoDateIso,
         matchedLines,
         totalLines: lineGroups.size,
-        plannedQty: totalPlanned,
-        sapBilledQty: Math.round(totalBilled * 100) / 100,
-        hasMismatch: anyMismatch,
+        plannedQty: roundedPlanned,
+        sapBilledQty: roundedBilled,
+        hasMismatch: hasDemandQtyMismatch,
+        needsObdUpdate,
+        isFromBackup: meta?.backupDemandIds?.has(b.demandId.trim().toUpperCase()) || undefined,
+        matchedLineObds,
       });
     }
   });
 
-  const unmatchedSapRows = sapLines.filter((_, i) => !matchedRowIndices.has(i));
+  const bucketMap = new Map<string, SapBillingDateBucket>();
+  for (const dr of summaryDemandRows) {
+    let db = bucketMap.get(dr.demandDateIso);
+    if (!db) {
+      db = {
+        dateIso: dr.demandDateIso,
+        label: dr.isToday ? `Today (${formatDisplayDate(dr.demandDateIso)})` : formatDisplayDate(dr.demandDateIso),
+        isToday: dr.isToday,
+        isBackdate: dr.isBackdate,
+        totalDemands: 0,
+        vl06oMatchedDemands: 0,
+        priorObdDemands: 0,
+        absentSapAutoDemands: 0,
+        vl06oPendingDemands: 0,
+        plannedBags: 0,
+        sapBilledBags: 0,
+        diffBags: 0,
+        unbilledGapBags: 0,
+        mismatchDemands: 0,
+      };
+      bucketMap.set(dr.demandDateIso, db);
+    }
+    db.totalDemands += 1;
+    if (dr.vl06oMatched) db.vl06oMatchedDemands += 1;
+    else if (dr.sapAutoObdAbsent) db.absentSapAutoDemands = (db.absentSapAutoDemands || 0) + 1;
+    else if (dr.alreadyObdEarlier || dr.obdPunchedNotInFile) db.priorObdDemands = (db.priorObdDemands || 0) + 1;
+    else db.vl06oPendingDemands += 1;
+    db.plannedBags = Math.round((db.plannedBags + dr.plannedBags) * 100) / 100;
+    db.sapBilledBags = Math.round((db.sapBilledBags + dr.sapBilledBags) * 100) / 100;
+    db.diffBags = Math.round((db.diffBags + dr.diffBags) * 100) / 100;
+    db.unbilledGapBags = Math.round((db.unbilledGapBags + dr.unbilledGapBags) * 100) / 100;
+    if (dr.hasMismatch) db.mismatchDemands += 1;
+  }
+
+  const dateBuckets = Array.from(bucketMap.values()).sort((a, b) => {
+    if (a.isToday !== b.isToday) return a.isToday ? -1 : 1;
+    return b.dateIso.localeCompare(a.dateIso);
+  });
+
+  const todayBucket: SapBillingDateBucket = bucketMap.get(todayIso) || {
+    dateIso: todayIso,
+    label: `Today (${formatDisplayDate(todayIso)})`,
+    isToday: true,
+    isBackdate: false,
+    totalDemands: 0,
+    vl06oMatchedDemands: 0,
+    priorObdDemands: 0,
+    vl06oPendingDemands: 0,
+    plannedBags: 0,
+    sapBilledBags: 0,
+    diffBags: 0,
+    unbilledGapBags: 0,
+    mismatchDemands: 0,
+  };
+
+  const backBuckets = dateBuckets.filter((b) => b.isBackdate);
+  const backPlanned = Math.round(backBuckets.reduce((s, b) => s + b.plannedBags, 0) * 100) / 100;
+  const backBilled = Math.round(backBuckets.reduce((s, b) => s + b.sapBilledBags, 0) * 100) / 100;
+  const backdateTotals = {
+    datesCount: backBuckets.length,
+    totalDemands: backBuckets.reduce((s, b) => s + b.totalDemands, 0),
+    vl06oMatchedDemands: backBuckets.reduce((s, b) => s + b.vl06oMatchedDemands, 0),
+    vl06oPendingDemands: backBuckets.reduce((s, b) => s + b.vl06oPendingDemands, 0),
+    plannedBags: backPlanned,
+    sapBilledBags: backBilled,
+    diffBags: Math.round((backBilled - backPlanned) * 100) / 100,
+    unbilledGapBags: Math.round(backBuckets.reduce((s, b) => s + b.unbilledGapBags, 0) * 100) / 100,
+    mismatchDemands: backBuckets.reduce((s, b) => s + b.mismatchDemands, 0),
+  };
+
+  const grandPlanned = Math.round(dateBuckets.reduce((s, b) => s + b.plannedBags, 0) * 100) / 100;
+  const grandBilled = Math.round(dateBuckets.reduce((s, b) => s + b.sapBilledBags, 0) * 100) / 100;
+  const grandTotals = {
+    totalDemands: dateBuckets.reduce((s, b) => s + b.totalDemands, 0),
+    vl06oMatchedDemands: dateBuckets.reduce((s, b) => s + b.vl06oMatchedDemands, 0),
+    vl06oPendingDemands: dateBuckets.reduce((s, b) => s + b.vl06oPendingDemands, 0),
+    plannedBags: grandPlanned,
+    sapBilledBags: grandBilled,
+    diffBags: Math.round((grandBilled - grandPlanned) * 100) / 100,
+    unbilledGapBags: Math.round(dateBuckets.reduce((s, b) => s + b.unbilledGapBags, 0) * 100) / 100,
+    mismatchDemands: dateBuckets.reduce((s, b) => s + b.mismatchDemands, 0),
+  };
+
+  const todayObdRows = summaryDemandRows.filter((r) => r.recoCategory === 'TODAY_OBD_TODAY');
+  const carryFwdObdTodayRows = summaryDemandRows.filter(
+    (r) => r.recoCategory === 'CARRY_FWD_OBD_TODAY'
+  );
+  const carryFwdNextDayRows = summaryDemandRows.filter(
+    (r) => r.recoCategory === 'CARRY_FWD_NEXT_DAY'
+  );
+
+  const todayObdToday = {
+    demandsCount: todayObdRows.length,
+    plannedBags: Math.round(todayObdRows.reduce((s, r) => s + r.plannedBags, 0) * 100) / 100,
+    sapBilledBags:
+      Math.round(
+        todayObdRows.reduce(
+          (s, r) => s + (r.vl06oMatched ? r.sapBilledBags : r.plannedBags),
+          0
+        ) * 100
+      ) / 100,
+  };
+  const carryFwdObdToday = {
+    demandsCount: carryFwdObdTodayRows.length,
+    plannedBags:
+      Math.round(carryFwdObdTodayRows.reduce((s, r) => s + r.plannedBags, 0) * 100) / 100,
+    sapBilledBags:
+      Math.round(
+        carryFwdObdTodayRows.reduce(
+          (s, r) => s + (r.vl06oMatched ? r.sapBilledBags : r.plannedBags),
+          0
+        ) * 100
+      ) / 100,
+  };
+  const totalObdToday = {
+    demandsCount: todayObdToday.demandsCount + carryFwdObdToday.demandsCount,
+    sapBilledBags:
+      Math.round((todayObdToday.sapBilledBags + carryFwdObdToday.sapBilledBags) * 100) / 100,
+  };
+  const partialCutBags =
+    Math.round(
+      [...todayObdRows, ...carryFwdObdTodayRows].reduce(
+        (s, r) => s + (r.vl06oMatched && r.unbilledGapBags > 0 ? r.unbilledGapBags : 0),
+        0
+      ) * 100
+    ) / 100;
+  const nextDayOpenPlanned =
+    Math.round(carryFwdNextDayRows.reduce((s, r) => s + r.plannedBags, 0) * 100) / 100;
+  const carryFwdNextDay = {
+    demandsCount: carryFwdNextDayRows.length,
+    plannedBags: nextDayOpenPlanned,
+    unbilledGapBags: Math.round((nextDayOpenPlanned + partialCutBags) * 100) / 100,
+    partialCutBags,
+    demandIds: carryFwdNextDayRows.map((r) => r.demandId),
+  };
+
+  summaryDemandRows.sort((a, b) => {
+    if (a.isToday !== b.isToday) return a.isToday ? -1 : 1;
+    const dCmp = b.demandDateIso.localeCompare(a.demandDateIso);
+    if (dCmp !== 0) return dCmp;
+    return a.demandId.localeCompare(b.demandId);
+  });
+
+  const unmatchedSapEntries = sapLines
+    .map((line, origIdx) => ({ line, origIdx }))
+    .filter(({ origIdx }) => !matchedRowIndices.has(origIdx));
+  const unmatchedSapRows = unmatchedSapEntries.map((e) => e.line);
+  const earlierUnmatchedRows = unmatchedSapRows.filter((u) => {
+    const dt = normalizeDateIso(u.docDateIso);
+    return Boolean(dt && dt < recoDateIso);
+  });
+  const earlierDateUnmatchedBags =
+    Math.round(earlierUnmatchedRows.reduce((s, u) => s + (Number(u.billedQty) || 0), 0) * 100) /
+    100;
+  const earlierObdCount = new Set(
+    earlierUnmatchedRows.map((u) => normalizeSapDocKey(u.obdNo)).filter(Boolean)
+  ).size;
+
+  // Append Extra / Unplanned SAP rows into lineAuditRows with smart root-cause hints
+  const archiveByVeh = new Map<string, typeof orderedDemands>();
+  const archiveBySoOrDr = new Map<string, typeof orderedDemands>();
+  for (const d of orderedDemands) {
+    if (d.normVeh) {
+      const arr = archiveByVeh.get(d.normVeh) || [];
+      arr.push(d);
+      archiveByVeh.set(d.normVeh, arr);
+    }
+    for (const r of d.records) {
+      const rSo = normalizeSapDocKey(r.salesOrder);
+      const rDr = normalizeSapDrKey(r.drCode);
+      if (rSo && !isPlaceholderSoKey(rSo)) {
+        const arr = archiveBySoOrDr.get(`SO:${rSo}`) || [];
+        if (!arr.includes(d)) arr.push(d);
+        archiveBySoOrDr.set(`SO:${rSo}`, arr);
+      }
+      if (rDr) {
+        const arr = archiveBySoOrDr.get(`DR:${rDr}`) || [];
+        if (!arr.includes(d)) arr.push(d);
+        archiveBySoOrDr.set(`DR:${rDr}`, arr);
+      }
+    }
+  }
+
+  unmatchedSapEntries.forEach(({ line: u, origIdx }, idx) => {
+    const uQty = Math.round((Number(u.billedQty) || 0) * 100) / 100;
+    const uDateIso = normalizeDateIso(u.docDateIso);
+    const uVehNorm = normalizeSapVehKey(u.vehicleNo);
+    const uSoNorm = normalizeSapDocKey(u.salesOrder);
+    const uDrNorm = normalizeSapDrKey(u.drCode);
+    const attrOwner = attributedExtraByRowIdx.get(origIdx);
+    const vehDemands = uVehNorm ? archiveByVeh.get(uVehNorm) || [] : [];
+    const soOrDrDemands =
+      (uSoNorm ? archiveBySoOrDr.get(`SO:${uSoNorm}`) : undefined) ||
+      (uDrNorm ? archiveBySoOrDr.get(`DR:${uDrNorm}`) : undefined) ||
+      [];
+
+    let reason = '';
+    if (uQty <= 0) {
+      reason = `Zero Qty / Cancelled SAP delivery row (#${u.rowNum}).`;
+    } else if (attrOwner) {
+      reason = `Extra Unplanned SAP Billing (+${uQty} Bags): Demand ${attrOwner.demandId} (${attrOwner.vehicleNo}) ke same OBD/Gaadi par ye SKU/line (${u.drCode || u.salesOrder} / ${u.materialCode}) bina Demand ke bill hui hai — isliye Demand total me +${uQty} Diff dikh raha hai.`;
+    } else if (uDateIso && uDateIso < recoDateIso) {
+      reason = `Purani date (${formatDisplayDate(uDateIso)}) ka SAP OBD hai jiski Demand Archive mein nahi hai.`;
+    } else if (vehDemands.length > 0) {
+      reason = `Gaadi ${u.vehicleNo} Archive (${vehDemands[0].demandId}) mein hai, par is DR/SO/SKU (${u.drCode || u.salesOrder} / ${u.materialCode}) ki line Demand mein nahi hai — extra party/SKU bina demand add hua ya DR code alag hai.`;
+    } else if (soOrDrDemands.length > 0) {
+      reason = `Same SO/DR Archive mein dusri gaadi (${soOrDrDemands[0].vehicleNo} · ${soOrDrDemands[0].demandId}) par planned hai — Gaadi number swap ya Double Trip check karein!`;
+    } else {
+      reason = `Direct / Unplanned SAP Delivery: Archive mein is Gaadi/SO/DR ki koi Demand nahi bani.`;
+    }
+
+    const uSapPlant = normalizePlantCode(u.plantCode) || normalizedPlantOverride;
+    lineAuditRows.push({
+      auditId: `SAP_EXTRA::${idx}::${u.rowNum}::${u.obdNo}`,
+      source: 'UNPLANNED_SAP',
+      auditStatus: 'EXTRA_UNPLANNED_SAP',
+      demandId: attrOwner?.demandId || vehDemands[0]?.demandId || '',
+      colorCode: attrOwner?.colorCode || vehDemands[0]?.colorCode || '',
+      demandDateIso: uDateIso || recoDateIso,
+      route: (u.route || '').trim(),
+      vehicleNo: (u.vehicleNo || '').trim().toUpperCase(),
+      sapVehicleNo: (u.vehicleNo || '').trim().toUpperCase(),
+      vehicleMismatch: false,
+      salesOrder: (u.salesOrder || '').trim().toUpperCase(),
+      drCode: (u.drCode || '').trim().toUpperCase(),
+      agNo: (u.agNo || '').trim().toUpperCase(),
+      partyName: (u.partyName || '').trim(),
+      materialCode: '',
+      sapMaterialCode: (u.materialCode || '').trim().toUpperCase(),
+      productDescription: (u.productDescription || '').trim(),
+      plannedQty: 0,
+      sapBilledQty: uQty,
+      diffQty: uQty,
+      obdNo: (u.obdNo || '').trim().toUpperCase(),
+      obdDateIso: uDateIso || undefined,
+      obdCount: u.obdNo ? 1 : 0,
+      matchedRowDetails: `Excel Row #${u.rowNum}`,
+      diagnosisReason: reason,
+      isIssue: !(uDateIso && uDateIso < recoDateIso && uQty > 0),
+      plantCode: uSapPlant || undefined,
+      sapPlantCode: uSapPlant || undefined,
+      plantMismatch: false,
+    });
+  });
+
+  // Sort audit rows: real active issues first, then matched lines, then non-issue absent/old OBD rows at bottom
+  const getAuditRowSortPriority = (row: SapBillingLineAuditRow): number => {
+    switch (row.auditStatus) {
+      case 'UNBILLED_LINE':
+        return 1;
+      case 'SHORT_BILLED':
+        return 2;
+      case 'OVER_BILLED':
+        return 3;
+      case 'EXTRA_UNPLANNED_SAP':
+        return row.isIssue ? 4 : 9;
+      case 'NO_SAP_MATCH':
+        if (row.isIssue) return 5;
+        return row.isSapAutoAbsent ? 10 : 11;
+      case 'SKU_VARIANT_SWAP':
+        return 6;
+      case 'MATCHED_ATP_SPLIT':
+        return 7;
+      case 'MATCHED_EXACT':
+        return 8;
+    }
+  };
+  lineAuditRows.sort((a, b) => {
+    const pCmp = getAuditRowSortPriority(a) - getAuditRowSortPriority(b);
+    if (pCmp !== 0) return pCmp;
+    const dCmp = (b.demandDateIso || '').localeCompare(a.demandDateIso || '');
+    if (dCmp !== 0) return dCmp;
+    return (a.demandId || a.vehicleNo).localeCompare(b.demandId || b.vehicleNo);
+  });
+
+  let matchedExactCount = 0;
+  let atpSplitCount = 0;
+  let variantSwapCount = 0;
+  let shortBilledCount = 0;
+  let overBilledCount = 0;
+  let unbilledLineInBilledTruckCount = 0;
+  let noSapMatchTruckCount = 0;
+  let activeNoSapMatchTruckCount = 0;
+  let nonIssueNoSapCount = 0;
+  let extraUnplannedSapCount = 0;
+  let vehicleMismatchCount = 0;
+  let plantMismatchCount = 0;
+  let totalPlannedAuditBags = 0;
+  let totalMatchedSapBags = 0;
+  let totalShortBags = 0;
+  let totalOverBags = 0;
+  let totalUnbilledBags = 0;
+  let totalExtraSapBags = 0;
+
+  for (const row of lineAuditRows) {
+    if (row.vehicleMismatch) vehicleMismatchCount += 1;
+    if (row.plantMismatch) plantMismatchCount += 1;
+    if (row.source === 'DEMAND_LINE') {
+      totalPlannedAuditBags += row.plannedQty;
+      totalMatchedSapBags += row.sapBilledQty;
+    }
+    switch (row.auditStatus) {
+      case 'MATCHED_EXACT':
+        matchedExactCount += 1;
+        break;
+      case 'MATCHED_ATP_SPLIT':
+        atpSplitCount += 1;
+        break;
+      case 'SKU_VARIANT_SWAP':
+        variantSwapCount += 1;
+        break;
+      case 'SHORT_BILLED':
+        shortBilledCount += 1;
+        totalShortBags += Math.max(0, -row.diffQty);
+        break;
+      case 'OVER_BILLED':
+        overBilledCount += 1;
+        totalOverBags += Math.max(0, row.diffQty);
+        break;
+      case 'UNBILLED_LINE':
+        unbilledLineInBilledTruckCount += 1;
+        totalUnbilledBags += row.plannedQty;
+        break;
+      case 'NO_SAP_MATCH':
+        noSapMatchTruckCount += 1;
+        if (row.isIssue) {
+          activeNoSapMatchTruckCount += 1;
+          totalUnbilledBags += row.plannedQty;
+        } else {
+          nonIssueNoSapCount += 1;
+        }
+        break;
+      case 'EXTRA_UNPLANNED_SAP':
+        extraUnplannedSapCount += 1;
+        totalExtraSapBags += row.sapBilledQty;
+        break;
+    }
+  }
+
+  const suspectedMistakes: string[] = [];
+  if (plantMismatchCount > 0) {
+    suspectedMistakes.push(
+      `${plantMismatchCount} line(s) mein Demand/Pending Order ka Plant purana hai aur SAP VL06O mein alag Plant se billing hui hai (jaise 2800 → 2100) — "Sync Plant → VL06O" se Demand aur Pending Order dono update karein.`
+    );
+  }
+  if (unbilledLineInBilledTruckCount > 0) {
+    suspectedMistakes.push(
+      `${unbilledLineInBilledTruckCount} party/SKU line(s) billed trucks ke andar 0 OBD par atki hain — ATP shortage, Credit Block ya VL01N pending check karein.`
+    );
+  }
+  if (shortBilledCount > 0) {
+    suspectedMistakes.push(
+      `${shortBilledCount} line(s) Short Billed hain (Total −${Math.round(totalShortBags)} Bags cut) — "Sync → SAP Billed Qty" se remaining balance wapas khol sakte hain.`
+    );
+  }
+  if (overBilledCount > 0) {
+    suspectedMistakes.push(
+      `${overBilledCount} line(s) mein SAP Billed Demand se zyada hai (+${Math.round(totalOverBags)} Bags) — check karein VL06O Qty Column dropdown (Order Qty vs Actual GI Qty) ya extra loading.`
+    );
+  }
+  if (vehicleMismatchCount > 0) {
+    suspectedMistakes.push(
+      `${vehicleMismatchCount} line(s) mein Demand Gaadi No aur SAP Excel Gaadi No alag hain (SO/DR se match hua — gaadi swap check karein).`
+    );
+  }
+  const todayExtraCount = lineAuditRows.filter(
+    (r) => r.auditStatus === 'EXTRA_UNPLANNED_SAP' && (!r.demandDateIso || r.demandDateIso >= recoDateIso)
+  ).length;
+  if (todayExtraCount > 0) {
+    suspectedMistakes.push(
+      `${todayExtraCount} SAP VL06O line(s) bina Demand Archive ke direct bill hui hain (Unmatched tab se 1-click Demand banayein ya merge karein).`
+    );
+  }
+  if (atpSplitCount > 0) {
+    suspectedMistakes.push(
+      `${atpSplitCount} line(s) mein ATP split ki wajah se 2+ OBDs bane the — app ne unhe automatically combine karke match kar diya hai.`
+    );
+  }
+
+  const auditSummary: SapBillingAuditSummary = {
+    totalAuditRows: lineAuditRows.length,
+    matchedExactCount,
+    atpSplitCount,
+    variantSwapCount,
+    shortBilledCount,
+    overBilledCount,
+    unbilledLineInBilledTruckCount,
+    noSapMatchTruckCount,
+    activeNoSapMatchTruckCount,
+    nonIssueNoSapCount,
+    extraUnplannedSapCount,
+    vehicleMismatchCount,
+    plantMismatchCount,
+    totalPlannedBags: Math.round(totalPlannedAuditBags * 100) / 100,
+    totalMatchedSapBags: Math.round(totalMatchedSapBags * 100) / 100,
+    totalShortBags: Math.round(totalShortBags * 100) / 100,
+    totalOverBags: Math.round(totalOverBags * 100) / 100,
+    totalUnbilledBags: Math.round(totalUnbilledBags * 100) / 100,
+    totalExtraSapBags: Math.round(totalExtraSapBags * 100) / 100,
+    suspectedMistakes,
+  };
+
+  const dateSummary: SapBillingDateSummarySheet = {
+    todayIso,
+    recoDateIso,
+    todayBucket,
+    todayObdToday,
+    carryFwdObdToday,
+    totalObdToday,
+    carryFwdNextDay,
+    backdateTotals,
+    grandTotals,
+    earlierUnmatchedSummary: {
+      linesCount: earlierUnmatchedRows.length,
+      bagsCount: earlierDateUnmatchedBags,
+      obdsCount: earlierObdCount,
+    },
+    dateBuckets,
+    demandRows: summaryDemandRows,
+  };
+
   const readyToPunchCount = demandMatches.filter(
-    (d) => d.suggestedObdNos.length > 0 && !d.existingObdNo
+    (d) => d.suggestedObdNos.length > 0 && (!d.existingObdNo || d.needsObdUpdate)
   ).length;
 
   return {
@@ -2854,10 +4848,16 @@ export function reconcileSapBillingAgainstArchive(
     readyToPunchCount,
     mismatches,
     unmatchedSapRows,
+    earlierDateUnmatchedCount: earlierUnmatchedRows.length,
+    earlierDateUnmatchedBags,
     detectedQtyHeader: meta?.detectedQtyHeader,
     detectedSoHeader: meta?.detectedSoHeader,
     detectedObdHeader: meta?.detectedObdHeader,
     detectedMatHeader: meta?.detectedMatHeader,
+    vl06oPlantOverride: normalizedPlantOverride || undefined,
+    dateSummary,
+    lineAuditRows,
+    auditSummary,
   };
 }
 
@@ -2869,12 +4869,14 @@ export function buildTransporterFreightLedger(params: {
   archive: ArchiveRecord[];
   demandMeta: Record<string, DemandLogisticsMeta>;
   vehicleDirectory: VehicleDirectoryEntry[];
+  routeRateCards?: RouteFreightRateCard[];
   defaultBagWeightKg?: number;
 }): FreightSettlementRow[] {
   const bagKg = params.defaultBagWeightKg && params.defaultBagWeightKg > 0 ? params.defaultBagWeightKg : 50;
+  const canonVeh = (v: string) => v.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
   const dirByVeh = new Map<string, VehicleDirectoryEntry>();
   for (const v of params.vehicleDirectory) {
-    const k = v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '');
+    const k = canonVeh(v.vehicleNo);
     if (k && !dirByVeh.has(k)) dirByVeh.set(k, v);
   }
 
@@ -2913,7 +4915,7 @@ export function buildTransporterFreightLedger(params: {
     }
     b.totalBags += q;
     b.totalKg += q * kg;
-    if (rec.sapObdNo && !b.sapObdNo) b.sapObdNo = rec.sapObdNo;
+    if (rec.sapObdNo) b.sapObdNo = mergeObdStrings(b.sapObdNo, rec.sapObdNo);
     if (rec.route && b.route && rec.route !== b.route && b.route !== 'MULTI') {
       b.route = 'MULTI';
     } else if (rec.route && !b.route) {
@@ -2924,14 +4926,13 @@ export function buildTransporterFreightLedger(params: {
   const rows: FreightSettlementRow[] = [];
   byDemand.forEach((b) => {
     const meta = getDemandMetaEntry(params.demandMeta, b.demandId);
-    const dir = dirByVeh.get(b.vehicleNo.replace(/\s+/g, ''));
+    const dir = dirByVeh.get(canonVeh(b.vehicleNo));
     const plannedMt = Math.round((b.totalKg / 1000) * 100) / 100;
     const kantaNetMt = Math.max(0, Number(meta?.kantaNetMt) || 0);
     const varianceKg = kantaNetMt > 0 ? Math.round((kantaNetMt - plannedMt) * 1000) : 0;
 
     const effectiveMt = kantaNetMt > 0 ? kantaNetMt : plannedMt;
-    const resolvedFreightMode =
-      meta?.freightMode || dir?.freightMode || 'FIXED';
+    const resolvedFreightMode = meta?.freightMode || dir?.freightMode || 'FIXED';
     const resolvedFreightRate =
       meta?.freightRate !== undefined && Number(meta.freightRate) > 0
         ? Number(meta.freightRate)
@@ -2961,6 +4962,23 @@ export function buildTransporterFreightLedger(params: {
     const freightAdjustment = Math.round(Number(meta?.freightAdjustment) || 0);
     const netPayable = Math.max(0, baseFreight + detentionCharge + freightAdjustment);
 
+    const tdsPct = Math.max(0, Math.min(20, Number(meta?.freightTdsPct) || 0));
+    const tdsAmount =
+      meta?.freightTdsAmount !== undefined && Number(meta.freightTdsAmount) >= 0 && tdsPct === 0
+        ? Math.round(Number(meta.freightTdsAmount) || 0)
+        : Math.round((netPayable * tdsPct) / 100);
+    const payableAfterTds = Math.max(0, netPayable - tdsAmount);
+
+    const rateEval = evaluateRouteFreightRate(
+      b.route || 'ALL',
+      baseFreight,
+      b.totalBags,
+      effectiveMt,
+      params.routeRateCards || []
+    );
+
+    const podStatus: PodStatus = meta?.podStatus || 'PENDING';
+
     rows.push({
       demandId: b.demandId,
       dateTime: b.dateTime,
@@ -2986,6 +5004,18 @@ export function buildTransporterFreightLedger(params: {
       detentionCharge,
       freightAdjustment,
       netPayable,
+      tdsPct,
+      tdsAmount,
+      payableAfterTds,
+      paymentUtrNo: (meta?.paymentUtrNo || '').trim(),
+      paymentDateIso: (meta?.paymentDateIso || '').trim(),
+      podStatus,
+      podShortageBags: Math.max(0, Number(meta?.podShortageBags) || 0),
+      podReturnBags: Math.max(0, Number(meta?.podReturnBags) || 0),
+      podNote: (meta?.podNote || '').trim(),
+      routeBenchmarkFreight: rateEval.benchmarkFreight > 0 ? rateEval.benchmarkFreight : undefined,
+      overRatePct: rateEval.overRatePct,
+      isOverRate: rateEval.isOverRate,
       settlementStatus: meta?.freightSettlementStatus || 'PENDING',
       freightBillNo: meta?.freightBillNo || '',
       remarks: meta?.remarks || '',
@@ -3989,7 +6019,7 @@ export function buildDailyPlanVsBillingReport(params: {
     }
 
     if (lineStatus) bucket.statusSet.add(lineStatus);
-    if (rec.sapObdNo && !bucket.sapObdNo) bucket.sapObdNo = rec.sapObdNo.trim();
+    if (rec.sapObdNo) bucket.sapObdNo = mergeObdStrings(bucket.sapObdNo, rec.sapObdNo);
     if (rec.route && bucket.route !== 'MULTI' && bucket.route !== rec.route.trim()) {
       if (bucket.route !== 'ALL') bucket.route = 'MULTI';
       else bucket.route = rec.route.trim();
@@ -4223,6 +6253,2448 @@ export function buildDailyPlanVsBillingReport(params: {
   };
 }
 
+/* =========================================================
+   18. DIRECT DEMAND CREATION FROM UNMATCHED SAP VL06O ROWS
+   ========================================================= */
+
+export function buildUnmatchedSapDemandGroups(params: {
+  unmatchedRows: SapBillingExcelLine[];
+  groupBy: 'VEHICLE_TRIP_WISE' | 'VEHICLE_ELSE_OBD' | 'OBD_ONLY';
+  cleanedData: CleanedOrderRow[];
+  archive: ArchiveRecord[];
+  partyRouteMaster?: PartyRouteMasterEntry[];
+  defaultBagWeightKg?: number;
+  historicalObdNos?: string[];
+  skipOlderDatesThanIso?: string;
+}): SapUnmatchedDemandGroup[] {
+  const bagKg =
+    params.defaultBagWeightKg && params.defaultBagWeightKg > 0 ? params.defaultBagWeightKg : 50;
+
+  const bySoCleaned = new Map<string, CleanedOrderRow>();
+  const byDrCleaned = new Map<string, CleanedOrderRow>();
+  for (const r of params.cleanedData) {
+    const so = normalizeSapDocKey(r.salesOrder);
+    if (so && !bySoCleaned.has(so)) bySoCleaned.set(so, r);
+    const drk = normalizeSapDrKey(r.drCode);
+    if (drk && !byDrCleaned.has(drk)) byDrCleaned.set(drk, r);
+  }
+  const byDrMaster = new Map<string, PartyRouteMasterEntry>();
+  const byPosMaster = new Map<string, PartyRouteMasterEntry>();
+  const byAgMaster = new Map<string, PartyRouteMasterEntry>();
+  const byPartyMaster = new Map<string, PartyRouteMasterEntry>();
+  for (const pm of params.partyRouteMaster || []) {
+    const drk = normalizeSapDrKey(pm.drCode);
+    if (drk && !byDrMaster.has(drk)) byDrMaster.set(drk, pm);
+    const pk = (pm.posCode || '').trim().toUpperCase().replace(/[\s-]+/g, '');
+    if (pk && !byPosMaster.has(pk)) byPosMaster.set(pk, pm);
+    const ak = (pm.agNo || '').replace(/\D/g, '').replace(/^0+/, '');
+    if (ak && !byAgMaster.has(ak)) byAgMaster.set(ak, pm);
+    const ptn = normalizeSapPartyKey(pm.partyName);
+    if (ptn && !byPartyMaster.has(ptn)) byPartyMaster.set(ptn, pm);
+  }
+  const bySoArchive = new Map<string, ArchiveRecord>();
+  const byDrArchive = new Map<string, ArchiveRecord>();
+  const existingAllObdSet = new Set<string>();
+  const existingObdOnlyKeys = new Set<string>();
+  const archiveByObd = new Map<string, Array<{ av: string }>>();
+  const archiveBySo = new Map<string, Array<{ av: string; am: string; hasObd: boolean; obdSet: Set<string>; adt: string }>>();
+  const archiveByDr = new Map<string, Array<{ av: string; am: string; adt: string; hasObd: boolean; obdSet: Set<string> }>>();
+  const archiveDemandCountByVehDate = new Map<string, Set<string>>();
+
+  for (const hObd of params.historicalObdNos || []) {
+    parseObdTokenSet(hObd).forEach((tok) => {
+      existingAllObdSet.add(tok);
+      existingObdOnlyKeys.add(tok);
+    });
+  }
+
+  for (let i = params.archive.length - 1; i >= 0; i--) {
+    const ar = params.archive[i];
+    const so = normalizeSapDocKey(ar.salesOrder);
+    if (so && !bySoArchive.has(so)) bySoArchive.set(so, ar);
+    const drk = normalizeSapDrKey(ar.drCode);
+    if (drk && !byDrArchive.has(drk)) byDrArchive.set(drk, ar);
+    const av = normalizeSapVehKey(ar.vehicleNo);
+    const am = normalizeSkuKey(ar.materialCode);
+    const adt = normalizeDateIso(ar.obdDateIso || ar.dateTime);
+    const rowObdSet = parseObdTokenSet(ar.sapObdNo);
+    const rowHasObd = rowObdSet.size > 0;
+    if (av && adt && ar.demandId) {
+      const vdKey = `${av}||${adt}`;
+      const didSet = archiveDemandCountByVehDate.get(vdKey) || new Set<string>();
+      didSet.add(ar.demandId);
+      archiveDemandCountByVehDate.set(vdKey, didSet);
+    }
+    if (av && so && !isPlaceholderSoKey(so)) {
+      const list = archiveBySo.get(so) || [];
+      list.push({ av, am, hasObd: rowHasObd, obdSet: rowObdSet, adt });
+      archiveBySo.set(so, list);
+    }
+    if (av && drk && am) {
+      const list = archiveByDr.get(drk) || [];
+      list.push({ av, am, adt, hasObd: rowHasObd, obdSet: rowObdSet });
+      archiveByDr.set(drk, list);
+    }
+    rowObdSet.forEach((tok) => {
+      existingAllObdSet.add(tok);
+      existingObdOnlyKeys.add(tok);
+      if (av) {
+        const list = archiveByObd.get(tok) || [];
+        list.push({ av });
+        archiveByObd.set(tok, list);
+      }
+    });
+  }
+
+  const skipCutoffIso = normalizeDateIso(params.skipOlderDatesThanIso);
+
+  interface FilteredRowCandidate {
+    ln: SapBillingExcelLine;
+    qty: number;
+    cleanVeh: string;
+    cleanObd: string;
+    normObd: string;
+    lnDt: string;
+    drKey: string;
+    partyKey: string;
+    resolvedRoute: string;
+    resolvedParty: string;
+    hasFg500014N: boolean;
+    kg: number;
+  }
+
+  const filteredCandidates: FilteredRowCandidate[] = [];
+
+  for (const ln of params.unmatchedRows) {
+    const qty = Math.max(0, Number(ln.billedQty) || 0);
+    if (qty <= 0) continue;
+
+    const cleanVeh = normalizeSapVehKey(ln.vehicleNo);
+    const cleanObd = (ln.obdNo || '').trim().toUpperCase();
+    const normObd = normalizeSapDocKey(cleanObd);
+    const soKeyCheck = normalizeSapDocKey(ln.salesOrder);
+    const drKeyCheck = normalizeSapDrKey(ln.drCode);
+    const matKeyCheck = normalizeSkuKey(ln.materialCode);
+    const lnDt = normalizeDateIso(ln.docDateIso);
+
+    // Optional date cutoff (e.g. Watch Folder never auto-creates demands for yesterday's Kal OBDs)
+    if (skipCutoffIso && lnDt && lnDt < skipCutoffIso) {
+      continue;
+    }
+
+    // Hard global OBD duplicate guard: if this exact OBD already exists ANYWHERE in Archive or Backups, skip!
+    if (normObd && existingAllObdSet.has(normObd)) {
+      continue;
+    }
+    if (
+      normObd &&
+      cleanVeh &&
+      (archiveByObd.get(normObd) || []).some((entry) => vehMatchesForSapReco(entry.av, cleanVeh))
+    ) {
+      continue;
+    }
+    if (normObd && !cleanVeh && existingObdOnlyKeys.has(normObd)) continue;
+
+    // Duplicate SO+Material check on the same vehicle (only block if archive record has no distinct OBD yet or date matches without a brand new distinct OBD)
+    if (
+      cleanVeh &&
+      soKeyCheck &&
+      !isPlaceholderSoKey(soKeyCheck) &&
+      (archiveBySo.get(soKeyCheck) || []).some(
+        (entry) =>
+          vehMatchesForSapReco(entry.av, cleanVeh) &&
+          (!matKeyCheck || !entry.am || materialsMatchForSapReco(entry.am, matKeyCheck)) &&
+          (!normObd || !entry.hasObd || entry.obdSet.has(normObd)) &&
+          (!lnDt || !entry.adt || entry.adt === lnDt)
+      )
+    ) {
+      continue;
+    }
+    // Duplicate DR+Material+Date check ONLY when there isn't a brand-new distinct SAP OBD (otherwise Double Trip 2 has same DR + same Day + brand new OBD!)
+    if (
+      !normObd &&
+      cleanVeh &&
+      drKeyCheck &&
+      matKeyCheck &&
+      (archiveByDr.get(drKeyCheck) || []).some(
+        (entry) =>
+          vehMatchesForSapReco(entry.av, cleanVeh) &&
+          materialsMatchForSapReco(entry.am, matKeyCheck) &&
+          (!lnDt || !entry.adt || entry.adt === lnDt)
+      )
+    ) {
+      continue;
+    }
+
+    const soHit = soKeyCheck ? bySoCleaned.get(soKeyCheck) : undefined;
+    const soArch = soKeyCheck ? bySoArchive.get(soKeyCheck) : undefined;
+    const drRaw = (ln.drCode || soHit?.drCode || soArch?.drCode || '').trim().toUpperCase();
+    const drKey = normalizeSapDrKey(drRaw);
+    const drMaster =
+      (drKey ? byDrMaster.get(drKey) : undefined) ||
+      (ln.posCode ? byPosMaster.get(ln.posCode.trim().toUpperCase().replace(/[\s-]+/g, '')) : undefined) ||
+      (ln.agNo ? byAgMaster.get(ln.agNo.replace(/\D/g, '').replace(/^0+/, '')) : undefined) ||
+      (ln.partyName ? byPartyMaster.get(normalizeSapPartyKey(ln.partyName)) : undefined);
+    const drClean = drKey ? byDrCleaned.get(drKey) : undefined;
+    const drArch = drKey ? byDrArchive.get(drKey) : undefined;
+    const partyMeta =
+      drRaw && (!soHit || !drMaster)
+        ? lookupPartyMeta(drRaw, ln.agNo || '', params.cleanedData, params.archive)
+        : null;
+
+    const resolvedRoute = (
+      ln.route ||
+      soHit?.route ||
+      drClean?.route ||
+      drMaster?.route ||
+      soArch?.route ||
+      drArch?.route ||
+      partyMeta?.route ||
+      ''
+    )
+      .trim()
+      .toUpperCase();
+    const resolvedParty = (
+      ln.partyName ||
+      soHit?.partyName ||
+      drClean?.partyName ||
+      drMaster?.partyName ||
+      soArch?.partyName ||
+      drArch?.partyName ||
+      partyMeta?.partyName ||
+      (drRaw ? `DR ${drRaw}` : cleanObd ? `OBD ${cleanObd}` : 'Direct SAP Party')
+    ).trim();
+
+    const { kg } = parseUnitWeightKg(ln.productDescription || ln.materialCode, bagKg);
+    filteredCandidates.push({
+      ln,
+      qty,
+      cleanVeh,
+      cleanObd,
+      normObd,
+      lnDt,
+      drKey,
+      partyKey: normalizeSapPartyKey(resolvedParty),
+      resolvedRoute,
+      resolvedParty,
+      hasFg500014N:
+        isCustomFeedFg500014Family(ln.materialCode) && ln.materialCode.toUpperCase() !== 'FG500014',
+      kg: qty * kg,
+    });
+  }
+
+  // Determine trip assignments for VEHICLE_TRIP_WISE (default double-trip safe grouping)
+  const tripAssignmentByRow = new Map<FilteredRowCandidate, { gKey: string; tripIndex?: number; tripLabel?: string }>();
+  if (params.groupBy === 'VEHICLE_TRIP_WISE') {
+    const dominantDateByVeh = new Map<string, string>();
+    for (const cand of filteredCandidates) {
+      if (cand.cleanVeh && cand.lnDt && !dominantDateByVeh.has(cand.cleanVeh)) {
+        dominantDateByVeh.set(cand.cleanVeh, cand.lnDt);
+      }
+    }
+    const byVehDate = new Map<string, FilteredRowCandidate[]>();
+    for (const cand of filteredCandidates) {
+      const effectiveDt =
+        cand.lnDt || (cand.cleanVeh ? dominantDateByVeh.get(cand.cleanVeh) || '' : '');
+      const vdKey = cand.cleanVeh
+        ? `VEH:${cand.cleanVeh}::${effectiveDt || 'NODATE'}`
+        : cand.cleanObd
+        ? `OBD:${cand.cleanObd}`
+        : `ROW:${cand.ln.rowNum}`;
+      const list = byVehDate.get(vdKey) || [];
+      list.push(cand);
+      byVehDate.set(vdKey, list);
+    }
+
+    byVehDate.forEach((items, vdKey) => {
+      if (!vdKey.startsWith('VEH:')) {
+        for (const it of items) tripAssignmentByRow.set(it, { gKey: vdKey });
+        return;
+      }
+      // Cluster sequentially by OBD so items belonging to one delivery always move together
+      interface ObdCluster {
+        obdTok: string;
+        items: FilteredRowCandidate[];
+        drKeys: Set<string>;
+        partyKeys: Set<string>;
+        bags: number;
+        kg: number;
+      }
+      const clusters: ObdCluster[] = [];
+      const clusterByObd = new Map<string, ObdCluster>();
+      for (const it of items) {
+        const obdTok = it.normObd || `NOOBD_ROW_${it.ln.rowNum}`;
+        let cl = clusterByObd.get(obdTok);
+        if (!cl) {
+          cl = {
+            obdTok,
+            items: [],
+            drKeys: new Set<string>(),
+            partyKeys: new Set<string>(),
+            bags: 0,
+            kg: 0,
+          };
+          clusterByObd.set(obdTok, cl);
+          clusters.push(cl);
+        }
+        cl.items.push(it);
+        if (it.drKey) cl.drKeys.add(it.drKey);
+        if (it.partyKey) cl.partyKeys.add(it.partyKey);
+        cl.bags += it.qty;
+        cl.kg += it.kg;
+      }
+
+      const cleanVeh = items[0].cleanVeh;
+      const lnDt = items[0].lnDt;
+      const existingArchTrips = lnDt
+        ? archiveDemandCountByVehDate.get(`${cleanVeh}||${lnDt}`)?.size || 0
+        : 0;
+
+      const tripBuckets: ObdCluster[][] = [];
+      let curTrip: ObdCluster[] = [];
+      let curDrs = new Set<string>();
+      let curParties = new Set<string>();
+      let curBags = 0;
+      let curKg = 0;
+
+      for (const cl of clusters) {
+        // Only treat repeated DR/party across OBDs as a separate 2nd trip when load is genuinely large;
+        // normal split OBDs on the same truck (e.g. regular SKU + FG500014N* or partial SOs) stay in 1 demand!
+        const repeatsDr =
+          curDrs.size > 0 &&
+          curBags >= 180 &&
+          curBags + cl.bags > 320 &&
+          Array.from(cl.drKeys).some((d) => curDrs.has(d));
+        const repeatsParty =
+          !cl.drKeys.size &&
+          curParties.size > 0 &&
+          curBags >= 180 &&
+          curBags + cl.bags > 320 &&
+          Array.from(cl.partyKeys).some((p) => curParties.has(p));
+        const exceedsTruckCap =
+          curBags >= 150 && (curKg + cl.kg > 30000 || curBags + cl.bags > 620);
+
+        if (curTrip.length > 0 && (repeatsDr || repeatsParty || exceedsTruckCap)) {
+          tripBuckets.push(curTrip);
+          curTrip = [];
+          curDrs = new Set<string>();
+          curParties = new Set<string>();
+          curBags = 0;
+          curKg = 0;
+        }
+        curTrip.push(cl);
+        cl.drKeys.forEach((d) => curDrs.add(d));
+        cl.partyKeys.forEach((p) => curParties.add(p));
+        curBags += cl.bags;
+        curKg += cl.kg;
+      }
+      if (curTrip.length > 0) tripBuckets.push(curTrip);
+
+      const multiTripTotal = existingArchTrips + tripBuckets.length;
+      tripBuckets.forEach((bucket, idx) => {
+        const tripNum = existingArchTrips + idx + 1;
+        const gKey = `${vdKey}::T${tripNum}`;
+        const tripLabel = multiTripTotal > 1 ? `Trip ${tripNum}` : undefined;
+        for (const cl of bucket) {
+          for (const it of cl.items) {
+            tripAssignmentByRow.set(it, {
+              gKey,
+              tripIndex: multiTripTotal > 1 ? tripNum : undefined,
+              tripLabel,
+            });
+          }
+        }
+      });
+    });
+  }
+
+  const groupMap = new Map<
+    string,
+    {
+      groupKey: string;
+      vehicleNo: string;
+      routes: Set<string>;
+      obds: Set<string>;
+      dates: Set<string>;
+      parties: Set<string>;
+      rows: SapBillingExcelLine[];
+      totalBags: number;
+      totalKg: number;
+      hasFg500014N: boolean;
+      tripIndex?: number;
+      tripLabel?: string;
+    }
+  >();
+
+  for (const cand of filteredCandidates) {
+    const tripMeta = tripAssignmentByRow.get(cand);
+    const gKey =
+      params.groupBy === 'VEHICLE_TRIP_WISE' && tripMeta
+        ? tripMeta.gKey
+        : params.groupBy === 'VEHICLE_ELSE_OBD'
+        ? cand.cleanVeh
+          ? `VEH:${cand.cleanVeh}::${cand.lnDt || 'NODATE'}`
+          : cand.cleanObd
+          ? `OBD:${cand.cleanObd}`
+          : `ROW:${cand.ln.rowNum}`
+        : cand.cleanObd
+        ? `OBD:${cand.cleanObd}`
+        : cand.cleanVeh
+        ? `VEH:${cand.cleanVeh}::${cand.lnDt || 'NODATE'}`
+        : `ROW:${cand.ln.rowNum}`;
+
+    let grp = groupMap.get(gKey);
+    if (!grp) {
+      grp = {
+        groupKey: gKey,
+        vehicleNo:
+          cand.cleanVeh || (cand.cleanObd ? `OBD-${cand.cleanObd.slice(-6)}` : `SAP-${cand.ln.rowNum}`),
+        routes: new Set<string>(),
+        obds: new Set<string>(),
+        dates: new Set<string>(),
+        parties: new Set<string>(),
+        rows: [],
+        totalBags: 0,
+        totalKg: 0,
+        hasFg500014N: false,
+        tripIndex: tripMeta?.tripIndex,
+        tripLabel: tripMeta?.tripLabel,
+      };
+      groupMap.set(gKey, grp);
+    }
+
+    if (cand.resolvedRoute) grp.routes.add(cand.resolvedRoute);
+    if (cand.cleanObd) grp.obds.add(cand.cleanObd);
+    if (cand.ln.docDateIso) grp.dates.add(cand.ln.docDateIso);
+    if (cand.resolvedParty) grp.parties.add(cand.resolvedParty);
+    if (cand.hasFg500014N) grp.hasFg500014N = true;
+
+    grp.rows.push(cand.ln);
+    grp.totalBags = Math.round((grp.totalBags + cand.qty) * 100) / 100;
+    grp.totalKg += cand.kg;
+  }
+
+  return Array.from(groupMap.values()).map((g) => {
+    const routeList = Array.from(g.routes);
+    const partyList = Array.from(g.parties);
+    const dateList = Array.from(g.dates).sort();
+    const docDateIso = dateList[0] || localDateIso();
+    const existingMatchDemand = findMatchingExistingDemandForSapGroup({
+      archive: params.archive,
+      vehicleNo: g.vehicleNo,
+      docDateIso,
+      rows: g.rows,
+    });
+    return {
+      groupKey: g.groupKey,
+      vehicleNo: g.vehicleNo,
+      route: routeList.length === 1 ? routeList[0] : routeList.length > 1 ? routeList[0] : 'ALL',
+      obdNos: Array.from(g.obds),
+      docDateIso,
+      tripIndex: g.tripIndex,
+      tripLabel: g.tripLabel,
+      rows: g.rows,
+      totalBags: g.totalBags,
+      totalMt: Math.round((g.totalKg / 1000) * 100) / 100,
+      partyPreview:
+        partyList.slice(0, 2).join(', ') +
+        (partyList.length > 2 ? ` +${partyList.length - 2} more` : ''),
+      hasFg500014N: g.hasFg500014N,
+      existingMatchDemand: existingMatchDemand || undefined,
+    };
+  });
+}
+
+export function findMatchingExistingDemandForSapGroup(params: {
+  archive: ArchiveRecord[];
+  vehicleNo: string;
+  docDateIso: string;
+  rows: SapBillingExcelLine[];
+}): SapUnmatchedDemandGroup['existingMatchDemand'] | null {
+  const cleanVeh = normalizeSapVehKey(params.vehicleNo);
+  const isPseudoVeh =
+    !cleanVeh ||
+    params.vehicleNo.trim().toUpperCase().startsWith('OBD-') ||
+    params.vehicleNo.trim().toUpperCase().startsWith('SAP-');
+  const grpDate = normalizeDateIso(params.docDateIso) || localDateIso();
+
+  const rowSoSet = new Set<string>();
+  const rowDrSet = new Set<string>();
+  const rowPartySet = new Set<string>();
+  const rowAgencyTokens = new Set<string>();
+  for (const r of params.rows) {
+    const so = normalizeSapDocKey(r.salesOrder);
+    if (so && !isPlaceholderSoKey(so)) {
+      rowSoSet.add(so);
+      rowAgencyTokens.add(`SO:${so}`);
+    }
+    const dr = normalizeSapDrKey(r.drCode) || normalizeSapDrKey(r.agNo);
+    if (dr) {
+      rowDrSet.add(dr);
+      if (!so || isPlaceholderSoKey(so)) rowAgencyTokens.add(`DR:${dr}`);
+    }
+    const pt = normalizeSapPartyKey(r.partyName);
+    if (pt) {
+      rowPartySet.add(pt);
+      if ((!so || isPlaceholderSoKey(so)) && !dr) rowAgencyTokens.add(`PT:${pt}`);
+    }
+  }
+  const totalGroupAgencies = Math.max(1, rowAgencyTokens.size);
+
+  const byDemand = new Map<
+    string,
+    {
+      demandId: string;
+      vehicleNo: string;
+      normVeh: string;
+      colorCode: string;
+      dateIso: string;
+      existingBags: number;
+      existingObdNo: string;
+      soSet: Set<string>;
+      drSet: Set<string>;
+      partySet: Set<string>;
+      unbilledCount: number;
+    }
+  >();
+
+  for (const rec of params.archive) {
+    const did = (rec.demandId || '').trim();
+    if (!did) continue;
+    const dIso = normalizeDateIso(rec.dateTime) || '';
+    let entry = byDemand.get(did);
+    if (!entry) {
+      entry = {
+        demandId: did,
+        vehicleNo: (rec.vehicleNo || '').trim().toUpperCase(),
+        normVeh: normalizeSapVehKey(rec.vehicleNo),
+        colorCode: (rec.colorCode || '').trim().toUpperCase(),
+        dateIso: dIso,
+        existingBags: 0,
+        existingObdNo: '',
+        soSet: new Set<string>(),
+        drSet: new Set<string>(),
+        partySet: new Set<string>(),
+        unbilledCount: 0,
+      };
+      byDemand.set(did, entry);
+    }
+    entry.existingBags += Number(rec.qty) || 0;
+    if (rec.sapObdNo) entry.existingObdNo = mergeObdStrings(entry.existingObdNo, rec.sapObdNo);
+    else entry.unbilledCount += 1;
+    const so = normalizeSapDocKey(rec.salesOrder);
+    if (so && !isPlaceholderSoKey(so)) entry.soSet.add(so);
+    const dr = normalizeSapDrKey(rec.drCode);
+    if (dr) entry.drSet.add(dr);
+    const ag = normalizeSapDrKey(rec.agNo);
+    if (ag) entry.drSet.add(ag);
+    const pt = normalizeSapPartyKey(rec.partyName);
+    if (pt) entry.partySet.add(pt);
+  }
+
+  let best: {
+    score: number;
+    info: NonNullable<SapUnmatchedDemandGroup['existingMatchDemand']>;
+  } | null = null;
+
+  for (const d of byDemand.values()) {
+    // Allow same date or up to 14 days earlier pending/partial demand getting billed today
+    if (d.dateIso && grpDate) {
+      const diffDays = computeDateDiffDays(d.dateIso, grpDate);
+      if (diffDays !== null && (diffDays < 0 || diffDays > 14)) continue;
+    }
+    const vehOk = !isPseudoVeh && Boolean(d.normVeh && vehMatchesForSapReco(d.normVeh, cleanVeh));
+
+    let matchedAgencies = 0;
+    const matchedReasons: string[] = [];
+    const countedAgency = new Set<string>();
+
+    for (const r of params.rows) {
+      const so = normalizeSapDocKey(r.salesOrder);
+      const dr = normalizeSapDrKey(r.drCode) || normalizeSapDrKey(r.agNo);
+      const pt = normalizeSapPartyKey(r.partyName);
+      const agKey =
+        (so && !isPlaceholderSoKey(so) ? `SO:${so}` : '') ||
+        (dr ? `DR:${dr}` : '') ||
+        (pt ? `PT:${pt}` : `ROW:${r.rowNum}`);
+      if (countedAgency.has(agKey)) continue;
+
+      const soHit = Boolean(so && !isPlaceholderSoKey(so) && d.soSet.has(so));
+      const drHit = Boolean(dr && d.drSet.has(dr));
+      const ptHit = Boolean(
+        pt &&
+          Array.from(d.partySet).some(
+            (dp) => dp === pt || (pt.length >= 4 && dp.includes(pt)) || (dp.length >= 4 && pt.includes(dp))
+          )
+      );
+
+      if (soHit || drHit || ptHit) {
+        countedAgency.add(agKey);
+        matchedAgencies += 1;
+        if (soHit && !matchedReasons.includes('Same SO')) matchedReasons.push('Same SO');
+        else if (drHit && !matchedReasons.includes('Same DR/AG')) matchedReasons.push('Same DR/AG');
+        else if (ptHit && !matchedReasons.includes('Same Party')) matchedReasons.push('Same Party');
+      }
+    }
+
+    // Require either:
+    // 1) Same Vehicle + at least 1 matching agency (strongest — staggered OBD on same truck!), OR
+    // 2) Same SO even if VL06O omitted Vehicle No, OR
+    // 3) Same Vehicle + Same Date with open/unbilled lines
+    if (!vehOk && !(matchedAgencies > 0 && matchedReasons.includes('Same SO'))) {
+      continue;
+    }
+    if (vehOk && matchedAgencies === 0 && !(d.dateIso === grpDate && d.unbilledCount > 0)) {
+      continue;
+    }
+
+    const score =
+      (vehOk ? 100 : 0) +
+      matchedAgencies * 50 +
+      (d.dateIso === grpDate ? 20 : 0) +
+      (d.unbilledCount > 0 ? 15 : 0);
+
+    const reasonText =
+      matchedAgencies > 0
+        ? `${matchedAgencies}/${totalGroupAgencies} agency pehle se demand mein (${matchedReasons.join(' + ')})`
+        : 'Same Gaadi par open unbilled lines maujood hain';
+
+    if (!best || score > best.score) {
+      best = {
+        score,
+        info: {
+          demandId: d.demandId,
+          vehicleNo: d.vehicleNo,
+          colorCode: d.colorCode,
+          dateIso: d.dateIso || grpDate,
+          existingBags: Math.round(d.existingBags * 100) / 100,
+          matchedAgencyCount: matchedAgencies,
+          totalGroupAgencies,
+          existingObdNo: d.existingObdNo,
+          matchReason: reasonText,
+        },
+      };
+    }
+  }
+
+  return best ? best.info : null;
+}
+
+export function mergeSapRowsIntoExistingDemand(params: {
+  archive: ArchiveRecord[];
+  demandId: string;
+  rows: SapBillingExcelLine[];
+  cleanedData: CleanedOrderRow[];
+  partyRouteMaster?: PartyRouteMasterEntry[];
+}): {
+  nextArchive: ArchiveRecord[];
+  updatedExistingLines: number;
+  addedNewLines: number;
+  mergedObdNos: string[];
+} {
+  const targetIdUp = params.demandId.trim().toUpperCase();
+  const targetRows = params.archive.filter(
+    (r) => r.demandId.trim().toUpperCase() === targetIdUp
+  );
+  if (targetRows.length === 0 || params.rows.length === 0) {
+    return {
+      nextArchive: params.archive,
+      updatedExistingLines: 0,
+      addedNewLines: 0,
+      mergedObdNos: [],
+    };
+  }
+
+  const template = targetRows[0];
+  const todayStampIso = localDateIso();
+  const punchedAtNow = new Date().toISOString();
+  const touchedRowIds = new Set<string>();
+  const addedObdSet = new Set<string>();
+  const obdUpdatesByRecId = new Map<string, { obd: string; obdDateIso: string; plantCode?: string }>();
+  const unmatchedForAppend: SapBillingExcelLine[] = [];
+
+  for (const sapRow of params.rows) {
+    const qty = Math.max(0, Number(sapRow.billedQty) || 0);
+    if (qty <= 0) continue;
+    const sapObd = (sapRow.obdNo || '').trim().toUpperCase();
+    const sapSo = normalizeSapDocKey(sapRow.salesOrder);
+    const sapDr = normalizeSapDrKey(sapRow.drCode) || normalizeSapDrKey(sapRow.agNo);
+    const sapParty = normalizeSapPartyKey(sapRow.partyName);
+    const sapMat = normalizeSkuKey(sapRow.materialCode);
+    const sapDate = normalizeDateIso(sapRow.docDateIso) || todayStampIso;
+
+    // 1. Exact SO + Mat, then DR + Mat, then Party + Mat, then SO-only, then DR-only, then Party-only
+    let hits = targetRows.filter((rec) => {
+      const rSo = normalizeSapDocKey(rec.salesOrder);
+      const rMat = normalizeSkuKey(rec.materialCode);
+      return (
+        Boolean(sapSo && !isPlaceholderSoKey(sapSo) && rSo === sapSo) &&
+        (!sapMat || !rMat || materialsMatchForSapReco(rMat, sapMat))
+      );
+    });
+    if (hits.length === 0 && sapDr) {
+      hits = targetRows.filter((rec) => {
+        const rDr = normalizeSapDrKey(rec.drCode) || normalizeSapDrKey(rec.agNo);
+        const rMat = normalizeSkuKey(rec.materialCode);
+        return (
+          rDr === sapDr && (!sapMat || !rMat || materialsMatchForSapReco(rMat, sapMat))
+        );
+      });
+    }
+    if (hits.length === 0 && sapParty) {
+      hits = targetRows.filter((rec) => {
+        const rPt = normalizeSapPartyKey(rec.partyName);
+        const rMat = normalizeSkuKey(rec.materialCode);
+        const ptOk =
+          Boolean(rPt) &&
+          (rPt === sapParty ||
+            (sapParty.length >= 4 && rPt.includes(sapParty)) ||
+            (rPt.length >= 4 && sapParty.includes(rPt)));
+        return ptOk && (!sapMat || !rMat || materialsMatchForSapReco(rMat, sapMat));
+      });
+    }
+    // Same agency exists in demand (even if SKU/variant was swapped in SAP) -> mark OBD on that agency's unbilled line(s) instead of duplicating!
+    if (hits.length === 0 && (sapSo || sapDr || sapParty)) {
+      const agencyHits = targetRows.filter((rec) => {
+        const rSo = normalizeSapDocKey(rec.salesOrder);
+        const rDr = normalizeSapDrKey(rec.drCode) || normalizeSapDrKey(rec.agNo);
+        const rPt = normalizeSapPartyKey(rec.partyName);
+        return (
+          (sapSo && !isPlaceholderSoKey(sapSo) && rSo === sapSo) ||
+          (sapDr && rDr === sapDr) ||
+          (sapParty &&
+            rPt &&
+            (rPt === sapParty ||
+              (sapParty.length >= 4 && rPt.includes(sapParty)) ||
+              (rPt.length >= 4 && sapParty.includes(rPt))))
+        );
+      });
+      if (agencyHits.length > 0) {
+        const unbilledAgencyHits = agencyHits.filter((rec) => !(rec.sapObdNo || '').trim());
+        hits = unbilledAgencyHits.length > 0 ? unbilledAgencyHits : agencyHits;
+      }
+    }
+
+    if (hits.length > 0) {
+      if (sapObd) addedObdSet.add(sapObd);
+      const sapPlant = normalizePlantCode(sapRow.plantCode);
+      for (const h of hits) {
+        touchedRowIds.add(h.id);
+        const prev = obdUpdatesByRecId.get(h.id);
+        obdUpdatesByRecId.set(h.id, {
+          obd: mergeObdStrings(prev?.obd || h.sapObdNo, sapObd),
+          obdDateIso: sapDate || prev?.obdDateIso || h.obdDateIso || todayStampIso,
+          plantCode: sapPlant || prev?.plantCode || '',
+        });
+      }
+    } else {
+      unmatchedForAppend.push(sapRow);
+    }
+  }
+
+  let updatedExistingLines = 0;
+  const updatedArchive = params.archive.map((rec) => {
+    const upd = obdUpdatesByRecId.get(rec.id);
+    if (!upd) return rec;
+    updatedExistingLines += 1;
+    const isDeducted = /\(Deducted\)/i.test(rec.status || '');
+    return {
+      ...rec,
+      status: isDeducted ? ('SAP Punched (Deducted)' as const) : ('SAP Punched' as const),
+      sapObdNo: upd.obd || rec.sapObdNo,
+      obdDateIso: upd.obdDateIso || rec.obdDateIso || todayStampIso,
+      plantCode: upd.plantCode || rec.plantCode,
+      obdPunchedAt:
+        rec.obdPunchedAt ||
+        (upd.obdDateIso && upd.obdDateIso < todayStampIso
+          ? `${upd.obdDateIso}T23:59:59`
+          : punchedAtNow),
+    };
+  });
+
+  // Append only genuinely new agency/SKU rows into the SAME existing demandId
+  const appendedRecords: ArchiveRecord[] = [];
+  if (unmatchedForAppend.length > 0) {
+    const bySoClean = new Map<string, CleanedOrderRow>();
+    const byDrClean = new Map<string, CleanedOrderRow>();
+    for (const r of params.cleanedData) {
+      const so = normalizeSapDocKey(r.salesOrder);
+      if (so && !bySoClean.has(so)) bySoClean.set(so, r);
+      const dr = normalizeSapDrKey(r.drCode);
+      if (dr && !byDrClean.has(dr)) byDrClean.set(dr, r);
+    }
+    const byDrMaster = new Map<string, PartyRouteMasterEntry>();
+    for (const pm of params.partyRouteMaster || []) {
+      const dr = normalizeSapDrKey(pm.drCode);
+      if (dr && !byDrMaster.has(dr)) byDrMaster.set(dr, pm);
+    }
+
+    unmatchedForAppend.forEach((ln, idx) => {
+      const sapObd = (ln.obdNo || '').trim().toUpperCase();
+      if (sapObd) addedObdSet.add(sapObd);
+      const soNorm = normalizeSapDocKey(ln.salesOrder);
+      const soHit = soNorm ? bySoClean.get(soNorm) : undefined;
+      const drRaw = (ln.drCode || soHit?.drCode || '').trim().toUpperCase() || 'SAP-DIRECT';
+      const drNorm = normalizeSapDrKey(drRaw);
+      const drClean = drNorm ? byDrClean.get(drNorm) : undefined;
+      const drMaster = drNorm ? byDrMaster.get(drNorm) : undefined;
+      const obdDt = normalizeDateIso(ln.docDateIso) || todayStampIso;
+      const matCode = (ln.materialCode || 'SAP-ITEM').trim().toUpperCase();
+      const lookedUpProd = lookupProductDescription(matCode, params.cleanedData, params.archive);
+      const prodDesc =
+        (ln.productDescription || '').trim() ||
+        lookedUpProd.productDescription ||
+        matCode;
+
+      appendedRecords.push({
+        id: `${template.demandId}_sapm_${idx + 1}_${Math.random().toString(36).slice(2, 7)}`,
+        demandId: template.demandId,
+        dateTime: template.dateTime,
+        vehicleNo: template.vehicleNo,
+        route: (
+          ln.route ||
+          soHit?.route ||
+          drClean?.route ||
+          drMaster?.route ||
+          template.route ||
+          'ALL'
+        )
+          .trim()
+          .toUpperCase(),
+        agNo: (
+          ln.agNo ||
+          soHit?.agency ||
+          drClean?.agency ||
+          drMaster?.agNo ||
+          extractAgency(drRaw, '')
+        )
+          .trim()
+          .toUpperCase(),
+        drCode: drRaw,
+        salesOrder: (ln.salesOrder || soHit?.salesOrder || `SAP-${sapObd || ln.rowNum}`)
+          .trim()
+          .toUpperCase(),
+        partyName: (
+          ln.partyName ||
+          soHit?.partyName ||
+          drClean?.partyName ||
+          drMaster?.partyName ||
+          drRaw
+        ).trim(),
+        materialCode: matCode,
+        productDescription: prodDesc,
+        lineItemNo: normalizeLineItemNo(ln.itemNo) || undefined,
+        plantCode: normalizePlantCode(ln.plantCode || soHit?.plantCode) || template.plantCode,
+        qty: Math.max(0, Number(ln.billedQty) || 0),
+        status: 'SAP Punched',
+        sapObdNo: sapObd,
+        obdDateIso: obdDt,
+        obdPunchedAt: obdDt < todayStampIso ? `${obdDt}T23:59:59` : punchedAtNow,
+        colorCode: template.colorCode,
+        channel: template.channel,
+        posCode: ln.posCode || drMaster?.posCode || template.posCode,
+        orderDate: template.orderDate || obdDt,
+        distributionChannel: ln.distributionChannel || template.distributionChannel,
+        isManual: false,
+        shortageReason: 'VL06O Staggered OBD Merged into Demand',
+      });
+    });
+  }
+
+  return {
+    nextArchive: appendedRecords.length > 0 ? [...updatedArchive, ...appendedRecords] : updatedArchive,
+    updatedExistingLines,
+    addedNewLines: appendedRecords.length,
+    mergedObdNos: Array.from(addedObdSet),
+  };
+}
+
+export function createDemandsFromSapBillingGroups(params: {
+  groups: Array<{
+    vehicleNo: string;
+    route: string;
+    demandDateIso: string;
+    rows: SapBillingExcelLine[];
+  }>;
+  cleanedData: CleanedOrderRow[];
+  archive: ArchiveRecord[];
+  partyRouteMaster?: PartyRouteMasterEntry[];
+  colorCounter: number;
+  historicalObdNos?: string[];
+}): {
+  createdDemands: Array<{
+    matrix: DemandMatrixData;
+    archiveRecords: ArchiveRecord[];
+  }>;
+  nextColorCounter: number;
+} {
+  const bySoCleaned = new Map<string, CleanedOrderRow>();
+  const byDrCleaned = new Map<string, CleanedOrderRow>();
+  for (const r of params.cleanedData) {
+    const so = normalizeSapDocKey(r.salesOrder);
+    if (so && !bySoCleaned.has(so)) bySoCleaned.set(so, r);
+    const drk = normalizeSapDrKey(r.drCode);
+    if (drk && !byDrCleaned.has(drk)) byDrCleaned.set(drk, r);
+  }
+  const byDrMaster = new Map<string, PartyRouteMasterEntry>();
+  const byPosMaster = new Map<string, PartyRouteMasterEntry>();
+  const byAgMaster = new Map<string, PartyRouteMasterEntry>();
+  const byPartyMaster = new Map<string, PartyRouteMasterEntry>();
+  for (const pm of params.partyRouteMaster || []) {
+    const drk = normalizeSapDrKey(pm.drCode);
+    if (drk && !byDrMaster.has(drk)) byDrMaster.set(drk, pm);
+    const pk = (pm.posCode || '').trim().toUpperCase().replace(/[\s-]+/g, '');
+    if (pk && !byPosMaster.has(pk)) byPosMaster.set(pk, pm);
+    const ak = (pm.agNo || '').replace(/\D/g, '').replace(/^0+/, '');
+    if (ak && !byAgMaster.has(ak)) byAgMaster.set(ak, pm);
+    const ptn = normalizeSapPartyKey(pm.partyName);
+    if (ptn && !byPartyMaster.has(ptn)) byPartyMaster.set(ptn, pm);
+  }
+  const bySoArchive = new Map<string, ArchiveRecord>();
+  const byDrArchive = new Map<string, ArchiveRecord>();
+  const historicalObdSet = new Set<string>();
+  for (const hObd of params.historicalObdNos || []) {
+    parseObdTokenSet(hObd).forEach((t) => historicalObdSet.add(t));
+  }
+  for (let i = params.archive.length - 1; i >= 0; i--) {
+    const ar = params.archive[i];
+    const so = normalizeSapDocKey(ar.salesOrder);
+    if (so && !bySoArchive.has(so)) bySoArchive.set(so, ar);
+    const drk = normalizeSapDrKey(ar.drCode);
+    if (drk && !byDrArchive.has(drk)) byDrArchive.set(drk, ar);
+  }
+
+  let workingArchive = [...params.archive];
+  let workingCounter = params.colorCounter;
+  const usedColors = new Set(
+    workingArchive.map((r) => (r.colorCode || '').trim().toUpperCase()).filter(Boolean)
+  );
+  const createdDemands: Array<{ matrix: DemandMatrixData; archiveRecords: ArchiveRecord[] }> = [];
+
+  for (const grp of params.groups) {
+    const rawFallbackVeh = `SAP-${validSafeObdTag(grp.rows)}`;
+    const normInputVeh = normalizeSapVehKey(grp.vehicleNo);
+    const vehNo =
+      grp.vehicleNo.trim().toUpperCase().startsWith('OBD-') ||
+      grp.vehicleNo.trim().toUpperCase().startsWith('SAP-')
+        ? grp.vehicleNo.trim().toUpperCase().replace(/\s+/g, '')
+        : normInputVeh || rawFallbackVeh;
+    const normVehKey = normalizeSapVehKey(vehNo);
+
+    const existingAllObds = new Set<string>(historicalObdSet);
+    const existingVehObds = new Set<string>();
+    const existingVehSoEntries: Array<{ so: string; mat: string; hasObd: boolean; obdSet: Set<string>; dt: string }> = [];
+    const existingVehDrEntries: Array<{ dr: string; mat: string; dt: string }> = [];
+    for (const ar of workingArchive) {
+      const arObdSet = parseObdTokenSet(ar.sapObdNo);
+      arObdSet.forEach((t) => existingAllObds.add(t));
+      const av = normalizeSapVehKey(ar.vehicleNo);
+      if (!av || !normVehKey) continue;
+      const isPseudoVeh = vehNo.startsWith('OBD-') || vehNo.startsWith('SAP-');
+      if (isPseudoVeh ? av !== normVehKey : !vehMatchesForSapReco(av, normVehKey)) continue;
+      arObdSet.forEach((t) => existingVehObds.add(t));
+      const aSo = normalizeSapDocKey(ar.salesOrder);
+      const aDr = normalizeSapDrKey(ar.drCode);
+      const aMat = normalizeSkuKey(ar.materialCode);
+      const aDt = normalizeDateIso(ar.obdDateIso || ar.dateTime);
+      if (aSo && !isPlaceholderSoKey(aSo)) {
+        existingVehSoEntries.push({
+          so: aSo,
+          mat: aMat,
+          hasObd: arObdSet.size > 0,
+          obdSet: arObdSet,
+          dt: aDt,
+        });
+      }
+      if (aDr && aMat) existingVehDrEntries.push({ dr: aDr, mat: aMat, dt: aDt });
+    }
+
+    const effectiveDt = resolveEffectiveDemandDateTime(grp.demandDateIso);
+    const validLines = grp.rows.filter((r) => {
+      if ((Number(r.billedQty) || 0) <= 0) return false;
+      const rObd = normalizeSapDocKey(r.obdNo);
+      if (rObd && (existingAllObds.has(rObd) || existingVehObds.has(rObd))) return false;
+      const rSo = normalizeSapDocKey(r.salesOrder);
+      const rMat = normalizeSkuKey(r.materialCode);
+      const rDt = normalizeDateIso(r.docDateIso) || effectiveDt.dateIso;
+      if (
+        rSo &&
+        !isPlaceholderSoKey(rSo) &&
+        existingVehSoEntries.some(
+          (e) =>
+            e.so === rSo &&
+            (!rMat || !e.mat || materialsMatchForSapReco(e.mat, rMat)) &&
+            (!rObd || !e.hasObd || e.obdSet.has(rObd)) &&
+            (!e.dt || e.dt === rDt)
+        )
+      ) {
+        return false;
+      }
+      const rDr = normalizeSapDrKey(r.drCode);
+      if (
+        !rObd &&
+        rDr &&
+        rMat &&
+        existingVehDrEntries.some(
+          (e) =>
+            e.dr === rDr &&
+            materialsMatchForSapReco(e.mat, rMat) &&
+            (!e.dt || e.dt === rDt)
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
+    if (validLines.length === 0) continue;
+
+    const demandId = buildUniqueDemandId(workingArchive, vehNo, effectiveDt.dateObj);
+    const { code: colorCode, nextCounter } = nextUnusedColorCode(usedColors, workingCounter);
+    usedColors.add(colorCode);
+    workingCounter = nextCounter;
+
+    const prodMap = new Map<string, ProductColumn>();
+    const rowGroupMap = new Map<
+      string,
+      {
+        orderKey: string;
+        drCode: string;
+        agNo: string;
+        salesOrder: string;
+        partyName: string;
+        route: string;
+        channel: DispatchChannel;
+        posCode: string;
+        distributionChannel: string;
+        plantCode: string;
+        orderDate: string;
+        obdDateIso: string;
+        salesman?: string;
+        salesManager?: string;
+        obdSet: Set<string>;
+        quantities: Record<string, number>;
+        lineItemNos: Record<string, string>;
+        plantCodes: Record<string, string>;
+      }
+    >();
+
+    for (const ln of validLines) {
+      const soNorm = normalizeSapDocKey(ln.salesOrder);
+      const soHit = soNorm ? bySoCleaned.get(soNorm) : undefined;
+      const soArch = soNorm ? bySoArchive.get(soNorm) : undefined;
+      const drRaw =
+        (ln.drCode || soHit?.drCode || soArch?.drCode || '').trim().toUpperCase() || 'SAP-DIRECT';
+      const drNorm = normalizeSapDrKey(drRaw);
+      const drHit =
+        (drNorm ? byDrMaster.get(drNorm) : undefined) ||
+        (ln.posCode ? byPosMaster.get(ln.posCode.trim().toUpperCase().replace(/[\s-]+/g, '')) : undefined) ||
+        (ln.agNo ? byAgMaster.get(ln.agNo.replace(/\D/g, '').replace(/^0+/, '')) : undefined) ||
+        (ln.partyName ? byPartyMaster.get(normalizeSapPartyKey(ln.partyName)) : undefined);
+      const drCleanHit = drNorm ? byDrCleaned.get(drNorm) : undefined;
+      const drArchHit = drNorm ? byDrArchive.get(drNorm) : undefined;
+      const fallbackMeta = lookupPartyMeta(
+        drRaw === 'SAP-DIRECT' ? '' : drRaw,
+        ln.agNo || '',
+        params.cleanedData,
+        workingArchive
+      );
+
+      const resolvedNameHint =
+        ln.partyName ||
+        soHit?.partyName ||
+        drCleanHit?.partyName ||
+        drMasterNameFallback(drHit?.partyName) ||
+        soArch?.partyName ||
+        drArchHit?.partyName ||
+        fallbackMeta?.partyName ||
+        '';
+      const agVal =
+        extractAgency(
+          ln.agNo ||
+            soHit?.agency ||
+            drCleanHit?.agency ||
+            drHit?.agNo ||
+            soArch?.agNo ||
+            drArchHit?.agNo ||
+            fallbackMeta?.agNo ||
+            '',
+          resolvedNameHint
+        ) ||
+        ln.agNo ||
+        drHit?.agNo ||
+        soArch?.agNo ||
+        drArchHit?.agNo ||
+        fallbackMeta?.agNo ||
+        '';
+      const soVal = (ln.salesOrder || '').trim().toUpperCase() || `SAP-${ln.obdNo || ln.rowNum}`;
+      const partyVal = (
+        resolvedNameHint || (drRaw !== 'SAP-DIRECT' ? `Party ${drRaw}` : `Direct SAP ${soVal}`)
+      ).trim();
+      const routeVal = (
+        ln.route ||
+        soHit?.route ||
+        drCleanHit?.route ||
+        drHit?.route ||
+        soArch?.route ||
+        drArchHit?.route ||
+        fallbackMeta?.route ||
+        (grp.route && grp.route !== 'ALL' ? grp.route : '')
+      )
+        .trim()
+        .toUpperCase();
+      const rawPosCandidate = (
+        ln.posCode ||
+        soHit?.posCode ||
+        drCleanHit?.posCode ||
+        drHit?.posCode ||
+        soArch?.posCode ||
+        drArchHit?.posCode ||
+        fallbackMeta?.posCode ||
+        (/^POS[\s\-_]*[A-Z0-9]+/i.test(drRaw) ? drRaw : '')
+      )
+        .trim()
+        .toUpperCase();
+      const distNormHint = (ln.distributionChannel || '').trim().toUpperCase();
+      const channel: DispatchChannel =
+        soHit?.channel ||
+        drCleanHit?.channel ||
+        drHit?.defaultChannel ||
+        soArch?.channel ||
+        drArchHit?.channel ||
+        fallbackMeta?.channel ||
+        (rawPosCandidate || distNormHint.includes('POS')
+          ? 'POS'
+          : routeVal === 'OPENMARKET' || distNormHint === '03' || distNormHint === '3'
+          ? 'OPEN_MARKET'
+          : 'STANDARD');
+      const posCode =
+        channel === 'POS' || Boolean(ln.posCode?.trim()) ? rawPosCandidate : '';
+      const distChan = (
+        ln.distributionChannel ||
+        soHit?.distributionChannel ||
+        drCleanHit?.distributionChannel ||
+        soArch?.distributionChannel ||
+        drArchHit?.distributionChannel ||
+        (channel === 'POS' ? 'POS' : 'Trade')
+      ).trim();
+
+      const rawMat = (ln.materialCode || '').trim().toUpperCase() || 'FG500014';
+      const matLookup = lookupProductDescription(rawMat, params.cleanedData, workingArchive);
+      const canonicalMat =
+        isCustomFeedFg500014Family(rawMat) && rawMat !== 'FG500014'
+          ? rawMat
+          : matLookup.canonicalCode || rawMat;
+      const prodDesc =
+        (ln.productDescription || '').trim() ||
+        matLookup.productDescription ||
+        (isCustomFeedFg500014Family(canonicalMat)
+          ? `CUSTOM FEED (${canonicalMat})`
+          : canonicalMat);
+      const prodKey = `${canonicalMat.toUpperCase()}||${prodDesc.toUpperCase()}`;
+
+      if (!prodMap.has(prodKey)) {
+        prodMap.set(prodKey, {
+          key: prodKey,
+          materialCode: canonicalMat,
+          productDescription: prodDesc,
+        });
+      }
+
+      const resolvedPlant = normalizePlantCode(
+        ln.plantCode ||
+          soHit?.plantCode ||
+          drCleanHit?.plantCode ||
+          soArch?.plantCode ||
+          drArchHit?.plantCode
+      );
+      const lineDocIso = normalizeDateIso(ln.docDateIso);
+
+      const rowOrderKey = `${drRaw}||${soVal}||${channel}||${posCode}||SAP_DIRECT`;
+      let rg = rowGroupMap.get(rowOrderKey);
+      if (!rg) {
+        rg = {
+          orderKey: rowOrderKey,
+          drCode: drRaw,
+          agNo: agVal,
+          salesOrder: soVal,
+          partyName: partyVal,
+          route: routeVal,
+          channel,
+          posCode,
+          distributionChannel: distChan,
+          plantCode: resolvedPlant,
+          orderDate: lineDocIso || soHit?.orderDate || soArch?.orderDate || effectiveDt.dateIso,
+          obdDateIso: lineDocIso || effectiveDt.dateIso,
+          salesman:
+            ln.salesman ||
+            soHit?.salesman ||
+            drCleanHit?.salesman ||
+            drHit?.salesman ||
+            soArch?.salesman ||
+            drArchHit?.salesman,
+          salesManager:
+            ln.salesManager ||
+            soHit?.salesManager ||
+            drCleanHit?.salesManager ||
+            drHit?.salesManager ||
+            soArch?.salesManager ||
+            drArchHit?.salesManager,
+          obdSet: new Set<string>(),
+          quantities: {},
+          lineItemNos: {},
+          plantCodes: {},
+        };
+        rowGroupMap.set(rowOrderKey, rg);
+      }
+      if (ln.obdNo?.trim()) rg.obdSet.add(ln.obdNo.trim().toUpperCase());
+      if (lineDocIso && (!rg.obdDateIso || lineDocIso > rg.obdDateIso)) {
+        rg.obdDateIso = lineDocIso;
+      }
+      const q = Math.max(0, Number(ln.billedQty) || 0);
+      rg.quantities[prodKey] = (rg.quantities[prodKey] || 0) + q;
+      const itemNorm = normalizeLineItemNo(ln.itemNo || soHit?.lineItemNo || soArch?.lineItemNo);
+      if (itemNorm && !rg.lineItemNos[prodKey]) {
+        rg.lineItemNos[prodKey] = itemNorm;
+      }
+      if (resolvedPlant && !rg.plantCodes[prodKey]) {
+        rg.plantCodes[prodKey] = resolvedPlant;
+      }
+    }
+
+    const products = Array.from(prodMap.values());
+    const routeFreq = grp.route && grp.route !== 'ALL' ? grp.route.trim().toUpperCase() : '';
+    const firstRowGroup = Array.from(rowGroupMap.values())[0];
+    const resolvedDemandRoute = routeFreq || firstRowGroup?.route || 'ALL';
+
+    const matrixRows = Array.from(rowGroupMap.values()).map((rg, idx) => ({
+      orderKey: rg.orderKey,
+      seqIdx: idx + 1,
+      demandId,
+      vehicleNo: vehNo,
+      route: rg.route,
+      agNo: rg.agNo,
+      drCode: rg.drCode,
+      salesOrder: rg.salesOrder,
+      partyName: rg.partyName,
+      colorCode,
+      quantities: rg.quantities,
+      lineItemNos: Object.keys(rg.lineItemNos).length > 0 ? rg.lineItemNos : undefined,
+      plantCode: summarizeRowPlants(rg.plantCodes, rg.quantities, rg.plantCode) || undefined,
+      plantCodes: Object.keys(rg.plantCodes).length > 0 ? rg.plantCodes : undefined,
+      multiSoCount: 1,
+      multiSoList: rg.salesOrder ? [rg.salesOrder] : [],
+      channel: rg.channel,
+      posCode: rg.posCode || undefined,
+      orderDate: rg.orderDate,
+      distributionChannel: rg.distributionChannel,
+      salesman: rg.salesman,
+      salesManager: rg.salesManager,
+      isManual: false,
+    }));
+
+    const rawMatrix: DemandMatrixData = {
+      demandId,
+      colorCode,
+      vehicleNo: vehNo,
+      route: resolvedDemandRoute,
+      dateTime: effectiveDt.isoString,
+      isMultiDemand: false,
+      planChannel: matrixRows.every((r) => r.channel === 'POS') ? 'POS' : 'STANDARD',
+      posCode: matrixRows.every((r) => r.channel === 'POS') ? matrixRows[0]?.posCode : undefined,
+      products,
+      rows: matrixRows,
+    };
+    const matrix = enrichMatrixOrderMetadata(rawMatrix, params.cleanedData, workingArchive);
+
+    const archiveRecords: ArchiveRecord[] = [];
+    const obdByOrderKey = new Map<string, string>();
+    const obdDateByOrderKey = new Map<string, string>();
+    rowGroupMap.forEach((rg, ok) => {
+      obdByOrderKey.set(ok, Array.from(rg.obdSet).join(', '));
+      obdDateByOrderKey.set(ok, rg.obdDateIso || effectiveDt.dateIso);
+    });
+    const allObdsFallback = Array.from(
+      new Set(validLines.map((l) => (l.obdNo || '').trim().toUpperCase()).filter(Boolean))
+    ).join(', ');
+
+    let lineSeq = 0;
+    for (const row of matrix.rows) {
+      const rowObd = obdByOrderKey.get(row.orderKey) || allObdsFallback;
+      const rowObdDate = obdDateByOrderKey.get(row.orderKey) || effectiveDt.dateIso;
+      for (const prod of products) {
+        const q = Number(row.quantities[prod.key]) || 0;
+        if (q <= 0) continue;
+        lineSeq += 1;
+        archiveRecords.push({
+          id: `${demandId}_sap_${lineSeq}_${Math.random().toString(36).slice(2, 7)}`,
+          demandId,
+          dateTime: effectiveDt.isoString,
+          vehicleNo: vehNo,
+          route: row.route,
+          agNo: row.agNo,
+          drCode: row.drCode,
+          salesOrder: row.salesOrder,
+          partyName: row.partyName,
+          materialCode: prod.materialCode,
+          productDescription: prod.productDescription,
+          lineItemNo: row.lineItemNos?.[prod.key],
+          plantCode: row.plantCodes?.[prod.key] || row.plantCode || undefined,
+          qty: q,
+          status: 'SAP Punched',
+          sapObdNo: rowObd,
+          obdDateIso: rowObdDate,
+          obdPunchedAt:
+            rowObdDate && rowObdDate < localDateIso()
+              ? `${rowObdDate}T23:59:59`
+              : new Date().toISOString(),
+          colorCode,
+          channel: row.channel,
+          posCode: row.posCode,
+          orderDate: row.orderDate || effectiveDt.dateIso,
+          distributionChannel: row.distributionChannel,
+          salesman: row.salesman,
+          salesManager: row.salesManager,
+          isManual: false,
+          shortageReason: 'Direct SAP VL06O Entry',
+        });
+      }
+    }
+
+    if (archiveRecords.length > 0) {
+      workingArchive = [...workingArchive, ...archiveRecords];
+      createdDemands.push({ matrix, archiveRecords });
+    }
+  }
+
+  return {
+    createdDemands,
+    nextColorCounter: workingCounter,
+  };
+}
+
+function validSafeObdTag(rows: SapBillingExcelLine[]): string {
+  const first = rows.find((r) => (Number(r.billedQty) || 0) > 0) || rows[0];
+  if (!first) return 'DIRECT';
+  const obd = (first.obdNo || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return obd ? obd.slice(-6) : String(first.rowNum || 'DIRECT');
+}
+
+function drMasterNameFallback(val?: string): string {
+  return (val || '').trim();
+}
+
+/* =========================================================
+   ROUTE RATE CARD, VEHICLE COMPLIANCE, MILL PRIORITY & DAILY AUDIT
+   ========================================================= */
+
+export function evaluateRouteFreightRate(
+  route: string,
+  actualBaseFreight: number,
+  totalBags: number,
+  effectiveMt: number,
+  routeRateCards: RouteFreightRateCard[]
+): {
+  matchedCard?: RouteFreightRateCard;
+  benchmarkFreight: number;
+  overRatePct: number;
+  isOverRate: boolean;
+} {
+  const cleanRoute = (route || '').trim().toUpperCase();
+  if (!cleanRoute || cleanRoute === 'ALL' || cleanRoute === 'MULTI' || !routeRateCards.length) {
+    return { benchmarkFreight: 0, overRatePct: 0, isOverRate: false };
+  }
+  const matchedCard = routeRateCards.find(
+    (c) => (c.route || '').trim().toUpperCase() === cleanRoute && (Number(c.rate) || 0) > 0
+  );
+  if (!matchedCard) {
+    return { benchmarkFreight: 0, overRatePct: 0, isOverRate: false };
+  }
+  const rateVal = Number(matchedCard.rate) || 0;
+  let benchmarkFreight = 0;
+  if (matchedCard.rateUnit === 'PER_MT') {
+    benchmarkFreight = Math.round(rateVal * Math.max(0, effectiveMt));
+  } else if (matchedCard.rateUnit === 'PER_BAG') {
+    const eqBags = effectiveMt > 0 ? effectiveMt * 20 : Math.max(0, totalBags);
+    benchmarkFreight = Math.round(rateVal * eqBags);
+  } else {
+    benchmarkFreight = Math.round(rateVal);
+  }
+  if (benchmarkFreight <= 0 || actualBaseFreight <= 0) {
+    return { matchedCard, benchmarkFreight, overRatePct: 0, isOverRate: false };
+  }
+  const overRatePct = Math.round(((actualBaseFreight - benchmarkFreight) / benchmarkFreight) * 100);
+  const tolerancePct = Math.max(0, Number(matchedCard.maxOverRatePct) || 5);
+  return {
+    matchedCard,
+    benchmarkFreight,
+    overRatePct,
+    isOverRate: overRatePct > tolerancePct,
+  };
+}
+
+export interface VehicleComplianceResult {
+  isBlacklisted: boolean;
+  holdReason: string;
+  expiredDocs: Array<{ label: string; expiryIso: string }>;
+  expiringSoonDocs: Array<{ label: string; expiryIso: string; daysLeft: number }>;
+  hasAlert: boolean;
+}
+
+export function getVehicleComplianceAlerts(
+  entry: VehicleDirectoryEntry | undefined | null,
+  referenceDateIso = localDateIso()
+): VehicleComplianceResult {
+  if (!entry) {
+    return {
+      isBlacklisted: false,
+      holdReason: '',
+      expiredDocs: [],
+      expiringSoonDocs: [],
+      hasAlert: false,
+    };
+  }
+  const docs: Array<{ label: string; expiryIso?: string }> = [
+    { label: 'RC', expiryIso: entry.rcExpiryIso },
+    { label: 'Insurance', expiryIso: entry.insuranceExpiryIso },
+    { label: 'Fitness', expiryIso: entry.fitnessExpiryIso },
+    { label: 'Permit', expiryIso: entry.permitExpiryIso },
+    { label: 'Driver DL', expiryIso: entry.driverLicenseExpiryIso },
+  ];
+  const expiredDocs: Array<{ label: string; expiryIso: string }> = [];
+  const expiringSoonDocs: Array<{ label: string; expiryIso: string; daysLeft: number }> = [];
+  const refMs = Date.parse(`${referenceDateIso}T00:00:00`);
+  for (const d of docs) {
+    const iso = (d.expiryIso || '').trim();
+    if (!iso) continue;
+    const expMs = Date.parse(`${iso}T00:00:00`);
+    if (!Number.isFinite(expMs) || !Number.isFinite(refMs)) continue;
+    const diffDays = Math.ceil((expMs - refMs) / 86400000);
+    if (diffDays < 0) {
+      expiredDocs.push({ label: d.label, expiryIso: iso });
+    } else if (diffDays <= 15) {
+      expiringSoonDocs.push({ label: d.label, expiryIso: iso, daysLeft: diffDays });
+    }
+  }
+  const isBlacklisted = Boolean(entry.isBlacklisted);
+  const holdReason = (entry.holdReason || '').trim();
+  return {
+    isBlacklisted,
+    holdReason,
+    expiredDocs,
+    expiringSoonDocs,
+    hasAlert: isBlacklisted || expiredDocs.length > 0 || expiringSoonDocs.length > 0,
+  };
+}
+
+export function computeOrderAgingDays(
+  orderDate?: string,
+  referenceDateIso = localDateIso()
+): number | null {
+  const norm = normalizeDateIso(orderDate || '');
+  if (!norm) return null;
+  const diff = computeDateDiffDays(norm, referenceDateIso);
+  return diff !== null ? Math.max(0, diff) : null;
+}
+
+export function buildMillProductionPriorityList(params: {
+  cleanedData: CleanedOrderRow[];
+  fgStock: FgStockItem[];
+  archive: ArchiveRecord[];
+  opsConfig: WorkspaceOpsConfig;
+  fgDeductionMode: FgDeductionMode;
+}): MillProductionPriorityRow[] {
+  const effectiveFg = buildEffectiveFgStock(
+    params.fgStock,
+    params.opsConfig.productionReceipts || []
+  );
+  const committedBySku = buildCommittedFgBySku(params.archive, params.fgDeductionMode, undefined, {
+    fgStock: effectiveFg,
+    fgBaselineAt: params.opsConfig.fgBaselineAt,
+  });
+  const fgMap = new Map<string, { qty: number; desc: string }>();
+  for (const f of effectiveFg) {
+    const k = normalizeSkuKey(f.materialCode);
+    if (!k) continue;
+    const prev = fgMap.get(k);
+    if (!prev) fgMap.set(k, { qty: Number(f.stockQty) || 0, desc: f.productDescription || f.materialCode });
+    else prev.qty += Number(f.stockQty) || 0;
+  }
+
+  const pipelineBySku = new Map<string, { qty: number; eta: string }>();
+  for (const p of params.opsConfig.millPipeline || []) {
+    if (p.status === 'CANCELLED' || p.status === 'READY') continue;
+    const rem = Math.max(0, (Number(p.expectedQty) || 0) - (Number(p.receivedQty) || 0));
+    if (rem <= 0) continue;
+    const k = normalizeSkuKey(p.materialCode);
+    if (!k) continue;
+    const prev = pipelineBySku.get(k);
+    if (!prev) {
+      pipelineBySku.set(k, { qty: rem, eta: p.etaTime || '' });
+    } else {
+      prev.qty += rem;
+      if (p.etaTime && (!prev.eta || p.etaTime < prev.eta)) prev.eta = p.etaTime;
+    }
+  }
+
+  const pendingPlannedByOrder = buildPlannedQtyMap(params.archive);
+  const pendingBySku = new Map<
+    string,
+    { code: string; desc: string; qty: number; parties: Set<string> }
+  >();
+  for (const row of params.cleanedData) {
+    const k = normalizeSkuKey(row.productCode);
+    if (!k) continue;
+    const key = buildOrderPlanKey(row.drCode, row.salesOrder, row.productCode);
+    const alreadyPlanned = pendingPlannedByOrder.get(key) || 0;
+    const openAvail = Math.max(0, (Number(row.openQuantity) || 0) - alreadyPlanned);
+    if (openAvail <= 0) continue;
+    let bucket = pendingBySku.get(k);
+    if (!bucket) {
+      bucket = {
+        code: row.productCode.trim().toUpperCase(),
+        desc: row.productDescription || row.productCode,
+        qty: 0,
+        parties: new Set<string>(),
+      };
+      pendingBySku.set(k, bucket);
+    }
+    bucket.qty += openAvail;
+    bucket.parties.add((row.drCode || row.partyName || '').trim().toUpperCase());
+  }
+
+  const blockedVehBySku = new Map<string, Set<string>>();
+  for (const r of params.archive) {
+    if ((r.sapObdNo || '').trim()) continue;
+    const k = normalizeSkuKey(r.materialCode);
+    if (!k) continue;
+    if (!blockedVehBySku.has(k)) blockedVehBySku.set(k, new Set<string>());
+    blockedVehBySku.get(k)!.add((r.vehicleNo || r.demandId).trim().toUpperCase());
+  }
+
+  const allKeys = new Set<string>([
+    ...fgMap.keys(),
+    ...pendingBySku.keys(),
+    ...committedBySku.keys(),
+  ]);
+
+  const out: MillProductionPriorityRow[] = [];
+  allKeys.forEach((k) => {
+    const fg = fgMap.get(k);
+    const pend = pendingBySku.get(k);
+    const committed = Math.round(committedBySku.get(k) || 0);
+    const livePhysicalStock = Math.round(fg?.qty || 0);
+    const readyAvailable = livePhysicalStock - committed;
+    const pendingOrderBags = Math.round(pend?.qty || 0);
+    const shortBags = Math.max(0, pendingOrderBags - readyAvailable);
+    if (shortBags <= 0 && readyAvailable >= 0) return;
+
+    const pipe = pipelineBySku.get(k);
+    const pipelineExpected = Math.round(pipe?.qty || 0);
+    const totalShort = shortBags > 0 ? shortBags : Math.abs(readyAvailable);
+    const netToProduceBags = Math.max(0, totalShort - pipelineExpected);
+    const blockedPartiesCount = pend?.parties.size || 0;
+    const blockedVehiclesCount = blockedVehBySku.get(k)?.size || 0;
+    const priorityScore =
+      netToProduceBags + blockedVehiclesCount * 120 + blockedPartiesCount * 40 + (readyAvailable < 0 ? 300 : 0);
+
+    out.push({
+      materialCode: pend?.code || k,
+      productDescription: pend?.desc || fg?.desc || k,
+      livePhysicalStock,
+      committedBags: committed,
+      readyAvailable,
+      pendingOrderBags,
+      shortBags: totalShort,
+      blockedPartiesCount,
+      blockedVehiclesCount,
+      pipelineExpected,
+      pipelineNextEta: pipe?.eta || '',
+      netToProduceBags,
+      priorityScore,
+    });
+  });
+
+  return out.sort((a, b) => b.priorityScore - a.priorityScore);
+}
+
+export function buildDailyDispatchAudit(params: {
+  archive: ArchiveRecord[];
+  cleanedData: CleanedOrderRow[];
+  fgStock: FgStockItem[];
+  demandMeta: Record<string, DemandLogisticsMeta>;
+  opsConfig: WorkspaceOpsConfig;
+  fgDeductionMode: FgDeductionMode;
+  defaultBagWeightKg?: number;
+  targetDateIso?: string;
+}): DailyAuditIssue[] {
+  const issues: DailyAuditIssue[] = [];
+  const dateIso = params.targetDateIso || localDateIso();
+  const freightRows = buildTransporterFreightLedger({
+    archive: params.archive,
+    demandMeta: params.demandMeta,
+    vehicleDirectory: params.opsConfig.vehicleDirectory || [],
+    routeRateCards: params.opsConfig.routeRateCards || [],
+    defaultBagWeightKg: params.defaultBagWeightKg,
+  });
+
+  const dirByVeh = new Map<string, VehicleDirectoryEntry>();
+  for (const v of params.opsConfig.vehicleDirectory || []) {
+    const k = v.vehicleNo.trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (k && !dirByVeh.has(k)) dirByVeh.set(k, v);
+  }
+
+  const todayRows = freightRows.filter((r) => {
+    const d = normalizeDateIso(r.dateTime);
+    return !d || d === dateIso;
+  });
+
+  // 1. Missing Freight & Over-Rate Freight & Pending POD on OUT vehicles
+  const unpunchedToday = todayRows.filter((r) => !(r.sapObdNo || '').trim());
+  if (unpunchedToday.length > 0) {
+    issues.push({
+      id: 'audit_unpunched_obd',
+      severity: 'warning',
+      category: 'OBD',
+      title: `${unpunchedToday.length} Demands me SAP OBD abhi pending hai`,
+      detail: unpunchedToday.slice(0, 4).map((r) => `${r.vehicleNo} (${r.demandId})`).join(', '),
+      targetTab: 'sap_punch',
+    });
+  }
+
+  const zeroFreightRows = todayRows.filter((r) => r.baseFreight <= 0);
+  if (zeroFreightRows.length > 0) {
+    issues.push({
+      id: 'audit_zero_freight',
+      severity: 'error',
+      category: 'FREIGHT',
+      title: `${zeroFreightRows.length} Gaadiyon ka Freight ₹0 hai`,
+      detail: zeroFreightRows.slice(0, 4).map((r) => `${r.vehicleNo} (${r.demandId})`).join(', '),
+      targetTab: 'freight_ledger',
+    });
+  }
+
+  for (const r of freightRows) {
+    if (r.isOverRate && r.routeBenchmarkFreight) {
+      issues.push({
+        id: `audit_overrate_${r.demandId}`,
+        severity: 'warning',
+        category: 'FREIGHT',
+        title: `Over-Rate Freight: ${r.vehicleNo} (+${r.overRatePct}%)`,
+        detail: `Entered ₹${r.baseFreight.toLocaleString()} vs Route ${r.route} card ₹${r.routeBenchmarkFreight.toLocaleString()}`,
+        targetTab: 'freight_ledger',
+        demandId: r.demandId,
+      });
+    }
+    if (r.dockStage === 'OUT' && r.podStatus === 'PENDING') {
+      issues.push({
+        id: `audit_pod_${r.demandId}`,
+        severity: 'warning',
+        category: 'POD',
+        title: `Gate-OUT Gaadi ka POD Pending: ${r.vehicleNo}`,
+        detail: `${r.demandId} (${r.route}) gate out ho chuki hai — POD mark karein.`,
+        targetTab: 'freight_ledger',
+        demandId: r.demandId,
+      });
+    }
+    if (r.kantaNetMt > 0 && Math.abs(r.varianceKg) > 250) {
+      const meta = getDemandMetaEntry(params.demandMeta, r.demandId);
+      if (!(meta?.kantaOverrideReason || '').trim()) {
+        issues.push({
+          id: `audit_kanta_${r.demandId}`,
+          severity: 'warning',
+          category: 'KANTA',
+          title: `High Kanta Variance (${r.varianceKg > 0 ? '+' : ''}${r.varianceKg} kg): ${r.vehicleNo}`,
+          detail: `Plan ${r.plannedMt.toFixed(2)} MT vs Kanta ${r.kantaNetMt.toFixed(2)} MT (Reason missing).`,
+          targetTab: 'loading_floor',
+          demandId: r.demandId,
+        });
+      }
+    }
+    const dir = dirByVeh.get(r.vehicleNo.replace(/[^A-Z0-9]/g, ''));
+    const comp = getVehicleComplianceAlerts(dir, dateIso);
+    if (comp.isBlacklisted || comp.expiredDocs.length > 0) {
+      issues.push({
+        id: `audit_veh_${r.demandId}`,
+        severity: 'error',
+        category: 'VEHICLE',
+        title: comp.isBlacklisted
+          ? `Blacklisted / Hold Gaadi Assigned: ${r.vehicleNo}`
+          : `Expired Paper (${comp.expiredDocs.map((d) => d.label).join(', ')}): ${r.vehicleNo}`,
+        detail: comp.holdReason || `Demand ${r.demandId} check karein.`,
+        targetTab: 'master_sheet',
+        demandId: r.demandId,
+      });
+    }
+  }
+
+  // Negative Live FG Stock check
+  const effectiveFg = buildEffectiveFgStock(
+    params.fgStock,
+    params.opsConfig.productionReceipts || []
+  );
+  const committedBySku = buildCommittedFgBySku(params.archive, params.fgDeductionMode, undefined, {
+    fgStock: effectiveFg,
+    fgBaselineAt: params.opsConfig.fgBaselineAt,
+  });
+  const physMap = buildFgStockMaps(effectiveFg).byNormalizedCode;
+  const negSkus: string[] = [];
+  committedBySku.forEach((comm, k) => {
+    const phys = physMap.get(k) || 0;
+    if (phys - comm < 0) {
+      negSkus.push(`${k} (${Math.round(phys - comm)}b)`);
+    }
+  });
+  if (negSkus.length > 0) {
+    issues.push({
+      id: 'audit_neg_fg',
+      severity: 'error',
+      category: 'FG_STOCK',
+      title: `${negSkus.length} SKUs me Live FG Stock Negative hai`,
+      detail: negSkus.slice(0, 5).join(', '),
+      targetTab: 'fg_pipeline',
+    });
+  }
+
+  // Overdue 3+ days Pending Orders
+  const overdueParties = new Set<string>();
+  const plannedMap = buildPlannedQtyMap(params.archive);
+  for (const r of params.cleanedData) {
+    const avail = Math.max(
+      0,
+      (Number(r.openQuantity) || 0) -
+        (plannedMap.get(buildOrderPlanKey(r.drCode, r.salesOrder, r.productCode)) || 0)
+    );
+    if (avail <= 0) continue;
+    const age = computeOrderAgingDays(r.orderDate, dateIso);
+    if (age !== null && age >= 3) {
+      overdueParties.add(`${r.partyName} (${age}d)`);
+    }
+  }
+  if (overdueParties.size > 0) {
+    issues.push({
+      id: 'audit_aging_3plus',
+      severity: 'info',
+      category: 'AGING',
+      title: `${overdueParties.size} Parties 3+ din se Pending hain`,
+      detail: Array.from(overdueParties).slice(0, 5).join(', '),
+      targetTab: 'cleaned_data',
+    });
+  }
+
+  return issues.slice(0, 40);
+}
+
+export function buildPartyDispatchWhatsAppText(params: {
+  companyName?: string;
+  partyName: string;
+  drCode?: string;
+  vehicleNo: string;
+  driverName?: string;
+  driverMobile?: string;
+  route?: string;
+  totalBags: number;
+  totalMt: number;
+  dateTime?: string;
+  sapObdNo?: string;
+  items?: Array<{ productDescription: string; qty: number }>;
+}): string {
+  const lines = [
+    `*${params.companyName || 'Dispatch Update'}*`,
+    `Namaste *${params.partyName}*${params.drCode ? ` (${params.drCode})` : ''},`,
+    `Aapka order load/dispatch ho gaya hai:`,
+    `• Gaadi No: *${params.vehicleNo}*${params.route ? ` (Route: ${params.route})` : ''}`,
+    `• Total Quantity: *${params.totalBags} Bags* (~${params.totalMt.toFixed(2)} MT)`,
+  ];
+  if (params.sapObdNo) lines.push(`• SAP OBD / Bill: ${params.sapObdNo}`);
+  if (params.driverName || params.driverMobile) {
+    lines.push(
+      `• Driver: ${params.driverName || 'Driver'}${
+        params.driverMobile ? ` (${params.driverMobile})` : ''
+      }`
+    );
+  }
+  if (params.dateTime) {
+    lines.push(`• Dispatch Time: ${formatDisplayDateTime(params.dateTime)}`);
+  }
+  if (params.items && params.items.length > 0) {
+    lines.push('--- Items ---');
+    for (const it of params.items.slice(0, 12)) {
+      lines.push(`- ${it.productDescription}: ${it.qty} bags`);
+    }
+    if (params.items.length > 12) lines.push(`... +${params.items.length - 12} more items`);
+  }
+  lines.push('Dhanyavaad!');
+  return lines.join('\n');
+}
+
+export function mergeMultipleDemandsInArchive(params: {
+  archive: ArchiveRecord[];
+  demandMeta: Record<string, DemandLogisticsMeta>;
+  targetDemandIds: string[];
+  preferredMasterDemandId?: string;
+}): {
+  nextArchive: ArchiveRecord[];
+  nextDemandMeta: Record<string, DemandLogisticsMeta>;
+  masterDemandId: string;
+  masterVehicleNo: string;
+  masterColorCode: string;
+  mergedDemandIds: string[];
+  movedLinesCount: number;
+  totalBags: number;
+  distinctVehicles: string[];
+} | null {
+  const uniqueIds: string[] = [];
+  const seenUp = new Set<string>();
+  for (const raw of params.targetDemandIds) {
+    const clean = (raw || '').trim();
+    const up = clean.toUpperCase();
+    if (!up || seenUp.has(up)) continue;
+    seenUp.add(up);
+    uniqueIds.push(clean);
+  }
+  if (uniqueIds.length < 2) return null;
+
+  const isPseudoOrHold = (veh?: string) => {
+    const v = (veh || '').trim().toUpperCase();
+    return (
+      !v ||
+      v.startsWith('HOLD') ||
+      v.startsWith('OBD-') ||
+      v.startsWith('SAP-') ||
+      v === 'UNASSIGNED'
+    );
+  };
+
+  const buckets = new Map<
+    string,
+    {
+      demandId: string;
+      firstIdx: number;
+      records: ArchiveRecord[];
+      vehicleNo: string;
+      colorCode: string;
+      dateTime: string;
+    }
+  >();
+
+  params.archive.forEach((rec, idx) => {
+    const up = (rec.demandId || '').trim().toUpperCase();
+    if (!seenUp.has(up)) return;
+    let b = buckets.get(up);
+    if (!b) {
+      b = {
+        demandId: rec.demandId.trim(),
+        firstIdx: idx,
+        records: [],
+        vehicleNo: (rec.vehicleNo || '').trim().toUpperCase(),
+        colorCode: (rec.colorCode || '').trim().toUpperCase(),
+        dateTime: rec.dateTime || '',
+      };
+      buckets.set(up, b);
+    }
+    b.records.push(rec);
+    if (isPseudoOrHold(b.vehicleNo) && !isPseudoOrHold(rec.vehicleNo)) {
+      b.vehicleNo = (rec.vehicleNo || '').trim().toUpperCase();
+    }
+    if (!b.colorCode && rec.colorCode) {
+      b.colorCode = rec.colorCode.trim().toUpperCase();
+    }
+  });
+
+  const activeBuckets = Array.from(buckets.values());
+  if (activeBuckets.length < 2) return null;
+
+  const prefUp = (params.preferredMasterDemandId || '').trim().toUpperCase();
+  const masterBucket =
+    (prefUp ? buckets.get(prefUp) : undefined) ||
+    activeBuckets.find((b) => !isPseudoOrHold(b.vehicleNo)) ||
+    activeBuckets[0];
+
+  const masterDemandId = masterBucket.demandId;
+  const masterUp = masterDemandId.toUpperCase();
+  const realVehBucket = activeBuckets.find((b) => !isPseudoOrHold(b.vehicleNo));
+  const masterVehicleNo =
+    (!isPseudoOrHold(masterBucket.vehicleNo)
+      ? masterBucket.vehicleNo
+      : realVehBucket?.vehicleNo) || masterBucket.vehicleNo;
+  const masterColorCode =
+    masterBucket.colorCode ||
+    activeBuckets.find((b) => b.colorCode)?.colorCode ||
+    '';
+  const masterDateTime =
+    masterBucket.dateTime ||
+    activeBuckets.find((b) => b.dateTime)?.dateTime ||
+    new Date().toISOString();
+
+  const distinctVehicles = Array.from(
+    new Set(activeBuckets.map((b) => b.vehicleNo).filter(Boolean))
+  );
+
+  // Preserve archive placement at the earliest record among merged demands
+  const insertAtFirstIdx = Math.min(...activeBuckets.map((b) => b.firstIdx));
+  const orderedBuckets = [
+    masterBucket,
+    ...activeBuckets.filter((b) => b.demandId.toUpperCase() !== masterUp),
+  ];
+  const mergedRecords: ArchiveRecord[] = orderedBuckets.flatMap((b) =>
+    b.records.map((rec) => ({
+      ...rec,
+      demandId: masterDemandId,
+      vehicleNo: masterVehicleNo || rec.vehicleNo,
+      colorCode: masterColorCode || rec.colorCode,
+      dateTime: masterDateTime || rec.dateTime,
+    }))
+  );
+
+  const nextArchive: ArchiveRecord[] = [];
+  let inserted = false;
+  params.archive.forEach((rec, idx) => {
+    if (idx === insertAtFirstIdx && !inserted) {
+      nextArchive.push(...mergedRecords);
+      inserted = true;
+    }
+    const up = (rec.demandId || '').trim().toUpperCase();
+    if (!buckets.has(up)) {
+      nextArchive.push(rec);
+    }
+  });
+  if (!inserted) {
+    nextArchive.push(...mergedRecords);
+  }
+
+  const nextDemandMeta: Record<string, DemandLogisticsMeta> = {};
+  for (const [k, v] of Object.entries(params.demandMeta || {})) {
+    const normK = normalizeDemandMetaKey(k);
+    if (!buckets.has(normK)) {
+      nextDemandMeta[k] = v;
+    }
+  }
+
+  const masterMetaKey = normalizeDemandMetaKey(masterDemandId) || masterDemandId;
+  let mergedMeta: DemandLogisticsMeta | null = null;
+  for (const b of orderedBuckets) {
+    const m = getDemandMetaEntry(params.demandMeta || {}, b.demandId);
+    if (!m) continue;
+    if (mergedMeta === null) {
+      mergedMeta = { ...m };
+    } else {
+      const prevMeta: DemandLogisticsMeta = mergedMeta;
+      mergedMeta = {
+        ...m,
+        ...prevMeta,
+        driverName: prevMeta.driverName || m.driverName || '',
+        driverMobile: prevMeta.driverMobile || m.driverMobile || '',
+        transporterName: prevMeta.transporterName || m.transporterName || '',
+        lrChallanNo: prevMeta.lrChallanNo || m.lrChallanNo || '',
+        truckCapacityMt: prevMeta.truckCapacityMt || m.truckCapacityMt || 0,
+        freightAmount: prevMeta.freightAmount ?? m.freightAmount,
+        freightMode: prevMeta.freightMode || m.freightMode,
+        freightRate: prevMeta.freightRate ?? m.freightRate,
+        remarks:
+          prevMeta.remarks && m.remarks && prevMeta.remarks !== m.remarks
+            ? `${prevMeta.remarks} | ${m.remarks}`
+            : prevMeta.remarks || m.remarks,
+        customValues:
+          prevMeta.customValues || m.customValues
+            ? { ...(m.customValues || {}), ...(prevMeta.customValues || {}) }
+            : undefined,
+        postponedFromDate: prevMeta.postponedFromDate || m.postponedFromDate,
+        carryForwardReason: prevMeta.carryForwardReason || m.carryForwardReason,
+      };
+    }
+  }
+  if (mergedMeta) {
+    nextDemandMeta[masterMetaKey] = mergedMeta;
+  }
+
+  const movedLinesCount = activeBuckets
+    .filter((b) => b.demandId.toUpperCase() !== masterUp)
+    .reduce((sum, b) => sum + b.records.length, 0);
+  const totalBags = mergedRecords.reduce((sum, r) => sum + (Number(r.qty) || 0), 0);
+
+  return {
+    nextArchive,
+    nextDemandMeta,
+    masterDemandId,
+    masterVehicleNo,
+    masterColorCode,
+    mergedDemandIds: activeBuckets.map((b) => b.demandId),
+    movedLinesCount,
+    totalBags,
+    distinctVehicles,
+  };
+}
+
+export interface PastFreightTripRef {
+  demandId: string;
+  vehicleNo: string;
+  route: string;
+  dateIso: string;
+  mode: 'FIXED' | 'PER_MT' | 'PER_BAG';
+  rate: number;
+  amount: number;
+  bags: number;
+  mt: number;
+  effectivePerBag: number;
+  effectivePerMt: number;
+}
+
+export interface PastFreightComparisonResult {
+  effectiveRoute: string;
+  lastVehicleTrip: PastFreightTripRef | null;
+  lastRouteTrip: PastFreightTripRef | null;
+  routeTripCount: number;
+  routeAvgPerBag: number;
+  routeAvgPerMt: number;
+  routeAvgAmount: number;
+  rateCard?: RouteFreightRateCard;
+  recommendedApply: {
+    mode: 'FIXED' | 'PER_MT' | 'PER_BAG';
+    rate: number;
+    label: string;
+    sourceLabel: string;
+  } | null;
+  comparisonSummary: string;
+  deltaLabel: string;
+  deltaTone: 'neutral' | 'good' | 'warn';
+}
+
+export function computePastFreightComparison(params: {
+  routeFilter: string;
+  vehicleNo: string;
+  archive: ArchiveRecord[];
+  demandMeta?: Record<string, DemandLogisticsMeta>;
+  routeRateCards?: RouteFreightRateCard[];
+  enteredMode: '' | 'FIXED' | 'PER_MT' | 'PER_BAG';
+  enteredRate: number;
+  totalBags: number;
+  totalMt: number;
+  defaultBagWeightKg?: number;
+  fallbackRoutes?: string[];
+}): PastFreightComparisonResult | null {
+  const {
+    routeFilter,
+    vehicleNo,
+    archive,
+    demandMeta = {},
+    routeRateCards = [],
+    enteredMode,
+    enteredRate,
+    totalBags,
+    totalMt,
+    defaultBagWeightKg = 50,
+    fallbackRoutes = [],
+  } = params;
+
+  const cleanRoute = (routeFilter || '').trim().toUpperCase();
+  const inferredRoute =
+    cleanRoute && cleanRoute !== 'ALL' && cleanRoute !== 'MULTI'
+      ? cleanRoute
+      : (fallbackRoutes.find((r) => {
+          const up = (r || '').trim().toUpperCase();
+          return Boolean(up && up !== 'ALL' && up !== 'MULTI');
+        }) || '')
+          .trim()
+          .toUpperCase();
+
+  const normVeh = (vehicleNo || '').trim().toUpperCase().replace(/\s+/g, '');
+
+  // Group archive records by demandId (newest first)
+  const grouped = new Map<
+    string,
+    {
+      demandId: string;
+      vehicleNo: string;
+      route: string;
+      dateTime: string;
+      dateMs: number;
+      bags: number;
+      mt: number;
+    }
+  >();
+
+  for (const rec of archive) {
+    const did = (rec.demandId || '').trim();
+    if (!did) continue;
+    const qty = Number(rec.qty) || 0;
+    if (qty <= 0) continue;
+    const { kg } = parseUnitWeightKg(rec.productDescription || '', defaultBagWeightKg);
+    const mt = (qty * kg) / 1000;
+    const existing = grouped.get(did);
+    const recRoute = (rec.route || '').trim().toUpperCase();
+    if (existing) {
+      existing.bags += qty;
+      existing.mt += mt;
+      if (
+        (!existing.route || existing.route === 'ALL' || existing.route === 'MULTI') &&
+        recRoute &&
+        recRoute !== 'ALL' &&
+        recRoute !== 'MULTI'
+      ) {
+        existing.route = recRoute;
+      }
+    } else {
+      grouped.set(did, {
+        demandId: did,
+        vehicleNo: (rec.vehicleNo || '').trim().toUpperCase().replace(/\s+/g, ''),
+        route: recRoute,
+        dateTime: rec.dateTime || '',
+        dateMs: parseFlexibleDateTimeMs(rec.dateTime || '') ?? 0,
+        bags: qty,
+        mt,
+      });
+    }
+  }
+
+  const tripsWithRate: PastFreightTripRef[] = [];
+  grouped.forEach((g) => {
+    const meta = getDemandMetaEntry(demandMeta, g.demandId);
+    if (!meta) return;
+    const rateVal = Math.max(0, Number(meta.freightRate) || 0);
+    const amtVal = Math.max(0, Number(meta.freightAmount) || 0);
+    if (rateVal <= 0 && amtVal <= 0) return;
+
+    const eqMt = g.mt > 0 ? g.mt : g.bags * 0.05;
+    const eqBags = g.bags > 0 ? g.bags : Math.round(eqMt * 20);
+    let mode: 'FIXED' | 'PER_MT' | 'PER_BAG' =
+      meta.freightMode === 'PER_BAG' ||
+      meta.freightMode === 'PER_MT' ||
+      meta.freightMode === 'FIXED'
+        ? meta.freightMode
+        : amtVal > 0
+        ? 'FIXED'
+        : 'PER_BAG';
+
+    let rate = rateVal;
+    let amount = amtVal;
+    if (rate <= 0 && amount > 0) {
+      mode = 'FIXED';
+      rate = amount;
+    }
+    if (amount <= 0 && rate > 0) {
+      amount =
+        mode === 'PER_MT'
+          ? Math.round(rate * eqMt)
+          : mode === 'PER_BAG'
+          ? Math.round(rate * eqBags)
+          : Math.round(rate);
+    }
+    const effectivePerBag = eqBags > 0 ? amount / eqBags : 0;
+    const effectivePerMt = eqMt > 0 ? amount / eqMt : 0;
+
+    tripsWithRate.push({
+      demandId: g.demandId,
+      vehicleNo: g.vehicleNo,
+      route: g.route,
+      dateIso: normalizeDateIso(g.dateTime) || g.dateTime,
+      mode,
+      rate,
+      amount,
+      bags: g.bags,
+      mt: eqMt,
+      effectivePerBag,
+      effectivePerMt,
+    });
+  });
+
+  tripsWithRate.sort((a, b) => {
+    const msA = parseFlexibleDateTimeMs(a.dateIso) ?? 0;
+    const msB = parseFlexibleDateTimeMs(b.dateIso) ?? 0;
+    if (msB !== msA) return msB - msA;
+    return b.demandId.localeCompare(a.demandId);
+  });
+
+  const lastVehicleTrip = normVeh
+    ? tripsWithRate.find((t) => t.vehicleNo === normVeh) || null
+    : null;
+
+  const routeTrips = inferredRoute
+    ? tripsWithRate.filter((t) => routeMatches(t.route, inferredRoute))
+    : [];
+  const lastRouteTrip = routeTrips[0] || null;
+
+  const recentRouteSlice = routeTrips.slice(0, 10);
+  const routeTripCount = routeTrips.length;
+  const routeAvgPerBag =
+    recentRouteSlice.length > 0
+      ? recentRouteSlice.reduce((s, t) => s + t.effectivePerBag, 0) / recentRouteSlice.length
+      : 0;
+  const routeAvgPerMt =
+    recentRouteSlice.length > 0
+      ? recentRouteSlice.reduce((s, t) => s + t.effectivePerMt, 0) / recentRouteSlice.length
+      : 0;
+  const routeAvgAmount =
+    recentRouteSlice.length > 0
+      ? Math.round(
+          recentRouteSlice.reduce((s, t) => s + t.amount, 0) / recentRouteSlice.length
+        )
+      : 0;
+
+  const rateCard = inferredRoute
+    ? routeRateCards.find(
+        (c) =>
+          (c.route || '').trim().toUpperCase() === inferredRoute && (Number(c.rate) || 0) > 0
+      )
+    : undefined;
+
+  if (!lastVehicleTrip && !lastRouteTrip && !rateCard) {
+    return null;
+  }
+
+  let recommendedApply: PastFreightComparisonResult['recommendedApply'] = null;
+  if (lastRouteTrip) {
+    const uLbl =
+      lastRouteTrip.mode === 'PER_BAG'
+        ? 'Bag'
+        : lastRouteTrip.mode === 'PER_MT'
+        ? 'MT'
+        : 'Fix';
+    recommendedApply = {
+      mode: lastRouteTrip.mode,
+      rate: Math.round(lastRouteTrip.rate * 100) / 100,
+      label: `Rs.${Math.round(lastRouteTrip.rate)}/${uLbl}`,
+      sourceLabel: `Last ${inferredRoute}`,
+    };
+  } else if (rateCard) {
+    const uLbl =
+      rateCard.rateUnit === 'PER_BAG'
+        ? 'Bag'
+        : rateCard.rateUnit === 'PER_MT'
+        ? 'MT'
+        : 'Fix';
+    recommendedApply = {
+      mode: rateCard.rateUnit,
+      rate: rateCard.rate,
+      label: `Rs.${rateCard.rate}/${uLbl}`,
+      sourceLabel: `${inferredRoute} Card`,
+    };
+  } else if (lastVehicleTrip) {
+    const uLbl =
+      lastVehicleTrip.mode === 'PER_BAG'
+        ? 'Bag'
+        : lastVehicleTrip.mode === 'PER_MT'
+        ? 'MT'
+        : 'Fix';
+    recommendedApply = {
+      mode: lastVehicleTrip.mode,
+      rate: Math.round(lastVehicleTrip.rate * 100) / 100,
+      label: `Rs.${Math.round(lastVehicleTrip.rate)}/${uLbl}`,
+      sourceLabel: `Last ${lastVehicleTrip.vehicleNo}`,
+    };
+  }
+
+  // Build readable comparison string
+  const summaryParts: string[] = [];
+  if (lastRouteTrip && routeAvgPerBag > 0) {
+    const u =
+      lastRouteTrip.mode === 'PER_BAG'
+        ? '/Bag'
+        : lastRouteTrip.mode === 'PER_MT'
+        ? '/MT'
+        : ' Fix';
+    summaryParts.push(
+      `Last ${inferredRoute} (${formatDisplayDate(lastRouteTrip.dateIso)} · ${lastRouteTrip.vehicleNo || 'Truck'}): ₹${Math.round(lastRouteTrip.rate)}${u}`
+    );
+    if (routeTripCount > 1) {
+      summaryParts.push(
+        `Avg (${Math.min(10, routeTripCount)} trips): ₹${routeAvgPerBag.toFixed(1).replace(/\.0$/, '')}/Bag · ₹${Math.round(routeAvgPerMt)}/MT`
+      );
+    }
+  } else if (lastVehicleTrip) {
+    const u =
+      lastVehicleTrip.mode === 'PER_BAG'
+        ? '/Bag'
+        : lastVehicleTrip.mode === 'PER_MT'
+        ? '/MT'
+        : ' Fix';
+    summaryParts.push(
+      `Last ${lastVehicleTrip.vehicleNo} (${formatDisplayDate(lastVehicleTrip.dateIso)} · ${lastVehicleTrip.route || 'MIX'}): ₹${Math.round(lastVehicleTrip.rate)}${u}`
+    );
+  } else if (rateCard) {
+    const u =
+      rateCard.rateUnit === 'PER_BAG'
+        ? '/Bag'
+        : rateCard.rateUnit === 'PER_MT'
+        ? '/MT'
+        : ' Fix';
+    summaryParts.push(`Route Card (${inferredRoute}): ₹${rateCard.rate}${u}`);
+  }
+
+  // Delta calculation against entered rate
+  let deltaLabel = '';
+  let deltaTone: 'neutral' | 'good' | 'warn' = 'neutral';
+  if (enteredRate > 0 && enteredMode) {
+    const curBags = Math.max(0, totalBags);
+    const curMt = curBags > 0 && totalMt > 0 ? totalMt : curBags * 0.05;
+    const curPerBag =
+      enteredMode === 'PER_BAG'
+        ? enteredRate
+        : enteredMode === 'PER_MT'
+        ? enteredRate / 20
+        : curBags > 0
+        ? enteredRate / curBags
+        : 0;
+    const curPerMt =
+      enteredMode === 'PER_MT'
+        ? enteredRate
+        : enteredMode === 'PER_BAG'
+        ? enteredRate * 20
+        : curMt > 0
+        ? enteredRate / curMt
+        : 0;
+
+    const refPerBag =
+      routeAvgPerBag > 0
+        ? routeAvgPerBag
+        : lastRouteTrip?.effectivePerBag ||
+          (rateCard
+            ? rateCard.rateUnit === 'PER_BAG'
+              ? rateCard.rate
+              : rateCard.rateUnit === 'PER_MT'
+              ? rateCard.rate / 20
+              : 0
+            : lastVehicleTrip?.effectivePerBag || 0);
+
+    if (enteredMode === 'PER_MT' && routeAvgPerMt > 0 && curPerMt > 0) {
+      const diff = Math.round(curPerMt - routeAvgPerMt);
+      if (Math.abs(diff) <= 5) {
+        deltaLabel = 'Within avg';
+        deltaTone = 'good';
+      } else if (diff < 0) {
+        deltaLabel = `₹${Math.abs(diff)}/MT cheaper`;
+        deltaTone = 'good';
+      } else {
+        deltaLabel = `+₹${diff}/MT vs avg`;
+        deltaTone = 'warn';
+      }
+    } else if (refPerBag > 0 && curPerBag > 0) {
+      const diff = Number((curPerBag - refPerBag).toFixed(1));
+      if (Math.abs(diff) <= 0.5) {
+        deltaLabel = 'Within avg';
+        deltaTone = 'good';
+      } else if (diff < 0) {
+        deltaLabel = `₹${Math.abs(diff).toFixed(1).replace(/\.0$/, '')}/Bag lower`;
+        deltaTone = 'good';
+      } else {
+        deltaLabel = `+₹${diff.toFixed(1).replace(/\.0$/, '')}/Bag vs avg`;
+        deltaTone = 'warn';
+      }
+    }
+  }
+
+  return {
+    effectiveRoute: inferredRoute,
+    lastVehicleTrip,
+    lastRouteTrip,
+    routeTripCount,
+    routeAvgPerBag,
+    routeAvgPerMt,
+    routeAvgAmount,
+    rateCard,
+    recommendedApply,
+    comparisonSummary: summaryParts.join(' · '),
+    deltaLabel,
+    deltaTone,
+  };
+}
+
+export function buildTransporterDispatchMemo(params: {
+  vehicleNo: string;
+  route: string;
+  planDateLabel: string;
+  demandId?: string;
+  colorCode?: string;
+  transporterName?: string;
+  driverName?: string;
+  driverMobile?: string;
+  capacityMt?: number;
+  freightMode?: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
+  freightRate?: number;
+  estimatedFreight?: number;
+  totalBags: number;
+  totalMt: number;
+  parties: Array<{
+    stopNo: number;
+    codeLabel: string;
+    partyName: string;
+    bags: number;
+    route?: string;
+  }>;
+  obdNo?: string;
+  lrChallanNo?: string;
+}): string {
+  const {
+    vehicleNo,
+    route,
+    planDateLabel,
+    demandId,
+    colorCode,
+    transporterName,
+    driverName,
+    driverMobile,
+    capacityMt = 0,
+    freightMode = '',
+    freightRate = 0,
+    estimatedFreight = 0,
+    totalBags,
+    totalMt,
+    parties,
+    obdNo,
+    lrChallanNo,
+  } = params;
+
+  const unitLabel =
+    freightMode === 'PER_BAG'
+      ? '/Bag'
+      : freightMode === 'PER_MT'
+      ? '/MT'
+      : freightMode === 'FIXED'
+      ? ' Fixed'
+      : '';
+  const freightStr =
+    freightRate > 0 && freightMode
+      ? `₹${freightRate.toLocaleString('en-IN')}${unitLabel}${
+          estimatedFreight > 0 && freightMode !== 'FIXED'
+            ? ` (Est. Total: ₹${estimatedFreight.toLocaleString('en-IN')})`
+            : ''
+        }`
+      : estimatedFreight > 0
+      ? `₹${estimatedFreight.toLocaleString('en-IN')}`
+      : 'Rate Finalization Pending';
+
+  const lines: string[] = [
+    `*TRANSPORTER DISPATCH MEMO${vehicleNo ? ` — ${vehicleNo}` : ''}*`,
+    demandId
+      ? `Demand ID: ${demandId}${colorCode ? ` (${colorCode})` : ''} | Date: ${planDateLabel}`
+      : `Plan Date: ${planDateLabel}`,
+    `Gaadi No: *${vehicleNo || 'PENDING ASSIGNMENT'}*${capacityMt > 0 ? ` (${capacityMt} MT)` : ''}`,
+    transporterName ? `Transporter: ${transporterName}` : '',
+    driverName || driverMobile
+      ? `Driver: ${driverName || '—'}${driverMobile ? ` (${driverMobile})` : ''}`
+      : 'Driver Name & Mob: Please Confirm',
+    `Route: *${route || 'MIX / ALL'}*`,
+    obdNo ? `SAP OBD: ${obdNo}` : '',
+    lrChallanNo ? `Gate Pass / LR: ${lrChallanNo}` : '',
+    `Total Load: *${totalBags.toLocaleString('en-IN')} Bags (${totalMt.toFixed(2)} MT)*`,
+    `Decided Freight: *${freightStr}*`,
+  ].filter(Boolean);
+
+  if (parties.length > 0) {
+    lines.push('----------------------------------');
+    lines.push(`*Unloading Stops (${parties.length}):*`);
+    for (const p of parties) {
+      lines.push(
+        `${p.stopNo}. ${p.partyName}${p.codeLabel ? ` (${p.codeLabel})` : ''} — ${p.bags} Bags${
+          p.route ? ` [${p.route}]` : ''
+        }`
+      );
+    }
+  }
+
+  lines.push('----------------------------------');
+  lines.push('Kripaya Gaadi gate-in / reporting time aur driver details share karein.');
+  return lines.join('\n');
+}
 
 
 

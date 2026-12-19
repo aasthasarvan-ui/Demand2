@@ -158,7 +158,7 @@ export const QuickCopyButton: React.FC<QuickCopyButtonProps> = ({
       disabled={disabled}
       onClick={() => void handleClick()}
       title={title || label}
-      className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${toneClasses}`}
+      className={`gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs rounded-md border transition-colors whitespace-nowrap shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${toneClasses}`}
     >
       {copied ? (
         <Check className="w-3.5 h-3.5 text-emerald-600" />

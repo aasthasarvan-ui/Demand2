@@ -8,6 +8,7 @@ import {
   BookOpen,
   Calculator,
   CheckCircle2,
+  ChevronDown,
   ClipboardList,
   Cloud,
   Code2,
@@ -30,6 +31,7 @@ import {
   Maximize2,
   Menu,
   Minimize2,
+  Minus,
   Monitor,
   Package,
   PackageCheck,
@@ -53,6 +55,7 @@ import {
   Star,
   Table2,
   Trash2,
+  TrendingUp,
   Truck,
   Undo2,
   Upload,
@@ -86,13 +89,20 @@ import {
   PendingDiffSummary,
   PendingOrderBaselineItem,
   PendingUploadBatch,
+  PersistedSapBillingRecoSnapshot,
+  PreDemandLineOverride,
   QuickPlanMode,
+  RouteFreightRateCard,
   RoutePlanLine,
   RowWiseDemandLine,
+  SapBillingExcelLine,
+  SapBillingMatchedLineObd,
+  SapBillingPlantSyncItem,
   SheetTabId,
   ShortNameAliases,
   ToastNotice,
   UndoActionSnapshot,
+  UserRolePreset,
   VariantShortageInfo,
   VehicleDirectoryEntry,
   VehicleWarningEntry,
@@ -155,6 +165,7 @@ import {
   buildSapVl01nGridText,
   buildSapVl01nVbsScript,
   buildUniqueDemandId,
+  computeCreatedShortVariantsSnapshot,
   computeMatrixVariantShortages,
   computeOverOpenQtyMap,
   ComputeRoutePlanResult,
@@ -165,6 +176,7 @@ import {
   deductArchivedFromCleaned,
   editMatrixProductColumn,
   enrichMatrixOrderMetadata,
+  formatDisplayDate,
   generateDemandInTypedSequence,
   getDemandMetaEntry,
   getDistinctDemandSummaries,
@@ -176,8 +188,10 @@ import {
   normalizeDemandMetaKey,
   normalizePlantCode,
   normalizeSkuKey,
+  parseInlinePartyTokenSpec,
   parseUnitWeightKg,
   pickHigherDemandStatus,
+  previewQuickInputDemand,
   reconcileCleanedDataForDeductedChange,
   routeMatches,
   syncManualEntryIntoPendingList,
@@ -185,21 +199,30 @@ import {
 } from './utils/demandEngine';
 import {
   applyFairRationingToMatrix,
+  buildCombinedRecoArchiveWithBackups,
+  buildDailyDispatchAudit,
   buildEffectiveFgStock,
   buildFgDiffSummary,
   buildFullWorkspaceJsonPayload,
   buildMonthlyMisSummary,
   buildPendingBaseline,
   buildShiftHandoverText,
+  buildUnmatchedSapDemandGroups,
   buildWhatsAppDispatchSlip,
   computePendingDiff,
+  createDemandsFromSapBillingGroups,
   createEmptyWorkspaceOpsConfig,
   DEFAULT_WORKSPACE_OPS_CONFIG,
   enrichVariantShortagesWithPipeline,
+  findMatchingExistingDemandForSapGroup,
   fitAvailableFgFifoToMatrix,
+  mergeMultipleDemandsInArchive,
+  mergeObdStrings,
+  mergeSapRowsIntoExistingDemand,
   parseFullWorkspaceJsonPayload,
   reconcileSapBillingAgainstArchive,
 } from './utils/opsEngine';
+import { idbDeleteKey, idbGetJson, idbSetJson } from './utils/localDbStorage';
 import {
   clearQuickInputAutoDraft,
   ensureAutoShortNameAliases,
@@ -226,6 +249,10 @@ import {
   exportBatchDemandsPdf,
   exportBatchThermalSlipsPdf,
 } from './utils/shiftReportsPdf';
+import {
+  fitAllPrintableSheetsInDocument,
+  resetAllPrintableSheetsInDocument,
+} from './utils/printAutoFit';
 import { normalizeCustomBuilderConfig } from './utils/customBuilderEngine';
 import {
   cleanPendingOrdersManual,
@@ -269,6 +296,7 @@ import {
   SapPunchView,
 } from './components/ArchiveAndOpsViews';
 import { DispatchRegisterView, PartialMaterialsView } from './components/OpsRegisterViews';
+import { OpsRadarReportsView, OpsRadarSubTab } from './components/OpsRadarReportsView';
 import {
   BackupManagerModal,
   CloudSyncModal,
@@ -283,6 +311,7 @@ import {
   A5DriverChallanModal,
   BatchA5ChallanModal,
   BorrowStockModal,
+  DeliveryProofSlipsModal,
   EodClosingWizardModal,
   PendingDiffModal,
   ReverseLoadingSlipModal,
@@ -298,6 +327,7 @@ import { downloadDemandPdf, generateQrImageDataUrlSafe } from './utils/demandPdf
 import {
   buildDemandHideClassNames,
   DEMAND_PRINT_SETTINGS_EVENT,
+  DEMAND_PRINT_SETTINGS_STORAGE_KEY,
   loadDemandPrintSettings,
 } from './utils/demandPrintSettings';
 import { ManualDemandModal } from './components/ManualDemandModal';
@@ -305,6 +335,12 @@ import {
   ManualExcelPlanSubmitPayload,
   ManualExcelUploadModal,
 } from './components/ManualExcelUploadModal';
+import { PasteVa05RowsModal } from './components/PasteVa05RowsModal';
+import {
+  autoLinkManualRecordsToRealSapSos,
+  mergePastedPendingRows,
+  Va05DemandImpact,
+} from './utils/sanityGuard';
 import { GlobalSearchModal } from './components/GlobalSearchModal';
 import { QuickCopyButton } from './components/CopyableValue';
 import { LoadingFloorView, FreightSettlementView } from './components/LoadingFloorAndFreightViews';
@@ -314,10 +350,16 @@ import {
   SapBillingReconcilerModal,
   WhatsAppOrderParserModal,
 } from './components/SmartOpsModals';
+import { HardCopyDemandModal } from './components/HardCopyDemandModal';
 import { MasterSheetView } from './components/MasterSheetView';
 import { SelfBuilderView } from './components/SelfBuilderView';
 import { SkippedOrdersModal } from './components/SkippedOrdersModal';
 import { ThemeSettingsModal } from './components/ThemeSettingsModal';
+import {
+  DisplayElementCustomizer,
+  SCREEN_ACTUAL_PRESET,
+  ScreenGroupTabId,
+} from './components/DisplayElementCustomizer';
 import { ShortcutsHelpModal } from './components/ShortcutsHelpModal';
 import { SupervisorPinModal, SupervisorPinVerifyRequest } from './components/SupervisorPinModal';
 import { UserGuideModal } from './components/UserGuideModal';
@@ -342,12 +384,51 @@ import { classifyToastSound, loadSoundSettings, playSoundFx, saveSoundSettings, 
 import { OfflinePortableModal } from './components/OfflinePortableModal';
 import { WatchFolderModal } from './components/WatchFolderModal';
 import { SapCleanSummaryModal, SapSummaryModalTab } from './components/SapCleanSummaryModal';
-import { SpotlightActionItem, SpotlightCommandModal } from './components/SpotlightCommandModal';
+import {
+  SpotlightActionItem,
+  SpotlightCommandModal,
+  SpotlightTCodeItem,
+} from './components/SpotlightCommandModal';
 import { TruckBalancerModal } from './components/TruckBalancerModal';
 import { PartyHistoryDrawer, PartyHistoryTarget } from './components/PartyHistoryDrawer';
-import { FloatingCalculatorWidget } from './components/FloatingCalculatorWidget';
+import {
+  CalcLoadRequest,
+  FloatingCalculatorWidget,
+} from './components/FloatingCalculatorWidget';
+import { MultiFileSapDropModal } from './components/MultiFileSapDropModal';
+import { DailyAuditModal } from './components/DailyAuditModal';
 import { FloatingSapPunchStrip } from './components/FloatingSapPunchStrip';
 import { ThermalTicketModal } from './components/ThermalTicketModal';
+import {
+  DEFAULT_EXCEL_SHEET_LAYOUT,
+  ExcelBottomSheetBar,
+  ExcelFocusedCellInfo,
+  ExcelRibbonTabId,
+  ExcelSheetCanvasFrame,
+  ExcelSheetLayoutPrefs,
+  ExcelTableColWidthMap,
+  ExcelTopRibbon,
+  loadExcelSheetLayout,
+  loadExcelTableColWidths,
+  saveExcelSheetLayout,
+  saveExcelTableColWidths,
+} from './components/ExcelWorkbookChrome';
+import {
+  SAP_TCODE_CATALOG,
+  SapBottomStatusBar,
+  SapFloorplanTabId,
+  SapSheetCanvasFrame,
+  SapTopShellBar,
+} from './components/SapFioriChrome';
+import {
+  loadFlexToolbarOpen,
+  loadTableBoxHeights,
+  saveFlexToolbarOpen,
+  saveTableBoxHeights,
+  StandardGridFlexToolbar,
+  TableBoxHeightMap,
+  UniversalGridFlexSurface,
+} from './components/GridFlexSurface';
 import {
   AdminConsoleModal,
   AppHealthSnapshot,
@@ -359,6 +440,7 @@ import {
   exportPortableExeBuilderKit,
   exportWindowsPortableLauncherKit,
 } from './utils/offlineHtmlExporter';
+import { exportCompleteOfflineExcelSoftwareZip } from './utils/vbaExporter';
 import {
   buildWatchFileSignature,
   classifyWatchedSpreadsheet,
@@ -397,9 +479,11 @@ import {
   getInitialActiveThemeId,
   getInitialDisplaySize,
   getInitialTableDensity,
+  LAPTOP_COMFORT_DISPLAY_SIZE,
   getSavedDefaultDisplaySize,
   getSavedDefaultThemeId,
   getThemeDefinition,
+  isDisplaySizeEqual,
   loadThemeSchedule,
   normalizeDisplaySizeSettings,
   resolveScheduledThemeId,
@@ -410,6 +494,9 @@ import {
   saveTableDensity,
   saveThemeSchedule,
   SubWindowSizeMode,
+  TabBarLayoutMode,
+  TabBarScopeMode,
+  TabBarSizeMode,
   TableDensityMode,
   ThemeScheduleSettings,
   WorkspaceWidthMode,
@@ -439,7 +526,13 @@ const STORAGE_KEYS = {
   demoDismissed: 'gaadidispatch_demo_dismissed_v1',
   resetWatermark: 'gaadidispatch_local_reset_watermark_v1',
   watchResetCutoff: 'gaadidispatch_watch_reset_cutoff_v1',
+  lastSapReco: 'gaadidispatch_v24_last_sap_reco',
+  rolePreset: 'gaadidispatch_v25_role_preset',
 };
+
+const FG_DEDUCTION_MODE_TS_KEY = 'gaadidispatch_v17_fg_mode_ts';
+const FG_BASELINE_AT_KEY = 'gaadidispatch_v26_fg_baseline_at';
+const FG_BASELINE_TS_KEY = 'gaadidispatch_v26_fg_baseline_ts';
 
 type LocalResetScope = 'pending' | 'pending_archive' | 'fg' | 'hard';
 interface LocalResetWatermark {
@@ -732,10 +825,12 @@ const SHEET_NAV_ITEMS: Array<{
   { id: 'route_planner', label: 'Route Plan & FG', sheetCode: 'Route_Wise_Plan', shortcut: 'Alt+2', icon: RouteIcon },
   { id: 'fg_pipeline', label: 'FG Pipeline & Ops', sheetCode: 'FG_Pipeline_Ops', shortcut: 'Alt+3', icon: Factory },
   { id: 'demand_view', label: 'Demand View', sheetCode: 'Demand_View', shortcut: 'Alt+4', icon: Table2 },
+  { id: 'ops_radar', label: 'Ops Radar & Reports', sheetCode: 'Ops_Radar_Reports', shortcut: 'Ctrl+Alt+8', icon: TrendingUp },
   { id: 'row_wise', label: 'Row-Wise Demand', sheetCode: 'Demand_Row_Wise', shortcut: 'Alt+5', icon: List },
   { id: 'all_merged', label: 'All Merged', sheetCode: 'All_Demands_Merged', shortcut: 'Alt+⇧+G', icon: Layers },
   { id: 'all_individual', label: 'All Individual', sheetCode: 'All_Demands_Individual', shortcut: 'Alt+⇧+I', icon: Layers },
   { id: 'sap_punch', label: 'SAP Punch List', sheetCode: 'OBD_Punch_Sheet', shortcut: 'Alt+6', icon: ClipboardList },
+  { id: 'vl06o_reco', label: 'VL06O Reco', sheetCode: 'VL06O_Reconciliation', shortcut: 'Alt+V', icon: FileSpreadsheet },
   { id: 'product_tally', label: 'Product Tally', sheetCode: 'Product_Tally', shortcut: 'Alt+⇧+P', icon: Package },
   { id: 'partial_materials', label: 'Partial Materials', sheetCode: 'Partial_Reduced_Materials', shortcut: 'Alt+⇧+M', icon: AlertTriangle },
   { id: 'dispatch_register', label: 'Dispatch Register', sheetCode: 'Dispatch_Register', shortcut: 'Alt+⇧+D', icon: BarChart3 },
@@ -757,6 +852,7 @@ const DESK_MODE_TABS: Record<DeskMode, SheetTabId[] | null> = {
     'loading_sequence',
     'fg_pipeline',
     'demand_view',
+    'ops_radar',
     'all_individual',
     'product_tally',
     'partial_materials',
@@ -767,6 +863,7 @@ const DESK_MODE_TABS: Record<DeskMode, SheetTabId[] | null> = {
     'loading_floor',
     'loading_sequence',
     'demand_view',
+    'ops_radar',
     'all_individual',
     'freight_ledger',
     'master_sheet',
@@ -774,6 +871,65 @@ const DESK_MODE_TABS: Record<DeskMode, SheetTabId[] | null> = {
     'demand_archive',
   ],
 };
+
+const ROLE_PRESET_TABS: Record<UserRolePreset, SheetTabId[] | null> = {
+  FULL_ADMIN: null,
+  DISPATCH_PLANNER: [
+    'quick_input',
+    'route_planner',
+    'fg_pipeline',
+    'demand_view',
+    'row_wise',
+    'all_individual',
+    'all_merged',
+    'remaining_balance',
+    'cleaned_data',
+    'demand_archive',
+    'daily_summary',
+    'ops_radar',
+    'master_sheet',
+  ],
+  SAP_OPERATOR: [
+    'sap_punch',
+    'vl06o_reco',
+    'quick_input',
+    'demand_view',
+    'partial_materials',
+    'dispatch_register',
+    'ops_radar',
+    'demand_archive',
+    'cleaned_data',
+  ],
+  LOADING_SUPERVISOR: [
+    'loading_floor',
+    'loading_sequence',
+    'demand_view',
+    'ops_radar',
+    'all_individual',
+    'daily_summary',
+    'product_tally',
+    'master_sheet',
+    'demand_archive',
+  ],
+  ACCOUNTS_FREIGHT: [
+    'freight_ledger',
+    'dispatch_register',
+    'ops_radar',
+    'vl06o_reco',
+    'master_sheet',
+    'daily_summary',
+    'demand_archive',
+    'self_builder',
+  ],
+};
+
+const ROLE_PRESET_LABELS: Array<{ id: UserRolePreset; label: string }> = [
+  { id: 'FULL_ADMIN', label: 'Full Admin' },
+  { id: 'DISPATCH_PLANNER', label: 'Planner' },
+  { id: 'SAP_OPERATOR', label: 'SAP Ops' },
+  { id: 'LOADING_SUPERVISOR', label: 'Supervisor' },
+  { id: 'ACCOUNTS_FREIGHT', label: 'Accounts' },
+];
 
 export function App() {
   const [activeTab, setActiveTab] = useState<SheetTabId>('quick_input');
@@ -786,7 +942,41 @@ export function App() {
       return 'BILLING';
     }
   });
+  const [userRolePreset, setUserRolePreset] = useState<UserRolePreset>(() => {
+    try {
+      const saved = localStorage.getItem(STORAGE_KEYS.rolePreset) as UserRolePreset | null;
+      if (saved && saved in ROLE_PRESET_TABS) return saved;
+      return 'FULL_ADMIN';
+    } catch {
+      return 'FULL_ADMIN';
+    }
+  });
   const [showAllDeskTabs, setShowAllDeskTabs] = useState(false);
+  const [showMultiSapDropModal, setShowMultiSapDropModal] = useState(false);
+  const [showDailyAuditModal, setShowDailyAuditModal] = useState(false);
+  const [showMobileToolsPopover, setShowMobileToolsPopover] = useState(false);
+  const mobileToolsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [showDesktopToolsPopover, setShowDesktopToolsPopover] = useState(false);
+  const desktopToolsPopoverRef = useRef<HTMLDivElement | null>(null);
+  const [cleanWorkMode, setCleanWorkMode] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('gd_clean_work_mode');
+      return saved === null ? true : saved === '1';
+    } catch {
+      return true;
+    }
+  });
+  const handleToggleCleanWorkMode = useCallback(() => {
+    setCleanWorkMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('gd_clean_work_mode', next ? '1' : '0');
+      } catch {
+        // Ignore storage error
+      }
+      return next;
+    });
+  }, []);
 
   useEffect(() => {
     try {
@@ -795,6 +985,14 @@ export function App() {
       // Ignore storage error
     }
   }, [deskMode]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.rolePreset, userRolePreset);
+    } catch {
+      // Ignore storage error
+    }
+  }, [userRolePreset]);
 
   // Software Theme, Density, Day/Night Schedule & Display Size Preferences
   const [appThemeId, setAppThemeId] = useState<AppThemeId>(() => getInitialActiveThemeId());
@@ -814,17 +1012,143 @@ export function App() {
   const [showThemeModal, setShowThemeModal] = useState(false);
   const [showSizePopover, setShowSizePopover] = useState(false);
   const sizePopoverRef = useRef<HTMLDivElement | null>(null);
+  const [showCustomizeTabsPopover, setShowCustomizeTabsPopover] = useState(false);
+  const [activeTabGroupTab, setActiveTabGroupTab] = useState<ScreenGroupTabId>('all');
+  const customizeTabsPopoverRef = useRef<HTMLDivElement | null>(null);
   const [showUndoPopover, setShowUndoPopover] = useState(false);
   const undoPopoverRef = useRef<HTMLDivElement | null>(null);
 
-  // Focus / Clean Workspace Mode & Custom Quick-Pin Bar
+  // Focus / Clean Workspace Mode, 1-Click Excel Workbook Mode & Custom Quick-Pin Bar
   const [focusMode, setFocusMode] = useState(false);
+  const [excelWorkspaceMode, setExcelWorkspaceMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('gaadidispatch_v23_excel_workspace_mode') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [sapWorkspaceMode, setSapWorkspaceMode] = useState<boolean>(() => {
+    try {
+      const sapOn = localStorage.getItem('gaadidispatch_v26_sap_workspace_mode') === '1';
+      const xlOn = localStorage.getItem('gaadidispatch_v23_excel_workspace_mode') === '1';
+      return sapOn && !xlOn;
+    } catch {
+      return false;
+    }
+  });
+  const [excelRibbonTab, setExcelRibbonTab] = useState<ExcelRibbonTabId>('home');
+  const [excelRibbonCollapsed, setExcelRibbonCollapsed] = useState(false);
+  const [sapFloorplanTab, setSapFloorplanTab] = useState<SapFloorplanTabId>('dispatch');
+  const [sapRibbonCollapsed, setSapRibbonCollapsed] = useState(false);
+  const [excelFocusedCell, setExcelFocusedCell] = useState<ExcelFocusedCellInfo>({
+    ref: 'A1',
+    label: '',
+    value: '',
+  });
+  const [excelSheetLayout, setExcelSheetLayout] = useState<ExcelSheetLayoutPrefs>(() =>
+    loadExcelSheetLayout()
+  );
+  const [excelTableColWidths, setExcelTableColWidths] = useState<ExcelTableColWidthMap>(() =>
+    loadExcelTableColWidths()
+  );
+  const [tableBoxHeights, setTableBoxHeights] = useState<TableBoxHeightMap>(() =>
+    loadTableBoxHeights()
+  );
+  const [defaultBoxMaxHeightPx, setDefaultBoxMaxHeightPx] = useState<number>(0);
+  const [flexToolbarOpen, setFlexToolbarOpen] = useState<boolean>(() => loadFlexToolbarOpen());
+  const handleToggleFlexToolbar = useCallback(() => {
+    setFlexToolbarOpen((prev) => {
+      const next = !prev;
+      saveFlexToolbarOpen(next);
+      return next;
+    });
+  }, []);
+  const handleChangeExcelSheetLayout = useCallback((next: ExcelSheetLayoutPrefs) => {
+    setExcelSheetLayout(next);
+    saveExcelSheetLayout(next);
+  }, []);
+  const handleChangeExcelTableColWidths = useCallback((next: ExcelTableColWidthMap) => {
+    setExcelTableColWidths(next);
+    saveExcelTableColWidths(next);
+  }, []);
+  const handleChangeTableBoxHeights = useCallback((next: TableBoxHeightMap) => {
+    setTableBoxHeights(next);
+    saveTableBoxHeights(next);
+  }, []);
+  const handleResetExcelGridSizing = useCallback(() => {
+    setExcelSheetLayout(DEFAULT_EXCEL_SHEET_LAYOUT);
+    saveExcelSheetLayout(DEFAULT_EXCEL_SHEET_LAYOUT);
+    setDefaultBoxMaxHeightPx(0);
+    setExcelTableColWidths((prev) => {
+      const next: ExcelTableColWidthMap = {};
+      Object.keys(prev).forEach((k) => {
+        if (!k.startsWith(`${activeTab}::`)) next[k] = prev[k];
+      });
+      saveExcelTableColWidths(next);
+      return next;
+    });
+    setTableBoxHeights((prev) => {
+      const next: TableBoxHeightMap = {};
+      Object.keys(prev).forEach((k) => {
+        if (!k.startsWith(`${activeTab}::`)) next[k] = prev[k];
+      });
+      saveTableBoxHeights(next);
+      return next;
+    });
+  }, [activeTab]);
+  const toggleExcelWorkspaceMode = useCallback(() => {
+    setExcelWorkspaceMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', next ? '1' : '0');
+        if (next) {
+          localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '0');
+        }
+      } catch {
+        // ignore storage error
+      }
+      if (next) {
+        setSapWorkspaceMode(false);
+      }
+      return next;
+    });
+  }, []);
+  const toggleSapWorkspaceMode = useCallback(() => {
+    setSapWorkspaceMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', next ? '1' : '0');
+        if (next) {
+          localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '0');
+        }
+      } catch {
+        // ignore storage error
+      }
+      if (next) {
+        setExcelWorkspaceMode(false);
+      }
+      return next;
+    });
+  }, []);
+  const activateSapWorkspaceMode = useCallback(() => {
+    setSapWorkspaceMode(true);
+    setExcelWorkspaceMode(false);
+    try {
+      localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '1');
+      localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '0');
+    } catch {
+      // ignore storage error
+    }
+  }, []);
   const [pinnedTabs, setPinnedTabs] = useState<SheetTabId[]>(() => {
     const fallback: SheetTabId[] = [
       'quick_input',
       'route_planner',
       'fg_pipeline',
       'demand_view',
+      'ops_radar',
+      'vl06o_reco',
+      'freight_ledger',
       'master_sheet',
       'sap_punch',
       'demand_archive',
@@ -837,7 +1161,18 @@ export function App() {
       const clean = parsed.filter(
         (id): id is SheetTabId => typeof id === 'string' && validIds.has(id as SheetTabId)
       );
-      return clean.length > 0 ? clean.slice(0, 8) : fallback;
+      if (clean.length === 0) return fallback;
+      const migratedKey = 'gaadidispatch_v22_ops_radar_pin_added';
+      if (!localStorage.getItem(migratedKey)) {
+        localStorage.setItem(migratedKey, '1');
+        if (!clean.includes('ops_radar')) {
+          const insertAt = Math.min(4, clean.length);
+          const withRadar = [...clean];
+          withRadar.splice(insertAt, 0, 'ops_radar');
+          return withRadar.slice(0, 12);
+        }
+      }
+      return clean.slice(0, 12);
     } catch {
       return fallback;
     }
@@ -850,6 +1185,36 @@ export function App() {
       // Ignore storage error
     }
   }, [pinnedTabs]);
+
+  const orderedNavItems = useMemo(() => {
+    const byId = new Map(SHEET_NAV_ITEMS.map((item) => [item.id, item]));
+    const seen = new Set<string>();
+    const out: typeof SHEET_NAV_ITEMS = [];
+    for (const rawId of displaySize.tabOrder || []) {
+      const item = byId.get(rawId as SheetTabId);
+      if (item && !seen.has(item.id)) {
+        seen.add(item.id);
+        out.push(item);
+      }
+    }
+    for (const item of SHEET_NAV_ITEMS) {
+      if (!seen.has(item.id)) {
+        seen.add(item.id);
+        out.push(item);
+      }
+    }
+    return out;
+  }, [displaySize.tabOrder]);
+
+  const visibleOrderedNavItems = useMemo(() => {
+    const hidden = new Set(displaySize.hiddenTabs || []);
+    const roleAllowed = showAllDeskTabs ? null : ROLE_PRESET_TABS[userRolePreset];
+    return orderedNavItems.filter((item) => {
+      if (item.id === activeTab) return true;
+      if (roleAllowed && !roleAllowed.includes(item.id)) return false;
+      return item.id === 'quick_input' || !hidden.has(item.id);
+    });
+  }, [orderedNavItems, displaySize.hiddenTabs, activeTab, userRolePreset, showAllDeskTabs]);
 
   useEffect(() => {
     if (!themeSchedule.enabled) return;
@@ -866,22 +1231,68 @@ export function App() {
   }, [themeSchedule]);
 
   useEffect(() => {
-    applyThemeToDocument(appThemeId, tableDensity, displaySize);
-  }, [appThemeId, tableDensity, displaySize]);
+    const effectiveTheme =
+      excelWorkspaceMode && getThemeDefinition(appThemeId).isDark
+        ? 'excel_office'
+        : sapWorkspaceMode && getThemeDefinition(appThemeId).isDark
+        ? 'sap_horizon'
+        : appThemeId;
+    const effectiveDensity = excelWorkspaceMode ? 'compact' : tableDensity;
+    applyThemeToDocument(effectiveTheme, effectiveDensity, displaySize);
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-excel-mode', excelWorkspaceMode ? '1' : '0');
+      document.documentElement.setAttribute('data-sap-mode', sapWorkspaceMode ? '1' : '0');
+    }
+  }, [appThemeId, tableDensity, displaySize, excelWorkspaceMode, sapWorkspaceMode]);
 
   useEffect(() => {
-    if (!showSizePopover && !showUndoPopover) return;
+    if (
+      !showSizePopover &&
+      !showUndoPopover &&
+      !showCustomizeTabsPopover &&
+      !showMobileToolsPopover &&
+      !showDesktopToolsPopover
+    ) {
+      return;
+    }
     const onOutside = (ev: MouseEvent) => {
       if (showSizePopover && sizePopoverRef.current && !sizePopoverRef.current.contains(ev.target as Node)) {
         setShowSizePopover(false);
       }
+      if (
+        showCustomizeTabsPopover &&
+        customizeTabsPopoverRef.current &&
+        !customizeTabsPopoverRef.current.contains(ev.target as Node)
+      ) {
+        setShowCustomizeTabsPopover(false);
+      }
       if (showUndoPopover && undoPopoverRef.current && !undoPopoverRef.current.contains(ev.target as Node)) {
         setShowUndoPopover(false);
+      }
+      if (
+        showMobileToolsPopover &&
+        mobileToolsPopoverRef.current &&
+        !mobileToolsPopoverRef.current.contains(ev.target as Node)
+      ) {
+        setShowMobileToolsPopover(false);
+      }
+      if (
+        showDesktopToolsPopover &&
+        desktopToolsPopoverRef.current &&
+        !desktopToolsPopoverRef.current.contains(ev.target as Node)
+      ) {
+        setShowDesktopToolsPopover(false);
       }
     };
     window.addEventListener('mousedown', onOutside);
     return () => window.removeEventListener('mousedown', onOutside);
-  }, [showSizePopover, showUndoPopover]);
+  }, [
+    showSizePopover,
+    showUndoPopover,
+    showCustomizeTabsPopover,
+    showMobileToolsPopover,
+    showDesktopToolsPopover,
+  ]);
 
   // Core workbook state persisted in localStorage
   const [cleanedData, setCleanedData] = useState<CleanedOrderRow[]>(() => {
@@ -924,9 +1335,25 @@ export function App() {
       DEFAULT_WORKSPACE_OPS_CONFIG
     );
     const mirror = loadBrandingLocalMirror();
+    let localCutoffIso = '';
+    try {
+      localCutoffIso = localStorage.getItem(FG_BASELINE_AT_KEY) || '';
+    } catch {
+      // ignore storage read errors
+    }
+    const storedMs = Date.parse(stored.fgBaselineAt || '') || 0;
+    const localMs = Date.parse(localCutoffIso || '') || 0;
+    const resolvedBaselineAt =
+      localCutoffIso && localMs >= storedMs ? localCutoffIso : stored.fgBaselineAt || '';
+    const resolvedOpeningAt =
+      localCutoffIso && localMs >= (Date.parse(stored.openingFgSnapshotAt || '') || 0)
+        ? localCutoffIso
+        : stored.openingFgSnapshotAt || resolvedBaselineAt;
     return {
       ...createEmptyWorkspaceOpsConfig(),
       ...stored,
+      fgBaselineAt: resolvedBaselineAt,
+      openingFgSnapshotAt: resolvedOpeningAt,
       branding: stored.branding || mirror || undefined,
       customBuilder: normalizeCustomBuilderConfig(stored.customBuilder),
     };
@@ -937,6 +1364,12 @@ export function App() {
   const [fgDiff, setFgDiff] = useState<FgDiffSummary | null>(() =>
     readStorage<FgDiffSummary | null>(STORAGE_KEYS.fgDiff, null)
   );
+  const [lastSapRecoSnapshot, setLastSapRecoSnapshot] =
+    useState<PersistedSapBillingRecoSnapshot | null>(() =>
+      readStorage<PersistedSapBillingRecoSnapshot | null>(STORAGE_KEYS.lastSapReco, null)
+    );
+  const lastSapRecoSnapshotRef = useRef<PersistedSapBillingRecoSnapshot | null>(lastSapRecoSnapshot);
+  lastSapRecoSnapshotRef.current = lastSapRecoSnapshot;
   const [pendingBatches, setPendingBatches] = useState<PendingUploadBatch[]>(() =>
     readStorage<PendingUploadBatch[]>(STORAGE_KEYS.pendingBatches, [])
   );
@@ -984,6 +1417,177 @@ export function App() {
     () => buildEffectiveFgStock(fgStock, opsConfig.productionReceipts),
     [fgStock, opsConfig.productionReceipts]
   );
+
+  // Daily Dispatch Audit & Sanity Check issues (Zero Freight, Over-Rate, Pending POD, Kanta Variance, Negative FG, Vehicle Docs, Overdue 3+d)
+  const dailyAuditIssues = useMemo(
+    () =>
+      buildDailyDispatchAudit({
+        archive,
+        cleanedData,
+        fgStock,
+        demandMeta,
+        opsConfig,
+        fgDeductionMode,
+        defaultBagWeightKg,
+      }),
+    [archive, cleanedData, fgStock, demandMeta, opsConfig, fgDeductionMode, defaultBagWeightKg]
+  );
+
+  // IndexedDB large-blob hydration & automatic localStorage bloat offload on initial boot
+  useEffect(() => {
+    let active = true;
+    void (async () => {
+      try {
+        const idbBackups = await idbGetJson<ArchiveBackupSnapshot[]>('backups_v1');
+        if (
+          active &&
+          Array.isArray(idbBackups) &&
+          idbBackups.length > backupsRef.current.length
+        ) {
+          setBackups(idbBackups);
+        } else if (backupsRef.current.length > 0 && (!Array.isArray(idbBackups) || idbBackups.length === 0)) {
+          await idbSetJson('backups_v1', backupsRef.current);
+        }
+
+        const idbReco = await idbGetJson<PersistedSapBillingRecoSnapshot | null>('last_sap_reco_v1');
+        if (active && idbReco && !lastSapRecoSnapshotRef.current) {
+          setLastSapRecoSnapshot(idbReco);
+        } else if (lastSapRecoSnapshotRef.current && !idbReco) {
+          await idbSetJson('last_sap_reco_v1', lastSapRecoSnapshotRef.current);
+        }
+
+        // If localStorage had overflowed earlier, recover cleanedData / archive from IndexedDB fallback
+        const idbCleaned = await idbGetJson<CleanedOrderRow[]>('cleaned_v1');
+        if (active && Array.isArray(idbCleaned) && idbCleaned.length > cleanedRef.current.length && cleanedRef.current.length === 0) {
+          setCleanedData(assignSalesOrderLineItems(idbCleaned));
+        }
+        const idbArchive = await idbGetJson<ArchiveRecord[]>('archive_v1');
+        if (active && Array.isArray(idbArchive) && idbArchive.length > archiveRef.current.length && archiveRef.current.length === 0) {
+          setArchive(idbArchive);
+        }
+
+        // Hydrate FG Deduction Mode & FG Cutoff Baseline from IndexedDB so full localStorage never resets them on refresh
+        try {
+          const idbFgMode = await idbGetJson<{ mode?: FgDeductionMode; ts?: number }>(
+            'fg_deduction_mode_pref_v1'
+          );
+          let lsFgModeRaw: string | null = null;
+          let lsFgModeTs = 0;
+          try {
+            lsFgModeRaw = localStorage.getItem(STORAGE_KEYS.fgDeductionMode);
+            lsFgModeTs = Number(localStorage.getItem(FG_DEDUCTION_MODE_TS_KEY) || '0') || 0;
+          } catch {
+            // ignore
+          }
+          const modeVal = idbFgMode?.mode;
+          const idbModeTs = typeof idbFgMode?.ts === 'number' ? idbFgMode.ts : 0;
+          if (
+            active &&
+            (modeVal === 'UNPUNCHED' || modeVal === 'ALL_ARCHIVE' || modeVal === 'NONE') &&
+            (!lsFgModeRaw || idbModeTs > lsFgModeTs)
+          ) {
+            setFgDeductionMode(modeVal);
+          }
+        } catch {
+          // ignore IDB fg mode read errors
+        }
+
+        try {
+          const idbBaseline = await idbGetJson<{ fgBaselineAt?: string; ts?: number }>(
+            'fg_baseline_pref_v1'
+          );
+          let lsBaseTs = 0;
+          try {
+            lsBaseTs = Number(localStorage.getItem(FG_BASELINE_TS_KEY) || '0') || 0;
+          } catch {
+            // ignore
+          }
+          const idbBaseIso = typeof idbBaseline?.fgBaselineAt === 'string' ? idbBaseline.fgBaselineAt : '';
+          const idbBaseTs = typeof idbBaseline?.ts === 'number' ? idbBaseline.ts : 0;
+          const currentBaseMs = Date.parse(opsConfigRef.current.fgBaselineAt || '') || 0;
+          const idbBaseMs = Date.parse(idbBaseIso || '') || 0;
+          if (
+            active &&
+            idbBaseIso &&
+            (idbBaseTs > lsBaseTs || idbBaseMs > currentBaseMs)
+          ) {
+            setOpsConfig((prev) => {
+              const prevMs = Date.parse(prev.fgBaselineAt || '') || 0;
+              if (prevMs >= idbBaseMs && idbBaseTs <= lsBaseTs) return prev;
+              return {
+                ...prev,
+                fgBaselineAt: idbBaseIso,
+                openingFgSnapshotAt:
+                  (Date.parse(prev.openingFgSnapshotAt || '') || 0) >= idbBaseMs
+                    ? prev.openingFgSnapshotAt
+                    : idbBaseIso,
+              };
+            });
+          }
+        } catch {
+          // ignore IDB baseline read errors
+        }
+
+        try {
+          const idbAfterCreate = await idbGetJson<{ mode?: 'open_demand' | 'stay_draft'; ts?: number }>(
+            'main_qi_after_create_v1'
+          );
+          let lsAfterRaw: string | null = null;
+          let lsAfterTs = 0;
+          try {
+            lsAfterRaw = localStorage.getItem('gd_main_qi_after_create_v1');
+            lsAfterTs = Number(localStorage.getItem('gd_main_qi_after_create_ts_v1') || '0') || 0;
+          } catch {
+            // ignore
+          }
+          const savedMode = idbAfterCreate?.mode;
+          const idbAfterTs = typeof idbAfterCreate?.ts === 'number' ? idbAfterCreate.ts : 0;
+          if (
+            active &&
+            (savedMode === 'open_demand' || savedMode === 'stay_draft') &&
+            idbAfterTs > mainQuickAfterCreateTsRef.current &&
+            (!lsAfterRaw || idbAfterTs > lsAfterTs)
+          ) {
+            mainQuickAfterCreateActionRef.current = savedMode;
+            mainQuickAfterCreateTsRef.current = idbAfterTs;
+            setMainQuickAfterCreateAction(savedMode);
+            setRapidNextTruckMode(savedMode === 'stay_draft');
+          } else if (
+            mainQuickAfterCreateTsRef.current > idbAfterTs &&
+            (lsAfterRaw === 'open_demand' || lsAfterRaw === 'stay_draft')
+          ) {
+            await idbSetJson('main_qi_after_create_v1', {
+              mode: lsAfterRaw,
+              ts: lsAfterTs || Date.now(),
+            });
+          }
+        } catch {
+          // ignore IDB main_qi_after_create read errors
+        }
+
+        // Free bloated duplicate copies in localStorage once safely persisted in IndexedDB
+        try {
+          const rawBk = localStorage.getItem(STORAGE_KEYS.backups);
+          if (rawBk && rawBk.length > 350000) {
+            const ok = await idbSetJson('backups_v1', backupsRef.current.length > 0 ? backupsRef.current : JSON.parse(rawBk));
+            if (ok) localStorage.removeItem(STORAGE_KEYS.backups);
+          }
+          const rawReco = localStorage.getItem(STORAGE_KEYS.lastSapReco);
+          if (rawReco && rawReco.length > 300000) {
+            const ok = await idbSetJson('last_sap_reco_v1', lastSapRecoSnapshotRef.current || JSON.parse(rawReco));
+            if (ok) localStorage.removeItem(STORAGE_KEYS.lastSapReco);
+          }
+        } catch {
+          // Ignore cleanup errors
+        }
+      } catch {
+        // ignore IndexedDB fallback errors
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const activeBranding = useMemo(() => resolveBrandingConfig(opsConfig), [opsConfig]);
   const appBrandTitle = activeBranding.appName;
@@ -1122,6 +1726,11 @@ export function App() {
   const [planMode, setPlanMode] = useState<QuickPlanMode>('ALL');
   const [quickPosCode, setQuickPosCode] = useState('');
   const [selectedOrderDates, setSelectedOrderDates] = useState<string[]>([]);
+  const [tokenOrderDates, setTokenOrderDates] = useState<Record<string, string[]>>({});
+  const [quickDemandDate, setQuickDemandDate] = useState<string>('');
+  const [preDemandOverrides, setPreDemandOverrides] = useState<
+    Record<string, PreDemandLineOverride>
+  >({});
   const [defaultQuickFreightMode, setDefaultQuickFreightMode] = useState<
     '' | 'FIXED' | 'PER_BAG' | 'PER_MT'
   >(() => loadDefaultQuickFreightMode());
@@ -1152,10 +1761,232 @@ export function App() {
   const [restoredAutoDraftAt, setRestoredAutoDraftAt] = useState<string | null>(null);
   const autoDraftHydratedRef = useRef(false);
 
-  // A. Auto-Draft restore on initial load
+  // Parallel Multi-Gaadi Draft Slots (up to 4 simultaneous truck drafts)
+  type TruckDraftSlot = {
+    id: string;
+    label: string;
+    vehicleNo: string;
+    rawParties: string;
+    routeFilter: string;
+    planMode: QuickPlanMode;
+    posCode: string;
+    selectedOrderDates: string[];
+    tokenOrderDates: Record<string, string[]>;
+    quickDemandDate: string;
+    preDemandOverrides: Record<string, PreDemandLineOverride>;
+    quickFreightMode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
+    quickFreightRate: string;
+  };
+  const DRAFT_SLOTS_STORAGE_KEY = 'gd_truck_draft_slots_v1';
+  const makeEmptyDraftSlot = (idx: number, defaultFreight: '' | 'FIXED' | 'PER_BAG' | 'PER_MT'): TruckDraftSlot => ({
+    id: `draft_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 6)}`,
+    label: `Draft ${idx}`,
+    vehicleNo: '',
+    rawParties: '',
+    routeFilter: '',
+    planMode: 'ALL',
+    posCode: '',
+    selectedOrderDates: [],
+    tokenOrderDates: {},
+    quickDemandDate: '',
+    preDemandOverrides: {},
+    quickFreightMode: defaultFreight,
+    quickFreightRate: '',
+  });
+  const [{ initialSlots, initialActiveSlotId }] = useState(() => {
+    const defFreight = loadDefaultQuickFreightMode();
+    try {
+      const raw = localStorage.getItem(DRAFT_SLOTS_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as {
+          slots?: TruckDraftSlot[];
+          activeId?: string;
+        };
+        if (Array.isArray(parsed.slots) && parsed.slots.length > 0) {
+          const validSlots = parsed.slots.slice(0, 4).map((s, idx) => ({
+            id: s.id || `draft_init_${idx + 1}`,
+            label: s.label || `Draft ${idx + 1}`,
+            vehicleNo: s.vehicleNo || '',
+            rawParties: s.rawParties || '',
+            routeFilter: s.routeFilter || '',
+            planMode: s.planMode || 'ALL',
+            posCode: s.posCode || '',
+            selectedOrderDates: Array.isArray(s.selectedOrderDates) ? s.selectedOrderDates : [],
+            tokenOrderDates:
+              s.tokenOrderDates && typeof s.tokenOrderDates === 'object' ? s.tokenOrderDates : {},
+            quickDemandDate: typeof s.quickDemandDate === 'string' ? s.quickDemandDate : '',
+            preDemandOverrides:
+              s.preDemandOverrides && typeof s.preDemandOverrides === 'object'
+                ? s.preDemandOverrides
+                : {},
+            quickFreightMode: s.quickFreightMode ?? defFreight,
+            quickFreightRate: s.quickFreightRate || '',
+          }));
+          const activeExists = validSlots.some((s) => s.id === parsed.activeId);
+          return {
+            initialSlots: validSlots,
+            initialActiveSlotId: activeExists ? parsed.activeId! : validSlots[0].id,
+          };
+        }
+      }
+    } catch {
+      // ignore storage errors
+    }
+    const s1: TruckDraftSlot = { ...makeEmptyDraftSlot(1, defFreight), id: 'draft_slot_1', label: 'Draft 1' };
+    const s2: TruckDraftSlot = { ...makeEmptyDraftSlot(2, defFreight), id: 'draft_slot_2', label: 'Draft 2' };
+    return { initialSlots: [s1, s2], initialActiveSlotId: s1.id };
+  });
+  const [draftSlots, setDraftSlots] = useState<TruckDraftSlot[]>(initialSlots);
+  const [activeDraftSlotId, setActiveDraftSlotId] = useState<string>(initialActiveSlotId);
+  const draftSlotsRef = useRef<TruckDraftSlot[]>(draftSlots);
+  draftSlotsRef.current = draftSlots;
+  const activeDraftSlotIdRef = useRef<string>(activeDraftSlotId);
+  activeDraftSlotIdRef.current = activeDraftSlotId;
+
+  const applyDraftSlotToForm = useCallback((slot: TruckDraftSlot) => {
+    setVehicleNo(slot.vehicleNo || '');
+    setRawParties(slot.rawParties || '');
+    setRouteFilter(slot.routeFilter || '');
+    setPlanMode(slot.planMode || 'ALL');
+    setQuickPosCode(slot.posCode || '');
+    setSelectedOrderDates(Array.isArray(slot.selectedOrderDates) ? slot.selectedOrderDates : []);
+    setTokenOrderDates(
+      slot.tokenOrderDates && typeof slot.tokenOrderDates === 'object' ? slot.tokenOrderDates : {}
+    );
+    setQuickDemandDate(typeof slot.quickDemandDate === 'string' ? slot.quickDemandDate : '');
+    setPreDemandOverrides(
+      slot.preDemandOverrides && typeof slot.preDemandOverrides === 'object'
+        ? slot.preDemandOverrides
+        : {}
+    );
+    setQuickFreightMode(slot.quickFreightMode || loadDefaultQuickFreightMode());
+    setQuickFreightRate(slot.quickFreightRate || '');
+    setLastUnmatchedTokens([]);
+  }, []);
+
+  const persistDraftSlotsNow = useCallback((nextSlots: TruckDraftSlot[], nextActiveId: string) => {
+    try {
+      localStorage.setItem(
+        DRAFT_SLOTS_STORAGE_KEY,
+        JSON.stringify({ slots: nextSlots, activeId: nextActiveId })
+      );
+    } catch {
+      // ignore quota errors
+    }
+  }, []);
+
+  const mergeActiveFormIntoSlots = useCallback(
+    (slots: TruckDraftSlot[], activeId: string): TruckDraftSlot[] =>
+      slots.map((s) =>
+        s.id === activeId
+          ? {
+              ...s,
+              vehicleNo,
+              rawParties,
+              routeFilter,
+              planMode,
+              posCode: quickPosCode,
+              selectedOrderDates,
+              tokenOrderDates,
+              quickDemandDate,
+              preDemandOverrides,
+              quickFreightMode,
+              quickFreightRate,
+            }
+          : s
+      ),
+    [
+      vehicleNo,
+      rawParties,
+      routeFilter,
+      planMode,
+      quickPosCode,
+      selectedOrderDates,
+      tokenOrderDates,
+      quickDemandDate,
+      preDemandOverrides,
+      quickFreightMode,
+      quickFreightRate,
+    ]
+  );
+
+  const handleSwitchDraftTab = useCallback(
+    (targetId: string) => {
+      if (targetId === activeDraftSlotIdRef.current) return;
+      const updated = mergeActiveFormIntoSlots(draftSlotsRef.current, activeDraftSlotIdRef.current);
+      const target = updated.find((s) => s.id === targetId);
+      if (!target) return;
+      setDraftSlots(updated);
+      setActiveDraftSlotId(targetId);
+      persistDraftSlotsNow(updated, targetId);
+      applyDraftSlotToForm(target);
+      requestAnimationFrame(() => {
+        window.dispatchEvent(
+          new CustomEvent('gd-quickinput-action', { detail: { action: 'focus-vehicle' } })
+        );
+      });
+    },
+    [mergeActiveFormIntoSlots, persistDraftSlotsNow, applyDraftSlotToForm]
+  );
+
+  const handleAddDraftTab = useCallback(() => {
+    const updated = mergeActiveFormIntoSlots(draftSlotsRef.current, activeDraftSlotIdRef.current);
+    if (updated.length >= 4) return;
+    const nextNum = updated.length + 1;
+    const newSlot = makeEmptyDraftSlot(nextNum, defaultQuickFreightMode);
+    const nextSlots = [...updated, newSlot];
+    setDraftSlots(nextSlots);
+    setActiveDraftSlotId(newSlot.id);
+    persistDraftSlotsNow(nextSlots, newSlot.id);
+    applyDraftSlotToForm(newSlot);
+    requestAnimationFrame(() => {
+      window.dispatchEvent(
+        new CustomEvent('gd-quickinput-action', { detail: { action: 'focus-vehicle' } })
+      );
+    });
+  }, [
+    mergeActiveFormIntoSlots,
+    defaultQuickFreightMode,
+    persistDraftSlotsNow,
+    applyDraftSlotToForm,
+  ]);
+
+  const handleCloseDraftTab = useCallback(
+    (targetId: string) => {
+      const updated = mergeActiveFormIntoSlots(draftSlotsRef.current, activeDraftSlotIdRef.current);
+      if (updated.length <= 1) return;
+      const remaining = updated
+        .filter((s) => s.id !== targetId)
+        .map((s, idx) => ({ ...s, label: `Draft ${idx + 1}` }));
+      let nextActiveId = activeDraftSlotIdRef.current;
+      if (targetId === nextActiveId) {
+        nextActiveId = remaining[0].id;
+        applyDraftSlotToForm(remaining[0]);
+      }
+      setDraftSlots(remaining);
+      setActiveDraftSlotId(nextActiveId);
+      persistDraftSlotsNow(remaining, nextActiveId);
+    },
+    [mergeActiveFormIntoSlots, applyDraftSlotToForm, persistDraftSlotsNow]
+  );
+
+  // A. Auto-Draft & Active Slot restore on initial load
   useEffect(() => {
     if (autoDraftHydratedRef.current) return;
     autoDraftHydratedRef.current = true;
+    const activeSlot = draftSlotsRef.current.find((s) => s.id === activeDraftSlotIdRef.current);
+    if (
+      activeSlot &&
+      (activeSlot.vehicleNo ||
+        activeSlot.rawParties ||
+        activeSlot.posCode ||
+        Object.keys(activeSlot.preDemandOverrides || {}).length > 0)
+    ) {
+      if (!vehicleNo && !rawParties && !quickPosCode && !quickFreightRate) {
+        applyDraftSlotToForm(activeSlot);
+      }
+      return;
+    }
     const draft = loadQuickInputAutoDraft();
     if (!draft) return;
     if (!vehicleNo && !rawParties && !quickPosCode && !quickFreightRate) {
@@ -1165,6 +1996,12 @@ export function App() {
       setPlanMode(draft.planMode || 'ALL');
       setQuickPosCode(draft.posCode || '');
       setSelectedOrderDates(Array.isArray(draft.selectedOrderDates) ? draft.selectedOrderDates : []);
+      setTokenOrderDates(
+        draft.tokenOrderDates && typeof draft.tokenOrderDates === 'object'
+          ? draft.tokenOrderDates
+          : {}
+      );
+      setQuickDemandDate(typeof draft.quickDemandDate === 'string' ? draft.quickDemandDate : '');
       setQuickFreightMode(draft.quickFreightMode || loadDefaultQuickFreightMode());
       setQuickFreightRate(draft.quickFreightRate || '');
       setRestoredAutoDraftAt(draft.savedAtIso);
@@ -1172,7 +2009,7 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // A. Debounced Quick Input Auto-Draft save
+  // A. Debounced Quick Input Auto-Draft + Active Draft Slot save
   useEffect(() => {
     if (!autoDraftHydratedRef.current) return;
     const timer = window.setTimeout(() => {
@@ -1183,10 +2020,15 @@ export function App() {
         planMode,
         posCode: quickPosCode,
         selectedOrderDates,
+        tokenOrderDates,
+        quickDemandDate,
         quickFreightMode,
         quickFreightRate,
         savedAtIso: new Date().toISOString(),
       });
+      const updated = mergeActiveFormIntoSlots(draftSlotsRef.current, activeDraftSlotIdRef.current);
+      setDraftSlots(updated);
+      persistDraftSlotsNow(updated, activeDraftSlotIdRef.current);
     }, 350);
     return () => window.clearTimeout(timer);
   }, [
@@ -1196,8 +2038,13 @@ export function App() {
     planMode,
     quickPosCode,
     selectedOrderDates,
+    tokenOrderDates,
+    quickDemandDate,
+    preDemandOverrides,
     quickFreightMode,
     quickFreightRate,
+    mergeActiveFormIntoSlots,
+    persistDraftSlotsNow,
   ]);
 
   // Active Demand_View matrix & dirty state
@@ -1239,12 +2086,31 @@ export function App() {
   const [demandHideClasses, setDemandHideClasses] = useState<string>(() =>
     buildDemandHideClassNames(loadDemandPrintSettings())
   );
+  const [demandBwPrint, setDemandBwPrint] = useState<boolean>(
+    () => loadDemandPrintSettings().bwHighContrast
+  );
   useEffect(() => {
-    const syncHideClasses = () =>
-      setDemandHideClasses(buildDemandHideClassNames(loadDemandPrintSettings()));
+    const syncHideClasses = () => {
+      const nextSettings = loadDemandPrintSettings();
+      setDemandHideClasses(buildDemandHideClassNames(nextSettings));
+      setDemandBwPrint(nextSettings.bwHighContrast);
+    };
     window.addEventListener(DEMAND_PRINT_SETTINGS_EVENT, syncHideClasses);
     return () => window.removeEventListener(DEMAND_PRINT_SETTINGS_EVENT, syncHideClasses);
   }, []);
+
+  const handleToggleDemandPrintColour = () => {
+    const cur = loadDemandPrintSettings();
+    const updated = { ...cur, bwHighContrast: !cur.bwHighContrast };
+    try {
+      localStorage.setItem(DEMAND_PRINT_SETTINGS_STORAGE_KEY, JSON.stringify(updated));
+    } catch {
+      // ignore storage errors
+    }
+    setDemandHideClasses(buildDemandHideClassNames(updated));
+    setDemandBwPrint(updated.bwHighContrast);
+    window.dispatchEvent(new Event(DEMAND_PRINT_SETTINGS_EVENT));
+  };
   const [hasUnsavedEdits, setHasUnsavedEdits] = useState(false);
   const hasUnsavedEditsRef = useRef<boolean>(hasUnsavedEdits);
   hasUnsavedEditsRef.current = hasUnsavedEdits;
@@ -1297,26 +2163,190 @@ export function App() {
   const [markObdDefaultId, setMarkObdDefaultId] = useState<string | null>(null);
   const [deleteDefaultId, setDeleteDefaultId] = useState<string | null>(null);
   const [showBackupModal, setShowBackupModal] = useState(false);
+  const [inspectBackupId, setInspectBackupId] = useState<string | null>(null);
+  const [ephemeralPeekBackup, setEphemeralPeekBackup] = useState<ArchiveBackupSnapshot | null>(null);
   const [showExcelMacroModal, setShowExcelMacroModal] = useState(false);
   const [showManualExcelModal, setShowManualExcelModal] = useState(false);
+  const [showPasteVa05Modal, setShowPasteVa05Modal] = useState(false);
   const [opsHubInitialSubTab, setOpsHubInitialSubTab] = useState<OpsHubSubTab>('fg_pipeline');
   const [showReverseLoadingModal, setShowReverseLoadingModal] = useState(false);
   const [showA5ChallanModal, setShowA5ChallanModal] = useState(false);
+  const [showDeliverySlipsModal, setShowDeliverySlipsModal] = useState(false);
   const [showBatchChallanModal, setShowBatchChallanModal] = useState(false);
   const [showDowngradeModal, setShowDowngradeModal] = useState(false);
   const [showBorrowModal, setShowBorrowModal] = useState(false);
   const [showBulkObdModal, setShowBulkObdModal] = useState(false);
   const [showWhatsAppParserModal, setShowWhatsAppParserModal] = useState(false);
+  const [showHardCopyScannerModal, setShowHardCopyScannerModal] = useState(false);
+  const [rapidNextTruckMode, setRapidNextTruckMode] = useState<boolean>(() => {
+    try {
+      const savedMode = localStorage.getItem('gd_main_qi_after_create_v1');
+      if (savedMode === 'open_demand') return false;
+      if (savedMode === 'stay_draft') return true;
+      return localStorage.getItem('gd_rapid_next_truck_mode') === 'true';
+    } catch {
+      return false;
+    }
+  });
+  const [mainQuickAfterCreateAction, setMainQuickAfterCreateAction] = useState<'open_demand' | 'stay_draft'>(() => {
+    try {
+      const saved = localStorage.getItem('gd_main_qi_after_create_v1');
+      if (saved === 'open_demand' || saved === 'stay_draft') return saved;
+      return localStorage.getItem('gd_rapid_next_truck_mode') === 'true' ? 'stay_draft' : 'open_demand';
+    } catch {
+      return 'open_demand';
+    }
+  });
+  const mainQuickAfterCreateActionRef = useRef<'open_demand' | 'stay_draft'>(mainQuickAfterCreateAction);
+  mainQuickAfterCreateActionRef.current = mainQuickAfterCreateAction;
+  const mainQuickAfterCreateTsRef = useRef<number>((() => {
+    try {
+      return Number(localStorage.getItem('gd_main_qi_after_create_ts_v1') || '0') || 0;
+    } catch {
+      return 0;
+    }
+  })());
+  const persistMainQuickAfterCreatePref = useCallback(
+    (mode: 'open_demand' | 'stay_draft') => {
+      const ts = Date.now();
+      mainQuickAfterCreateActionRef.current = mode;
+      mainQuickAfterCreateTsRef.current = ts;
+      try {
+        localStorage.setItem('gd_main_qi_after_create_v1', mode);
+        localStorage.setItem('gd_main_qi_after_create_ts_v1', String(ts));
+        localStorage.setItem('gd_rapid_next_truck_mode', String(mode === 'stay_draft'));
+      } catch {
+        // Ignore storage quota errors; IndexedDB write below still persists
+      }
+      void idbSetJson('main_qi_after_create_v1', { mode, ts });
+    },
+    []
+  );
+  const handleChangeMainQuickAfterCreateAction = useCallback(
+    (mode: 'open_demand' | 'stay_draft') => {
+      setMainQuickAfterCreateAction(mode);
+      setRapidNextTruckMode(mode === 'stay_draft');
+      persistMainQuickAfterCreatePref(mode);
+    },
+    [persistMainQuickAfterCreatePref]
+  );
+  const handleToggleRapidNextTruckMode = useCallback(() => {
+    const nextMode: 'open_demand' | 'stay_draft' =
+      mainQuickAfterCreateActionRef.current === 'stay_draft' ? 'open_demand' : 'stay_draft';
+    setRapidNextTruckMode(nextMode === 'stay_draft');
+    setMainQuickAfterCreateAction(nextMode);
+    persistMainQuickAfterCreatePref(nextMode);
+  }, [persistMainQuickAfterCreatePref]);
+  const [lastRapidCreated, setLastRapidCreated] = useState<{
+    demandId: string;
+    vehicleNo: string;
+    colorCode: string;
+    bags: number;
+    mt: number;
+  } | null>(null);
+  const [prefillBatchPadRequest, setPrefillBatchPadRequest] = useState<{
+    nonce: number;
+    text: string;
+  } | null>(null);
   const [showSapBillingModal, setShowSapBillingModal] = useState(false);
+  const [sapBillingInitialTab, setSapBillingInitialTab] = useState<
+    'matches' | 'mismatches' | 'unmatched' | 'date_summary' | 'detailed_audit' | undefined
+  >(undefined);
+  const historicalObdNos = useMemo(() => {
+    const obds = new Set<string>();
+    for (const bkp of backups) {
+      for (const r of bkp.records) {
+        for (const tok of String(r.sapObdNo || '').split(/[,;\s]+/)) {
+          const up = tok.trim().toUpperCase();
+          if (up) obds.add(up);
+        }
+      }
+    }
+    return Array.from(obds);
+  }, [backups]);
+  const getHistoricalObdNosFromBackups = useCallback((): string[] => {
+    const obds = new Set<string>();
+    for (const bkp of backupsRef.current) {
+      for (const r of bkp.records) {
+        for (const tok of String(r.sapObdNo || '').split(/[,;\s]+/)) {
+          const up = tok.trim().toUpperCase();
+          if (up) obds.add(up);
+        }
+      }
+    }
+    return Array.from(obds);
+  }, []);
+  const combinedRecoWithBackups = useMemo(
+    () => buildCombinedRecoArchiveWithBackups(archive, backups),
+    [archive, backups]
+  );
+  const openSapBillingWithTab = useCallback(
+    (subTab?: 'matches' | 'mismatches' | 'unmatched' | 'date_summary' | 'detailed_audit') => {
+      setSapBillingInitialTab(subTab);
+      setShowSapBillingModal(false);
+      setActiveTab('vl06o_reco');
+    },
+    []
+  );
+  const [opsRadarInitialSubTab, setOpsRadarInitialSubTab] =
+    useState<OpsRadarSubTab>('boss_scorecard');
+  const openOpsRadarWithTab = useCallback((subTab: OpsRadarSubTab) => {
+    setOpsRadarInitialSubTab(subTab);
+    setShowSapBillingModal(false);
+    setActiveTab('ops_radar');
+  }, []);
   const [showSkippedOrdersModal, setShowSkippedOrdersModal] = useState(false);
   const [showEodWizard, setShowEodWizard] = useState(false);
   const [showPendingDiffModal, setShowPendingDiffModal] = useState(false);
   const [showShortcutsModal, setShowShortcutsModal] = useState(false);
   const [showUserGuideModal, setShowUserGuideModal] = useState(false);
   const [showSpotlight, setShowSpotlight] = useState(false);
+  const [spotlightTCodeHint, setSpotlightTCodeHint] = useState(false);
+  const [showQuickInputPopup, setShowQuickInputPopup] = useState(false);
+  const [quickPopupWindowMode, setQuickPopupWindowMode] = useState<
+    'normal' | 'minimized' | 'maximized'
+  >('normal');
+  const [quickPopupSessionActive, setQuickPopupSessionActive] = useState(false);
+  const showQuickInputPopupRef = useRef(showQuickInputPopup);
+  showQuickInputPopupRef.current = showQuickInputPopup;
+  const quickPopupSessionActiveRef = useRef(quickPopupSessionActive);
+  quickPopupSessionActiveRef.current = quickPopupSessionActive;
+  const openQuickInputPopup = useCallback(
+    (focusTarget: 'focus-vehicle' | 'focus-express' | 'focus-parties' = 'focus-vehicle') => {
+      setQuickPopupSessionActive(true);
+      setShowQuickInputPopup(true);
+      setQuickPopupWindowMode((prev) => (prev === 'minimized' ? 'normal' : prev));
+      if (typeof window !== 'undefined') {
+        requestAnimationFrame(() => {
+          window.dispatchEvent(
+            new CustomEvent('gd-quickinput-action', { detail: { action: focusTarget } })
+          );
+        });
+        window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent('gd-quickinput-action', { detail: { action: focusTarget } })
+          );
+        }, 60);
+      }
+    },
+    []
+  );
   const [showTruckBalancer, setShowTruckBalancer] = useState(false);
   const [partyHistoryTarget, setPartyHistoryTarget] = useState<PartyHistoryTarget | null>(null);
   const [showCalcWidget, setShowCalcWidget] = useState(false);
+  const [calcLoadRequest, setCalcLoadRequest] = useState<CalcLoadRequest | null>(null);
+  const handleOpenCalculatorForDemand = useCallback(
+    (demandId: string, vehicleNo: string) => {
+      setShowCalcWidget(true);
+      setCalcLoadRequest({
+        nonce: Date.now(),
+        mode: demandId ? 'demand' : 'vehicle',
+        demandId,
+        vehicleNo,
+      });
+    },
+    []
+  );
   const [showSapStrip, setShowSapStrip] = useState(false);
   const [showThermalModal, setShowThermalModal] = useState(false);
   const [showBrandStampModal, setShowBrandStampModal] = useState(false);
@@ -1411,6 +2441,7 @@ export function App() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const backupFileInputRef = useRef<HTMLInputElement | null>(null);
+  const readonlyPeekFileInputRef = useRef<HTMLInputElement | null>(null);
   const jsonWorkspaceInputRef = useRef<HTMLInputElement | null>(null);
   const lastQtyUndoRef = useRef<{ key: string; at: number } | null>(null);
   const storageQuotaWarnedRef = useRef(false);
@@ -1423,6 +2454,26 @@ export function App() {
       localStorage.setItem(key, serialized);
       return true;
     } catch {
+      // Auto-reclaim bulky secondary/IndexedDB-backed keys from localStorage and retry once
+      try {
+        const reclaimableKeys = [
+          STORAGE_KEYS.backups,
+          STORAGE_KEYS.lastSapReco,
+          STORAGE_KEYS.pendingDiff,
+          STORAGE_KEYS.fgDiff,
+          STORAGE_KEYS.pendingBaseline,
+        ];
+        for (const rk of reclaimableKeys) {
+          if (rk !== key) {
+            localStorage.removeItem(rk);
+          }
+        }
+        localStorage.setItem(key, serialized);
+        return true;
+      } catch {
+        // Still over quota even after reclaiming secondary caches
+      }
+
       if (!storageQuotaWarnedRef.current) {
         storageQuotaWarnedRef.current = true;
         let bytes = 0;
@@ -1440,24 +2491,30 @@ export function App() {
         pushToastRef.current(
           'warning',
           'Browser Storage Nearly Full',
-          `Browser storage (~${usageLabel}) limit par pahunch gaya hai. Daily data safe rakhne ke liye EOD Closing / Export Backup (.xlsx ya JSON) download karke purana archive clean karein.`
+          `Browser storage (~${usageLabel}) limit par pahunch gaya hai. Data IndexedDB me safe hai — lekin fast performance ke liye Export Backup (.xlsx ya JSON) download karke purana archive clean karein.`
         );
       }
       return false;
     }
   }, []);
 
-  // Debounced localStorage persistence for large arrays (keeps typing & UI crisp) + flush on close
+  // Debounced localStorage persistence for large arrays (keeps typing & UI crisp) + IndexedDB overflow safety
   useEffect(() => {
     const timer = setTimeout(() => {
-      writeStorageSafe(STORAGE_KEYS.cleaned, JSON.stringify(cleanedData));
+      const ok = writeStorageSafe(STORAGE_KEYS.cleaned, JSON.stringify(cleanedData));
+      if (!ok) {
+        void idbSetJson('cleaned_v1', cleanedData);
+      }
     }, 380);
     return () => clearTimeout(timer);
   }, [cleanedData, writeStorageSafe]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      writeStorageSafe(STORAGE_KEYS.archive, JSON.stringify(archive));
+      const ok = writeStorageSafe(STORAGE_KEYS.archive, JSON.stringify(archive));
+      if (!ok) {
+        void idbSetJson('archive_v1', archive);
+      }
     }, 380);
     return () => clearTimeout(timer);
   }, [archive, writeStorageSafe]);
@@ -1468,7 +2525,17 @@ export function App() {
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      writeStorageSafe(STORAGE_KEYS.backups, JSON.stringify(backups));
+      void idbSetJson('backups_v1', backups);
+      const serialized = JSON.stringify(backups);
+      if (serialized.length <= 350000) {
+        writeStorageSafe(STORAGE_KEYS.backups, serialized);
+      } else {
+        try {
+          localStorage.removeItem(STORAGE_KEYS.backups);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
     }, 450);
     return () => clearTimeout(timer);
   }, [backups, writeStorageSafe]);
@@ -1495,13 +2562,40 @@ export function App() {
     return () => clearTimeout(timer);
   }, [fgStock, writeStorageSafe]);
 
+  const persistFgDeductionMode = useCallback(
+    (nextMode: FgDeductionMode) => {
+      const ts = Date.now();
+      setFgDeductionMode(nextMode);
+      writeStorageSafe(STORAGE_KEYS.fgDeductionMode, JSON.stringify(nextMode));
+      writeStorageSafe(FG_DEDUCTION_MODE_TS_KEY, String(ts));
+      void idbSetJson('fg_deduction_mode_pref_v1', { mode: nextMode, ts });
+    },
+    [writeStorageSafe]
+  );
+
+  const persistFgBaselineAt = useCallback(
+    (baselineIso: string) => {
+      const ts = Date.now();
+      writeStorageSafe(FG_BASELINE_AT_KEY, baselineIso);
+      writeStorageSafe(FG_BASELINE_TS_KEY, String(ts));
+      void idbSetJson('fg_baseline_pref_v1', { fgBaselineAt: baselineIso, ts });
+    },
+    [writeStorageSafe]
+  );
+
   useEffect(() => {
     writeStorageSafe(STORAGE_KEYS.fgDeductionMode, JSON.stringify(fgDeductionMode));
   }, [fgDeductionMode, writeStorageSafe]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
-      writeStorageSafe(STORAGE_KEYS.opsConfig, JSON.stringify(opsConfig));
+      const ok = writeStorageSafe(STORAGE_KEYS.opsConfig, JSON.stringify(opsConfig));
+      if (!ok && opsConfig.fgBaselineAt) {
+        void idbSetJson('fg_baseline_pref_v1', {
+          fgBaselineAt: opsConfig.fgBaselineAt,
+          ts: Date.now(),
+        });
+      }
     }, 350);
     return () => clearTimeout(timer);
   }, [opsConfig, writeStorageSafe]);
@@ -1509,6 +2603,33 @@ export function App() {
   useEffect(() => {
     writeStorageSafe(STORAGE_KEYS.pendingBatches, JSON.stringify(pendingBatches));
   }, [pendingBatches, writeStorageSafe]);
+
+  const writeSapRecoStorage = useCallback(
+    (snap: PersistedSapBillingRecoSnapshot | null) => {
+      try {
+        if (!snap) {
+          localStorage.removeItem(STORAGE_KEYS.lastSapReco);
+          void idbDeleteKey('last_sap_reco_v1');
+          return;
+        }
+        void idbSetJson('last_sap_reco_v1', snap);
+        const serialized = JSON.stringify(snap);
+        if (serialized.length <= 300000) {
+          writeStorageSafe(STORAGE_KEYS.lastSapReco, serialized);
+        } else {
+          // Keep full snapshot in IndexedDB only so localStorage stays lean and warning-free
+          localStorage.removeItem(STORAGE_KEYS.lastSapReco);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [writeStorageSafe]
+  );
+
+  useEffect(() => {
+    writeSapRecoStorage(lastSapRecoSnapshot);
+  }, [lastSapRecoSnapshot, writeSapRecoStorage]);
 
   useEffect(() => {
     try {
@@ -1524,13 +2645,26 @@ export function App() {
 
   useEffect(() => {
     const flushStorage = () => {
-      writeStorageSafe(STORAGE_KEYS.cleaned, JSON.stringify(cleanedRef.current));
-      writeStorageSafe(STORAGE_KEYS.archive, JSON.stringify(archiveRef.current));
-      writeStorageSafe(STORAGE_KEYS.backups, JSON.stringify(backupsRef.current));
+      const cleanedOk = writeStorageSafe(STORAGE_KEYS.cleaned, JSON.stringify(cleanedRef.current));
+      if (!cleanedOk) void idbSetJson('cleaned_v1', cleanedRef.current);
+      const archiveOk = writeStorageSafe(STORAGE_KEYS.archive, JSON.stringify(archiveRef.current));
+      if (!archiveOk) void idbSetJson('archive_v1', archiveRef.current);
+      void idbSetJson('backups_v1', backupsRef.current);
+      const bkSer = JSON.stringify(backupsRef.current);
+      if (bkSer.length <= 350000) {
+        writeStorageSafe(STORAGE_KEYS.backups, bkSer);
+      } else {
+        try {
+          localStorage.removeItem(STORAGE_KEYS.backups);
+        } catch {
+          // Ignore cleanup errors
+        }
+      }
       writeStorageSafe(STORAGE_KEYS.demandMeta, JSON.stringify(demandMetaRef.current));
       writeStorageSafe(STORAGE_KEYS.fgStock, JSON.stringify(fgStockRef.current));
       writeStorageSafe(STORAGE_KEYS.opsConfig, JSON.stringify(opsConfigRef.current));
       writeStorageSafe(STORAGE_KEYS.pendingBatches, JSON.stringify(pendingBatchesRef.current));
+      writeSapRecoStorage(lastSapRecoSnapshotRef.current);
     };
     window.addEventListener('beforeunload', flushStorage);
     window.addEventListener('pagehide', flushStorage);
@@ -1538,7 +2672,23 @@ export function App() {
       window.removeEventListener('beforeunload', flushStorage);
       window.removeEventListener('pagehide', flushStorage);
     };
-  }, [writeStorageSafe]);
+  }, [writeStorageSafe, writeSapRecoStorage]);
+
+  // Unified browser print auto-fit for All Individual, All Merged, and Row-Wise Demand sheets
+  useEffect(() => {
+    const onBeforePrint = () => {
+      fitAllPrintableSheetsInDocument({ includeActiveDemand: false });
+    };
+    const onAfterPrint = () => {
+      resetAllPrintableSheetsInDocument();
+    };
+    window.addEventListener('beforeprint', onBeforePrint);
+    window.addEventListener('afterprint', onAfterPrint);
+    return () => {
+      window.removeEventListener('beforeprint', onBeforePrint);
+      window.removeEventListener('afterprint', onAfterPrint);
+    };
+  }, []);
 
   const activeTabRef = useRef<SheetTabId>(activeTab);
   activeTabRef.current = activeTab;
@@ -1779,19 +2929,27 @@ export function App() {
         );
         return;
       }
+      upsertAutoBackupSnapshot(archiveRef.current);
       const enrichedRestoredCleaned = assignSalesOrderLineItems(parsed.cleanedData);
       setCleanedData(enrichedRestoredCleaned);
       setArchive(parsed.archive);
+      archiveRef.current = parsed.archive;
       setColorCounter(parsed.colorCounter);
       setDefaultBagWeightKg(parsed.defaultBagWeightKg);
-      setFgDeductionMode(parsed.fgDeductionMode);
+      persistFgDeductionMode(parsed.fgDeductionMode);
+      if (parsed.opsConfig?.fgBaselineAt) {
+        persistFgBaselineAt(parsed.opsConfig.fgBaselineAt);
+      }
       setFgStock(parsed.fgStock);
-      setDemandMeta(parsed.demandMeta);
+      setDemandMeta((prev) => ({ ...prev, ...parsed.demandMeta }));
       if (parsed.opsConfig.branding) {
         saveBrandingLocalMirror(resolveBrandingConfig(null, parsed.opsConfig.branding));
       }
       setOpsConfig({ ...createEmptyWorkspaceOpsConfig(), ...parsed.opsConfig });
       const summaries = getDistinctDemandSummaries(parsed.archive);
+      const todayIso = localDateIso();
+      const restoredPrimaryDate = resolvePrimaryArchiveDateIso(parsed.archive);
+      setQuickDemandDate(restoredPrimaryDate && restoredPrimaryDate !== todayIso ? restoredPrimaryDate : '');
       const restoredMat =
         summaries.length > 0
           ? buildDemandMatrixFromArchiveIds(parsed.archive, [summaries[summaries.length - 1].demandId])
@@ -1806,8 +2964,8 @@ export function App() {
       setShowBackupModal(false);
       pushToast(
         'success',
-        'Full Workspace Restored',
-        `Loaded ${parsed.cleanedData.length} pending rows, ${parsed.archive.length} archive rows & ${parsed.fgStock.length} FG SKUs.`
+        'Full Workspace Restored (Today Saved)',
+        `Loaded ${parsed.cleanedData.length} pending rows & ${parsed.archive.length} archive rows. Upar 'Wapas Today' se kabhi bhi wapas ja sakte hain.`
       );
     } catch (err) {
       pushToast(
@@ -2194,9 +3352,34 @@ export function App() {
               ? remoteParties
               : prevOps.partyBillingDetails || {};
 
+          let persistedLocalCutoff = '';
+          try {
+            persistedLocalCutoff = localStorage.getItem(FG_BASELINE_AT_KEY) || '';
+          } catch {
+            // ignore
+          }
+          const localCutoffCandidate =
+            (Date.parse(prevOps.fgBaselineAt || '') || 0) >=
+            (Date.parse(persistedLocalCutoff || '') || 0)
+              ? prevOps.fgBaselineAt || ''
+              : persistedLocalCutoff;
+          const localCutoffMs = Date.parse(localCutoffCandidate || '') || 0;
+          const remoteCutoffMs = Date.parse(incomingOps.fgBaselineAt || '') || 0;
+          const mergedFgBaselineAt =
+            localCutoffMs > remoteCutoffMs
+              ? localCutoffCandidate
+              : incomingOps.fgBaselineAt || localCutoffCandidate || '';
+          const mergedOpeningSnapshotAt =
+            (Date.parse(incomingOps.openingFgSnapshotAt || '') || 0) >=
+            (Date.parse(mergedFgBaselineAt || '') || 0)
+              ? incomingOps.openingFgSnapshotAt
+              : mergedFgBaselineAt || prevOps.openingFgSnapshotAt || '';
+
           nextOps = {
             ...createEmptyWorkspaceOpsConfig(),
             ...incomingOps,
+            fgBaselineAt: mergedFgBaselineAt,
+            openingFgSnapshotAt: mergedOpeningSnapshotAt,
             ...(mergedBranding ? { branding: mergedBranding } : {}),
             billingSkuRates: mergedRates,
             partyBillingDetails: mergedParties,
@@ -2204,6 +3387,9 @@ export function App() {
               incomingOps.customBuilder ?? prevOps.customBuilder
             ),
           };
+          if (mergedFgBaselineAt) {
+            persistFgBaselineAt(mergedFgBaselineAt);
+          }
           if (mergedBranding) {
             saveBrandingLocalMirror(mergedBranding);
           }
@@ -2309,7 +3495,7 @@ export function App() {
       },
     });
     return () => unsub();
-  }, [firebaseUser, cloudWorkspace?.workspaceId, pushToast, computeSyncDigest, markApplyingRemote]);
+  }, [firebaseUser, cloudWorkspace?.workspaceId, pushToast, computeSyncDigest, markApplyingRemote, persistFgBaselineAt]);
 
   // Debounced auto-push local edits to Cloud Firestore when signed in
   useEffect(() => {
@@ -2822,51 +4008,164 @@ export function App() {
     (demandId: string, vehNo: string, seededRecords?: ArchiveRecord[]) => {
       const cleanVehNoSpace = vehNo.trim().toUpperCase().replace(/\s+/g, '');
       const canonicalKey = normalizeDemandMetaKey(demandId) || demandId.trim();
-      if (!canonicalKey || !cleanVehNoSpace) return;
-      const hit = opsConfigRef.current.vehicleDirectory.find(
-        (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVehNoSpace
-      );
-      if (!hit) return;
+      if (!canonicalKey) return;
 
-      let computedMt = hit.defaultCapacityMt || 0;
+      // Capture permanent identity of any variant that was SHORT (minus) at creation time,
+      // so even after OBD clears the active minus balance, the demand retains which variants were short.
+      const effectiveFgNow = buildEffectiveFgStock(
+        fgStockRef.current,
+        opsConfigRef.current.productionReceipts
+      );
+      const createdShortVariants =
+        seededRecords && seededRecords.length > 0 && effectiveFgNow.length > 0
+          ? computeCreatedShortVariantsSnapshot({
+              records: seededRecords,
+              fgStock: effectiveFgNow,
+              archive: archiveRef.current,
+              excludeDemandId: demandId,
+              fgDeductionMode,
+              fgBaselineAt: opsConfigRef.current.fgBaselineAt,
+            })
+          : [];
+
+      const hit = cleanVehNoSpace
+        ? opsConfigRef.current.vehicleDirectory.find(
+            (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVehNoSpace
+          )
+        : undefined;
+
+      if (!hit && createdShortVariants.length === 0) return;
+
+      let computedMt = hit?.defaultCapacityMt || 0;
+      let totalBags = 0;
       if (seededRecords && seededRecords.length > 0) {
-        const kg = seededRecords.reduce(
-          (sum, r) =>
-            sum +
-            (Number(r.qty) || 0) * parseUnitWeightKg(r.productDescription, defaultBagWeightKg || 50).kg,
-          0
-        );
+        let kg = 0;
+        for (const r of seededRecords) {
+          const q = Math.max(0, Number(r.qty) || 0);
+          totalBags += q;
+          kg += q * parseUnitWeightKg(r.productDescription, defaultBagWeightKg || 50).kg;
+        }
         if (kg > 0) computedMt = kg / 1000;
       }
 
       const freightAmount =
-        hit.freightRate > 0
+        hit && hit.freightRate > 0
           ? hit.freightMode === 'PER_MT'
             ? Math.round(hit.freightRate * computedMt)
             : hit.freightMode === 'PER_BAG'
-            ? Math.round(hit.freightRate * 20 * computedMt)
+            ? Math.round(hit.freightRate * (totalBags > 0 ? totalBags : 20 * computedMt))
             : hit.freightRate
           : 0;
 
       setDemandMeta((prev) => {
-        if (getDemandMetaEntry(prev, canonicalKey)) return prev;
-        return {
+        const existing = getDemandMetaEntry(prev, canonicalKey);
+        if (existing) {
+          if (
+            createdShortVariants.length === 0 ||
+            (existing.createdShortVariants && existing.createdShortVariants.length > 0)
+          ) {
+            return prev;
+          }
+          const next = {
+            ...prev,
+            [canonicalKey]: {
+              ...existing,
+              createdShortVariants,
+            },
+          };
+          demandMetaRef.current = next;
+          return next;
+        }
+        const next: Record<string, DemandLogisticsMeta> = {
           ...prev,
           [canonicalKey]: {
-            driverName: hit.driverName || '',
-            driverMobile: hit.driverMobile || '',
-            transporterName: hit.transporterName || '',
+            driverName: hit?.driverName || '',
+            driverMobile: hit?.driverMobile || '',
+            transporterName: hit?.transporterName || '',
             lrChallanNo: '',
-            truckCapacityMt: hit.defaultCapacityMt || 0,
-            maxBags: hit.maxBags || 0,
-            freightMode: hit.freightMode || 'FIXED',
-            freightRate: hit.freightRate || 0,
-            freightAmount,
+            truckCapacityMt: hit?.defaultCapacityMt || 0,
+            maxBags: hit?.maxBags || 0,
+            ...(hit
+              ? {
+                  freightMode: hit.freightMode || 'FIXED',
+                  freightRate: hit.freightRate || 0,
+                  freightAmount,
+                }
+              : {}),
+            ...(createdShortVariants.length > 0 ? { createdShortVariants } : {}),
           },
         };
+        demandMetaRef.current = next;
+        return next;
       });
     },
-    [defaultBagWeightKg]
+    [defaultBagWeightKg, fgDeductionMode]
+  );
+
+  // Preserve creation-time shortage identity right before OBD is punched for any demand
+  // that didn't already have createdShortVariants saved (e.g., older demands or edited shortages).
+  const captureShortageIdentityBeforeObd = useCallback(
+    (demandIds: string[], archiveBeforeObd: ArchiveRecord[]) => {
+      const idSet = new Set(demandIds.map((id) => id.trim().toUpperCase()).filter(Boolean));
+      if (idSet.size === 0) return;
+      const effectiveFgNow = buildEffectiveFgStock(
+        fgStockRef.current,
+        opsConfigRef.current.productionReceipts
+      );
+      if (effectiveFgNow.length === 0) return;
+
+      const captured = new Map<string, ReturnType<typeof computeCreatedShortVariantsSnapshot>>();
+      idSet.forEach((idUp) => {
+        const existing = getDemandMetaEntry(demandMetaRef.current, idUp);
+        if (existing?.createdShortVariants && existing.createdShortVariants.length > 0) return;
+        const lines = archiveBeforeObd.filter(
+          (r) => r.demandId.trim().toUpperCase() === idUp
+        );
+        if (lines.length === 0) return;
+        const alreadyPunched = lines.some(
+          (r) =>
+            Boolean((r.sapObdNo || '').trim()) ||
+            (r.status || '').trim().toUpperCase().includes('PUNCHED')
+        );
+        if (alreadyPunched) return;
+        const snaps = computeCreatedShortVariantsSnapshot({
+          records: lines,
+          fgStock: effectiveFgNow,
+          archive: archiveBeforeObd,
+          excludeDemandId: idUp,
+          fgDeductionMode,
+          fgBaselineAt: opsConfigRef.current.fgBaselineAt,
+        });
+        if (snaps.length > 0) {
+          captured.set(idUp, snaps);
+        }
+      });
+
+      if (captured.size === 0) return;
+      setDemandMeta((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        captured.forEach((snaps, idUp) => {
+          const canonicalKey = normalizeDemandMetaKey(idUp) || idUp;
+          const existing = getDemandMetaEntry(next, canonicalKey);
+          if (existing?.createdShortVariants && existing.createdShortVariants.length > 0) return;
+          next[canonicalKey] = {
+            driverName: existing?.driverName || '',
+            driverMobile: existing?.driverMobile || '',
+            transporterName: existing?.transporterName || '',
+            lrChallanNo: existing?.lrChallanNo || '',
+            truckCapacityMt: existing?.truckCapacityMt || 0,
+            ...(existing || {}),
+            createdShortVariants: snaps,
+          };
+          changed = true;
+        });
+        if (!changed) return prev;
+        demandMetaRef.current = next;
+        return next;
+      });
+    },
+    [fgDeductionMode]
   );
 
   const recordVehicleNoInDirectory = useCallback(
@@ -3517,6 +4816,7 @@ export function App() {
     setRouteFilter('');
     setPlanMode('ALL');
     setQuickPosCode('');
+    setPreDemandOverrides({});
     setLastUnmatchedTokens([]);
     watchEpochRef.current += 1;
     watchSessionSkipRef.current.clear();
@@ -3633,9 +4933,14 @@ export function App() {
           localStorage.removeItem(STORAGE_KEYS.fgDiff);
           localStorage.removeItem(STORAGE_KEYS.pendingBatches);
           localStorage.removeItem(STORAGE_KEYS.activePendingBatchId);
+          localStorage.removeItem(STORAGE_KEYS.lastSapReco);
         } catch {
           // Ignore storage removal errors
         }
+        void idbDeleteKey('backups_v1');
+        void idbDeleteKey('last_sap_reco_v1');
+        void idbDeleteKey('cleaned_v1');
+        void idbDeleteKey('archive_v1');
 
         watchHardResetInProgressRef.current = true;
         watchEpochRef.current += 1;
@@ -3654,11 +4959,13 @@ export function App() {
         setDefaultBagWeightKg(50);
         fgStockRef.current = [];
         setFgStock([]);
-        setFgDeductionMode('UNPUNCHED');
+        persistFgDeductionMode('UNPUNCHED');
+        persistFgBaselineAt('');
         opsConfigRef.current = emptyOps;
         setOpsConfig(emptyOps);
         setPendingDiff(null);
         setFgDiff(null);
+        setLastSapRecoSnapshot(null);
         setAutoSaveEnabled(true);
         setSelectedPlannerRoute('ALL');
         setCurrentMatrix(null);
@@ -3669,6 +4976,7 @@ export function App() {
         setRouteFilter('');
         setPlanMode('ALL');
         setQuickPosCode('');
+        setPreDemandOverrides({});
         setLastUnmatchedTokens([]);
         setShowBackupModal(false);
         setShowPreviewModal(false);
@@ -3760,10 +5068,339 @@ export function App() {
     );
   };
 
+  // SAFE DATE / BACKUP WORKSPACE HELPERS (Preserve Today & Historical Backdates)
+  const resolvePrimaryArchiveDateIso = useCallback((records: ArchiveRecord[]): string => {
+    const counts = new Map<string, number>();
+    for (const r of records) {
+      const iso = normalizeDateIso(r.dateTime);
+      if (!iso) continue;
+      counts.set(iso, (counts.get(iso) || 0) + 1);
+    }
+    let bestIso = '';
+    let bestCount = -1;
+    counts.forEach((cnt, iso) => {
+      if (cnt > bestCount || (cnt === bestCount && iso > bestIso)) {
+        bestIso = iso;
+        bestCount = cnt;
+      }
+    });
+    return bestIso;
+  }, []);
+
+  const upsertAutoBackupSnapshot = useCallback(
+    (recordsToSave: ArchiveRecord[], explicitDateIso?: string): ArchiveBackupSnapshot | null => {
+      if (!Array.isArray(recordsToSave) || recordsToSave.length === 0) return null;
+      const dateIso =
+        normalizeDateIso(explicitDateIso) || resolvePrimaryArchiveDateIso(recordsToSave) || localDateIso();
+      const snapId = `autosafe_${dateIso}`;
+      const snap: ArchiveBackupSnapshot = {
+        id: snapId,
+        name: `AutoSafe_${dateIso}`,
+        createdAt: new Date().toISOString(),
+        recordCount: recordsToSave.length,
+        demandCount: getDistinctDemandSummaries(recordsToSave).length,
+        records: recordsToSave,
+      };
+      const prevList = backupsRef.current;
+      const nextList = [snap, ...prevList.filter((b) => b.id !== snapId)].slice(0, 30);
+      backupsRef.current = nextList;
+      setBackups(nextList);
+      return snap;
+    },
+    [resolvePrimaryArchiveDateIso]
+  );
+
+  const ensureArchiveContainsBackupDemands = useCallback(
+    (workingArchive: ArchiveRecord[], targetDemandIds: string[]): ArchiveRecord[] => {
+      const wantSet = new Set(
+        targetDemandIds.map((id) => id.trim().toUpperCase()).filter(Boolean)
+      );
+      if (wantSet.size === 0) return workingArchive;
+      const presentSet = new Set(
+        workingArchive.map((r) => (r.demandId || '').trim().toUpperCase()).filter(Boolean)
+      );
+      const missingIds = Array.from(wantSet).filter((id) => !presentSet.has(id));
+      if (missingIds.length === 0) return workingArchive;
+
+      const missingSet = new Set(missingIds);
+      const pulledRows: ArchiveRecord[] = [];
+      const foundIds = new Set<string>();
+      for (const bkp of backupsRef.current) {
+        if (!bkp || !Array.isArray(bkp.records)) continue;
+        const perDemand = new Map<string, ArchiveRecord[]>();
+        for (const rec of bkp.records) {
+          const didUp = (rec.demandId || '').trim().toUpperCase();
+          if (!didUp || !missingSet.has(didUp) || foundIds.has(didUp)) continue;
+          const arr = perDemand.get(didUp);
+          if (arr) arr.push(rec);
+          else perDemand.set(didUp, [rec]);
+        }
+        perDemand.forEach((recs, didUp) => {
+          foundIds.add(didUp);
+          pulledRows.push(...recs);
+        });
+        if (foundIds.size === missingSet.size) break;
+      }
+      if (pulledRows.length === 0) return workingArchive;
+      return [...workingArchive, ...pulledRows];
+    },
+    []
+  );
+
+  const syncUpdatedDemandsIntoBackups = useCallback(
+    (nextArchiveSource: ArchiveRecord[], touchedDemandIds: string[]): boolean => {
+      const touchedSet = new Set(
+        touchedDemandIds.map((id) => id.trim().toUpperCase()).filter(Boolean)
+      );
+      if (touchedSet.size === 0 || backupsRef.current.length === 0) return false;
+      const latestByDemandId = new Map<string, ArchiveRecord[]>();
+      for (const rec of nextArchiveSource) {
+        const didUp = (rec.demandId || '').trim().toUpperCase();
+        if (!didUp || !touchedSet.has(didUp)) continue;
+        const arr = latestByDemandId.get(didUp);
+        if (arr) arr.push(rec);
+        else latestByDemandId.set(didUp, [rec]);
+      }
+      let anySnapshotChanged = false;
+      const nextBackups = backupsRef.current.map((bkp) => {
+        const hasAnyTouched = bkp.records.some((r) =>
+          touchedSet.has((r.demandId || '').trim().toUpperCase())
+        );
+        if (!hasAnyTouched) return bkp;
+        anySnapshotChanged = true;
+        const replaced: ArchiveRecord[] = [];
+        const insertedDemands = new Set<string>();
+        for (const rec of bkp.records) {
+          const didUp = (rec.demandId || '').trim().toUpperCase();
+          if (!touchedSet.has(didUp)) {
+            replaced.push(rec);
+            continue;
+          }
+          if (!insertedDemands.has(didUp)) {
+            insertedDemands.add(didUp);
+            const updatedRecs = latestByDemandId.get(didUp);
+            if (updatedRecs && updatedRecs.length > 0) {
+              replaced.push(...updatedRecs);
+            }
+          }
+        }
+        return {
+          ...bkp,
+          recordCount: replaced.length,
+          demandCount: getDistinctDemandSummaries(replaced).length,
+          records: replaced,
+        };
+      });
+      if (anySnapshotChanged) {
+        backupsRef.current = nextBackups;
+        setBackups(nextBackups);
+      }
+      return anySnapshotChanged;
+    },
+    []
+  );
+
+  const handleActivateWorkspaceDate = useCallback(
+    (
+      targetDateIso: string,
+      recordsToLoad: ArchiveRecord[],
+      opts?: { label?: string; nextTab?: SheetTabId }
+    ) => {
+      const todayIso = localDateIso();
+      const curRecords = archiveRef.current;
+      if (curRecords.length > 0) {
+        upsertAutoBackupSnapshot(curRecords);
+      }
+      const normRes = normalizeArchiveRecords(recordsToLoad, colorCounterRef.current);
+      const nextArch = normRes.normalized;
+      archiveRef.current = nextArch;
+      setArchive(nextArch);
+      if (normRes.nextColorCounter > colorCounterRef.current) {
+        colorCounterRef.current = normRes.nextColorCounter;
+        setColorCounter(normRes.nextColorCounter);
+      }
+      const cleanIso = normalizeDateIso(targetDateIso) || resolvePrimaryArchiveDateIso(nextArch) || todayIso;
+      setQuickDemandDate(cleanIso === todayIso ? '' : cleanIso);
+      const summaries = getDistinctDemandSummaries(nextArch);
+      if (summaries.length > 0) {
+        const rawMat = buildDemandMatrixFromArchiveIds(nextArch, [
+          summaries[summaries.length - 1].demandId,
+        ]);
+        const enriched = rawMat
+          ? enrichMatrixOrderMetadata(rawMat, cleanedRef.current, nextArch)
+          : null;
+        setCurrentMatrix(enriched);
+        setBaselineMatrix(enriched);
+      } else {
+        setCurrentMatrix(null);
+        setBaselineMatrix(null);
+      }
+      setInspectBackupId(null);
+      setEphemeralPeekBackup(null);
+      setUndoStack([]);
+      setHasUnsavedEdits(false);
+      if (opts?.nextTab) setActiveTab(opts.nextTab);
+      pushToast(
+        'success',
+        `${cleanIso === todayIso ? 'Today' : formatDisplayDate(cleanIso)} Workspace Loaded`,
+        `${summaries.length} demand(s) edit & plan mode me ready hain${
+          curRecords.length > 0 ? ' — pichla workspace Auto-Safe save hai (Wapas Today button upar hai).' : '.'
+        }`
+      );
+    },
+    [upsertAutoBackupSnapshot, resolvePrimaryArchiveDateIso, pushToast]
+  );
+
+  const handleLoadDateIntoWorkspace = useCallback(
+    (targetDateIso: string, overrideRecords?: ArchiveRecord[], label?: string) => {
+      const cleanIso = normalizeDateIso(targetDateIso) || localDateIso();
+      if (overrideRecords && overrideRecords.length > 0) {
+        const filtered = overrideRecords.filter(
+          (r) => (normalizeDateIso(r.dateTime) || cleanIso) === cleanIso
+        );
+        handleActivateWorkspaceDate(cleanIso, filtered.length > 0 ? filtered : overrideRecords, {
+          label,
+        });
+        return;
+      }
+      const seenDemands = new Set<string>();
+      const collected: ArchiveRecord[] = [];
+      const addFromList = (list: ArchiveRecord[]) => {
+        const perDem = new Map<string, ArchiveRecord[]>();
+        for (const r of list) {
+          if (normalizeDateIso(r.dateTime) !== cleanIso) continue;
+          const did = (r.demandId || '').trim().toUpperCase();
+          if (!did || seenDemands.has(did)) continue;
+          const arr = perDem.get(did);
+          if (arr) arr.push(r);
+          else perDem.set(did, [r]);
+        }
+        perDem.forEach((recs, did) => {
+          seenDemands.add(did);
+          collected.push(...recs);
+        });
+      };
+      addFromList(archiveRef.current);
+      for (const bkp of backupsRef.current) {
+        addFromList(bkp.records);
+      }
+      handleActivateWorkspaceDate(cleanIso, collected, { label });
+    },
+    [handleActivateWorkspaceDate]
+  );
+
+  const handleSwitchBackToToday = useCallback(() => {
+    const todayIso = localDateIso();
+    const curRecords = archiveRef.current;
+    if (curRecords.length > 0) {
+      upsertAutoBackupSnapshot(curRecords);
+    }
+    const todayAuto = backupsRef.current.find((b) => b.id === `autosafe_${todayIso}`);
+    let todayRecords: ArchiveRecord[] = [];
+    if (todayAuto && todayAuto.records.length > 0) {
+      todayRecords = todayAuto.records;
+    } else {
+      const seen = new Set<string>();
+      const collectToday = (list: ArchiveRecord[]) => {
+        const perDem = new Map<string, ArchiveRecord[]>();
+        for (const r of list) {
+          const rIso = normalizeDateIso(r.dateTime);
+          if (rIso && rIso !== todayIso) continue;
+          const did = (r.demandId || '').trim().toUpperCase();
+          if (!did || seen.has(did)) continue;
+          const arr = perDem.get(did);
+          if (arr) arr.push(r);
+          else perDem.set(did, [r]);
+        }
+        perDem.forEach((recs, did) => {
+          seen.add(did);
+          todayRecords.push(...recs);
+        });
+      };
+      collectToday(archiveRef.current);
+      for (const bkp of backupsRef.current) {
+        collectToday(bkp.records);
+      }
+    }
+    archiveRef.current = todayRecords;
+    setArchive(todayRecords);
+    setQuickDemandDate('');
+    const summaries = getDistinctDemandSummaries(todayRecords);
+    if (summaries.length > 0) {
+      const rawMat = buildDemandMatrixFromArchiveIds(todayRecords, [
+        summaries[summaries.length - 1].demandId,
+      ]);
+      const enriched = rawMat
+        ? enrichMatrixOrderMetadata(rawMat, cleanedRef.current, todayRecords)
+        : null;
+      setCurrentMatrix(enriched);
+      setBaselineMatrix(enriched);
+    } else {
+      setCurrentMatrix(null);
+      setBaselineMatrix(null);
+    }
+    setUndoStack([]);
+    setHasUnsavedEdits(false);
+    pushToast(
+      'success',
+      'Wapas Today Live Planning Par',
+      `Today ke ${summaries.length} demand(s) wapas load ho gaye — backdate changes bhi Auto-Safe hain.`
+    );
+  }, [upsertAutoBackupSnapshot, pushToast]);
+
+  const handleMergeTodayAndLoadedBackup = useCallback(() => {
+    const todayIso = localDateIso();
+    const todayAuto = backupsRef.current.find((b) => b.id === `autosafe_${todayIso}`);
+    if (!todayAuto || todayAuto.records.length === 0) {
+      setQuickDemandDate('');
+      return;
+    }
+    const curRecords = archiveRef.current;
+    if (curRecords.length > 0) {
+      upsertAutoBackupSnapshot(curRecords);
+    }
+    const seenIds = new Set<string>(todayAuto.records.map((r) => r.demandId.trim().toUpperCase()));
+    const extraFromLoaded: ArchiveRecord[] = [];
+    for (const r of curRecords) {
+      const did = (r.demandId || '').trim().toUpperCase();
+      if (!did || seenIds.has(did)) continue;
+      extraFromLoaded.push(r);
+    }
+    const combined = [...todayAuto.records, ...extraFromLoaded];
+    archiveRef.current = combined;
+    setArchive(combined);
+    setQuickDemandDate('');
+    const summaries = getDistinctDemandSummaries(combined);
+    pushToast(
+      'success',
+      'Today + Loaded Date Merged Safely',
+      `Combined Archive mein ab kul ${summaries.length} demands (Today + Backdate) ek saath active hain.`
+    );
+  }, [upsertAutoBackupSnapshot, pushToast]);
+
   // 1. GENERATE DEMAND IN EXACT TYPED SEQUENCE
-  const handleGenerateDemand = () => {
-    const cleanVeh = vehicleNo.trim().toUpperCase();
-    const effectiveInput = rawParties.trim() || quickPosCode.trim();
+  const handleGenerateDemand = (overrideParams?: {
+    vehicleNo?: string;
+    rawParties?: string;
+    routeFilter?: string;
+    planMode?: QuickPlanMode;
+    posCode?: string;
+    preDemandOverrides?: Record<string, PreDemandLineOverride>;
+    quickFreightMode?: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
+    quickFreightRate?: string;
+    afterCreateAction?: 'open_demand' | 'stay_draft';
+  }) => {
+    const activeVeh = overrideParams?.vehicleNo ?? vehicleNo;
+    const activeRawParties = overrideParams?.rawParties ?? rawParties;
+    const activeRouteFilter = overrideParams?.routeFilter ?? routeFilter;
+    const activePlanMode = overrideParams?.planMode ?? planMode;
+    const activePosCode = overrideParams?.posCode ?? quickPosCode;
+    const activeOverrides = overrideParams?.preDemandOverrides ?? preDemandOverrides;
+    const activeFreightModeInput = overrideParams?.quickFreightMode ?? quickFreightMode;
+    const activeFreightRateInput = overrideParams?.quickFreightRate ?? quickFreightRate;
+
+    const cleanVeh = activeVeh.trim().toUpperCase();
+    const effectiveInput = activeRawParties.trim() || activePosCode.trim();
     if (!cleanVeh || !effectiveInput) {
       pushToast(
         'warning',
@@ -3773,8 +5410,8 @@ export function App() {
       return;
     }
 
-    const enteredQuickRate = Math.max(0, Number(quickFreightRate) || 0);
-    if (enteredQuickRate > 0 && !quickFreightMode) {
+    const enteredQuickRate = Math.max(0, Number(activeFreightRateInput) || 0);
+    if (enteredQuickRate > 0 && !activeFreightModeInput) {
       pushToast(
         'warning',
         'Select Freight Rate Unit',
@@ -3786,8 +5423,8 @@ export function App() {
       return;
     }
 
-    const expandedRawParties = expandAliasTokensInInput(rawParties, shortNameAliases);
-    const effectiveExpandedInput = expandedRawParties.trim() || quickPosCode.trim();
+    const expandedRawParties = expandAliasTokensInInput(activeRawParties, shortNameAliases);
+    const effectiveExpandedInput = expandedRawParties.trim() || activePosCode.trim();
 
     if (cleanedData.length === 0) {
       const tokens = tokenizeInSequence(effectiveExpandedInput);
@@ -3800,31 +5437,63 @@ export function App() {
       return;
     }
 
+    const hasExplicitDraft = Boolean(
+      overrideParams && typeof overrideParams === 'object' && 'rawParties' in overrideParams
+    );
     const result = generateDemandInTypedSequence({
       vehicleNo: cleanVeh,
       rawParties: expandedRawParties,
-      routeFilter,
+      routeFilter: activeRouteFilter,
       cleanedData,
       archive,
       colorCounter,
-      planMode,
-      posCodeInput: quickPosCode,
-      orderDateFilter: selectedOrderDates,
+      planMode: activePlanMode,
+      posCodeInput: activePosCode,
+      orderDateFilter: hasExplicitDraft ? [] : selectedOrderDates,
+      tokenOrderDates: hasExplicitDraft ? {} : tokenOrderDates,
+      demandDateIso: quickDemandDate || undefined,
+      preDemandOverrides: activeOverrides,
     });
 
     if (!result) {
       const tokens = tokenizeInSequence(effectiveInput);
       const unmatched = tokens.filter((tok) => {
-        const kRaw = tok.trim().toUpperCase();
+        const kRaw = parseInlinePartyTokenSpec(tok).baseToken.trim().toUpperCase();
         const kClean = kRaw.replace(/[\s-]+/g, '');
         const kDigits = extractDigits(kRaw);
         return !cleanedData.some(
           (row) =>
             (Number(row.openQuantity) || 0) > 0 &&
-            routeMatches(row.route, routeFilter) &&
-            matchesPartyTokenForPlanMode(row, kRaw, kClean, kDigits, planMode)
+            routeMatches(row.route, activeRouteFilter) &&
+            matchesPartyTokenForPlanMode(row, kRaw, kClean, kDigits, activePlanMode)
         );
       });
+      const hasAnyOverrides = Object.keys(activeOverrides).length > 0;
+      const basePreviewWithoutOverrides =
+        hasAnyOverrides && unmatched.length === 0
+          ? previewQuickInputDemand({
+              rawParties: expandedRawParties,
+              routeFilter: activeRouteFilter,
+              cleanedData,
+              archive,
+              fgStock: effectiveFgStock,
+              fgDeductionMode,
+              fgBaselineAt: opsConfig.fgBaselineAt,
+              planMode: activePlanMode,
+              posCodeInput: activePosCode,
+              orderDateFilter: hasExplicitDraft ? [] : selectedOrderDates,
+              tokenOrderDates: hasExplicitDraft ? {} : tokenOrderDates,
+              defaultBagWeightKg,
+            })
+          : null;
+      if (basePreviewWithoutOverrides && basePreviewWithoutOverrides.totalQty > 0) {
+        pushToast(
+          'warning',
+          'No Active SKUs Selected',
+          'Side SKU table me sabhi SKUs delete/uncheck ya 0 qty hain — demand banane ke liye kam se kam 1 SKU restore ya select karein.'
+        );
+        return;
+      }
       setLastUnmatchedTokens(unmatched.length > 0 ? unmatched : tokens);
       pushToast(
         'info',
@@ -3832,7 +5501,7 @@ export function App() {
         unmatched.length > 0
           ? `${unmatched.join(', ')} not found in Pending Orders — agar nayi file mein Column AA (DR/POS) hai to dobara Import karein ya "Manual / Missing Order Entry" se add karein.`
           : `No unplanned pending quantity remains for vehicle ${cleanVeh}${
-              routeFilter ? ` on Route ${routeFilter}` : ''
+              activeRouteFilter ? ` on Route ${activeRouteFilter}` : ''
             }${selectedOrderDates.length > 0 ? ' for selected Order Date(s)' : ''}. Matching orders may already be planned in Archive.`
       );
       return;
@@ -3844,8 +5513,8 @@ export function App() {
     );
 
     const taggedRecords = tagArchiveRecordsWithBatch(result.archiveRecords);
-    const enteredRate = Math.max(0, Number(quickFreightRate) || 0);
-    const activeFreightMode = quickFreightMode || '';
+    const enteredRate = Math.max(0, Number(activeFreightRateInput) || 0);
+    const activeFreightMode = activeFreightModeInput || '';
     setLastUnmatchedTokens(result.unmatchedTokens);
     setArchive((prev) => [...prev, ...taggedRecords]);
     setColorCounter(result.nextColorCounter);
@@ -3922,11 +5591,95 @@ export function App() {
     }
     clearQuickInputAutoDraft();
     setRestoredAutoDraftAt(null);
+    setPreDemandOverrides({});
     setCurrentMatrix(result.matrix);
     setBaselineMatrix(result.matrix);
     setUndoStack([]);
     setHasUnsavedEdits(false);
-    setActiveTab('demand_view');
+
+    let nextReadyDraftLabel: string | null = null;
+    if (!hasExplicitDraft) {
+      const clearedSlots = draftSlotsRef.current.map((s, idx) =>
+        s.id === activeDraftSlotIdRef.current
+          ? {
+              ...makeEmptyDraftSlot(idx + 1, defaultQuickFreightMode),
+              id: s.id,
+              label: s.label,
+            }
+          : s
+      );
+      const nextReadySlot = clearedSlots.find(
+        (s) =>
+          s.id !== activeDraftSlotIdRef.current &&
+          Boolean(s.vehicleNo.trim() || s.rawParties.trim() || s.posCode.trim())
+      );
+      const nextActiveId = nextReadySlot ? nextReadySlot.id : activeDraftSlotIdRef.current;
+      const targetSlot = nextReadySlot || clearedSlots.find((s) => s.id === nextActiveId) || clearedSlots[0];
+      if (nextReadySlot) {
+        nextReadyDraftLabel = nextReadySlot.vehicleNo.trim()
+          ? `${nextReadySlot.label} (${nextReadySlot.vehicleNo.trim().toUpperCase()})`
+          : nextReadySlot.label;
+      }
+      setDraftSlots(clearedSlots);
+      setActiveDraftSlotId(targetSlot.id);
+      persistDraftSlotsNow(clearedSlots, targetSlot.id);
+      applyDraftSlotToForm(targetSlot);
+      if (nextReadySlot && typeof window !== 'undefined') {
+        const focusTarget = nextReadySlot.vehicleNo.trim() ? 'focus-parties' : 'focus-vehicle';
+        requestAnimationFrame(() => {
+          window.dispatchEvent(
+            new CustomEvent('gd-quickinput-action', { detail: { action: focusTarget } })
+          );
+        });
+      }
+    }
+
+    const createdTotalBags = taggedRecords.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+    const createdTotalKg = taggedRecords.reduce(
+      (s, r) =>
+        s +
+        (Number(r.qty) || 0) * parseUnitWeightKg(r.productDescription, defaultBagWeightKg || 50).kg,
+      0
+    );
+
+    const wasQuickInputPopupOpen = showQuickInputPopupRef.current;
+    if (wasQuickInputPopupOpen) {
+      setShowQuickInputPopup(false);
+      setQuickPopupSessionActive(true);
+    }
+
+    const effectiveAfterAction =
+      overrideParams?.afterCreateAction ||
+      (wasQuickInputPopupOpen ? 'open_demand' : mainQuickAfterCreateActionRef.current);
+    const shouldStayOnQuickDraft =
+      effectiveAfterAction === 'stay_draft' && !hasExplicitDraft && !wasQuickInputPopupOpen;
+
+    if (shouldStayOnQuickDraft) {
+      setLastUnmatchedTokens(result.unmatchedTokens);
+      setLastRapidCreated({
+        demandId: result.matrix.demandId,
+        vehicleNo: result.matrix.vehicleNo,
+        colorCode: result.matrix.colorCode,
+        bags: createdTotalBags,
+        mt: Math.round((createdTotalKg / 1000) * 100) / 100,
+      });
+      setActiveTab('quick_input');
+      if (!nextReadyDraftLabel && typeof window !== 'undefined') {
+        requestAnimationFrame(() => {
+          window.dispatchEvent(
+            new CustomEvent('gd-quickinput-action', { detail: { action: 'focus-vehicle' } })
+          );
+        });
+        window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent('gd-quickinput-action', { detail: { action: 'focus-vehicle' } })
+          );
+        }, 50);
+      }
+    } else {
+      setActiveTab('demand_view');
+    }
+
     appendActivityLog(
       'DEMAND_CREATED',
       `Created ${result.matrix.vehicleNo} (${result.matrix.colorCode})`,
@@ -3946,8 +5699,352 @@ export function App() {
     pushToast(
       'success',
       `Demand Ready (${result.matrix.colorCode})`,
-      `Saved ${result.matrix.demandId} for ${cleanVeh}. Merged & Individual sheets synced.${
-        extraNotes ? ` ${extraNotes}.` : ''
+      `Saved ${result.matrix.demandId} for ${cleanVeh} (${createdTotalBags}b).${
+        wasQuickInputPopupOpen
+          ? ' Popup close ho gaya — Clear (Alt+Shift+Backspace) dabane par naya popup phir khulega.'
+          : nextReadyDraftLabel
+          ? ` Draft cleared & auto-switched to ready ${nextReadyDraftLabel}!`
+          : rapidNextTruckMode && !hasExplicitDraft
+          ? ' Draft cleared — ready for next Gaadi!'
+          : ' Merged & Individual sheets synced.'
+      }${extraNotes ? ` ${extraNotes}.` : ''}`
+    );
+  };
+
+  const handleMovePartyToDraft = useCallback(
+    (params: {
+      token: string;
+      seqIdx: number;
+      targetDraftId: string;
+      lineIds: string[];
+      drCode?: string;
+      agNo?: string;
+      posCode?: string;
+    }) => {
+      const updated = mergeActiveFormIntoSlots(
+        draftSlotsRef.current,
+        activeDraftSlotIdRef.current
+      );
+      const sourceIdx = updated.findIndex((s) => s.id === activeDraftSlotIdRef.current);
+      const targetIdx = updated.findIndex((s) => s.id === params.targetDraftId);
+      if (sourceIdx < 0 || targetIdx < 0 || sourceIdx === targetIdx) return;
+
+      const sourceSlot = updated[sourceIdx];
+      const targetSlot = updated[targetIdx];
+      const rawTokens = tokenizeInSequence(sourceSlot.rawParties);
+
+      let removeIdx = -1;
+      let movedToken = params.token.trim();
+
+      const matchesTok = (rawTok: string) => {
+        const exp = expandAliasTokensInInput(rawTok, shortNameAliases).trim().toUpperCase();
+        const candRaw = rawTok.trim().toUpperCase();
+        const targetUp = params.token.trim().toUpperCase();
+        const drUp = (params.drCode || '').trim().toUpperCase();
+        const agUp = (params.agNo || '').trim().toUpperCase();
+        return (
+          candRaw === targetUp ||
+          exp === targetUp ||
+          (drUp && (candRaw === drUp || exp === drUp)) ||
+          (agUp && (candRaw === agUp || exp === agUp))
+        );
+      };
+
+      if (
+        params.seqIdx >= 1 &&
+        params.seqIdx <= rawTokens.length &&
+        matchesTok(rawTokens[params.seqIdx - 1])
+      ) {
+        removeIdx = params.seqIdx - 1;
+      } else {
+        removeIdx = rawTokens.findIndex(matchesTok);
+      }
+
+      let nextSourcePosCode = sourceSlot.posCode;
+      let nextTargetPosCode = targetSlot.posCode;
+      let nextSourceRawParties = sourceSlot.rawParties;
+      let nextTargetRawParties = targetSlot.rawParties;
+
+      if (removeIdx >= 0) {
+        movedToken = rawTokens[removeIdx];
+        const remainingRawTokens = rawTokens.filter((_, idx) => idx !== removeIdx);
+        nextSourceRawParties = remainingRawTokens.join(' ');
+        const existingTargetTokens = tokenizeInSequence(targetSlot.rawParties);
+        const alreadyInTarget = existingTargetTokens.some(
+          (t) => t.trim().toUpperCase() === movedToken.trim().toUpperCase()
+        );
+        nextTargetRawParties = alreadyInTarget
+          ? targetSlot.rawParties
+          : [...existingTargetTokens, movedToken].join(' ');
+      } else if (
+        params.posCode &&
+        sourceSlot.posCode.trim().toUpperCase() === params.posCode.trim().toUpperCase()
+      ) {
+        movedToken = sourceSlot.posCode.trim();
+        nextSourcePosCode = '';
+        if (!targetSlot.posCode.trim()) {
+          nextTargetPosCode = movedToken;
+        } else {
+          const existingTargetTokens = tokenizeInSequence(targetSlot.rawParties);
+          if (!existingTargetTokens.some((t) => t.trim().toUpperCase() === movedToken.toUpperCase())) {
+            nextTargetRawParties = [...existingTargetTokens, movedToken].join(' ');
+          }
+        }
+      } else {
+        return;
+      }
+
+      const nextSourceOverrides = { ...(sourceSlot.preDemandOverrides || {}) };
+      const nextTargetOverrides = { ...(targetSlot.preDemandOverrides || {}) };
+      for (const lid of params.lineIds) {
+        if (nextSourceOverrides[lid]) {
+          nextTargetOverrides[lid] = nextSourceOverrides[lid];
+          delete nextSourceOverrides[lid];
+        }
+      }
+
+      const nextSourceTokenDates = { ...(sourceSlot.tokenOrderDates || {}) };
+      const nextTargetTokenDates = { ...(targetSlot.tokenOrderDates || {}) };
+      const matchDateKeys = new Set(
+        [params.token, movedToken, params.drCode, params.agNo, params.posCode]
+          .filter(Boolean)
+          .map((x) => String(x).trim().toUpperCase())
+      );
+      for (const k of Object.keys(nextSourceTokenDates)) {
+        if (matchDateKeys.has(k.trim().toUpperCase())) {
+          nextTargetTokenDates[k] = nextSourceTokenDates[k];
+          delete nextSourceTokenDates[k];
+        }
+      }
+
+      const nextSlots = updated.map((s, idx) => {
+        if (idx === sourceIdx) {
+          return {
+            ...s,
+            rawParties: nextSourceRawParties,
+            posCode: nextSourcePosCode,
+            preDemandOverrides: nextSourceOverrides,
+            tokenOrderDates: nextSourceTokenDates,
+          };
+        }
+        if (idx === targetIdx) {
+          return {
+            ...s,
+            rawParties: nextTargetRawParties,
+            posCode: nextTargetPosCode,
+            preDemandOverrides: nextTargetOverrides,
+            tokenOrderDates: nextTargetTokenDates,
+          };
+        }
+        return s;
+      });
+
+      setDraftSlots(nextSlots);
+      persistDraftSlotsNow(nextSlots, activeDraftSlotIdRef.current);
+      setRawParties(nextSourceRawParties);
+      setQuickPosCode(nextSourcePosCode);
+      setPreDemandOverrides(nextSourceOverrides);
+      setTokenOrderDates(nextSourceTokenDates);
+
+      pushToast(
+        'info',
+        `Moved → ${targetSlot.vehicleNo.trim() || targetSlot.label}`,
+        `${movedToken} ko ${sourceSlot.label} se ${targetSlot.vehicleNo.trim() || targetSlot.label} me shift kar diya gaya.`
+      );
+    },
+    [mergeActiveFormIntoSlots, shortNameAliases, persistDraftSlotsNow, pushToast]
+  );
+
+  const handleGenerateAllDrafts = () => {
+    if (cleanedRef.current.length === 0) {
+      pushToast(
+        'warning',
+        'No Pending Orders',
+        'Pending Orders (Cleaned Data) empty hai — pehle pending order import karein.'
+      );
+      return;
+    }
+
+    const syncedSlots = mergeActiveFormIntoSlots(
+      draftSlotsRef.current,
+      activeDraftSlotIdRef.current
+    );
+    const candidateSlots = syncedSlots.filter(
+      (s) => Boolean(s.vehicleNo.trim()) && Boolean(s.rawParties.trim() || s.posCode.trim())
+    );
+    if (candidateSlots.length === 0) {
+      pushToast(
+        'warning',
+        'No Ready Drafts',
+        'Kam se kam 1 Draft me Gaadi No aur Parties/POS darj karein.'
+      );
+      return;
+    }
+
+    let runningArchive = [...archiveRef.current];
+    let runningColorCounter = colorCounterRef.current;
+    let lastMatrix: DemandMatrixData | null = null;
+    const dispatchedIds = new Set<string>();
+    const createdItems: Array<{
+      slotLabel: string;
+      matrix: DemandMatrixData;
+      taggedRecords: ArchiveRecord[];
+      freightMode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
+      freightRate: number;
+    }> = [];
+    const failedLabels: string[] = [];
+
+    for (const slot of candidateSlots) {
+      const cleanVeh = slot.vehicleNo.trim().toUpperCase();
+      const expandedRaw = expandAliasTokensInInput(slot.rawParties, shortNameAliases);
+      const res = generateDemandInTypedSequence({
+        vehicleNo: cleanVeh,
+        rawParties: expandedRaw,
+        routeFilter: slot.routeFilter,
+        cleanedData: cleanedRef.current,
+        archive: runningArchive,
+        colorCounter: runningColorCounter,
+        planMode: slot.planMode,
+        posCodeInput: slot.posCode,
+        orderDateFilter: slot.selectedOrderDates || [],
+        tokenOrderDates: slot.tokenOrderDates || {},
+        demandDateIso: slot.quickDemandDate || undefined,
+        preDemandOverrides: slot.preDemandOverrides || {},
+      });
+      if (!res) {
+        failedLabels.push(`${slot.label} (${cleanVeh})`);
+        continue;
+      }
+      const tagged = tagArchiveRecordsWithBatch(res.archiveRecords);
+      runningArchive = [...runningArchive, ...tagged];
+      runningColorCounter = res.nextColorCounter;
+      lastMatrix = res.matrix;
+      dispatchedIds.add(slot.id);
+      createdItems.push({
+        slotLabel: slot.label,
+        matrix: res.matrix,
+        taggedRecords: tagged,
+        freightMode: slot.quickFreightMode || '',
+        freightRate: Math.max(0, Number(slot.quickFreightRate) || 0),
+      });
+    }
+
+    if (createdItems.length === 0 || !lastMatrix) {
+      pushToast(
+        'warning',
+        'No Drafts Dispatched',
+        'Selected drafts ke liye koi unplanned pending stock/order nahi mila.'
+      );
+      return;
+    }
+
+    recordActionUndoSnapshot(
+      `Generate All Drafts (${createdItems.length})`,
+      createdItems.map((c) => `${c.matrix.vehicleNo} (${c.matrix.colorCode})`).join(', ')
+    );
+
+    archiveRef.current = runningArchive;
+    colorCounterRef.current = runningColorCounter;
+    setArchive(runningArchive);
+    setColorCounter(runningColorCounter);
+
+    for (const item of createdItems) {
+      seedDemandMetaFromVehicle(item.matrix.demandId, item.matrix.vehicleNo, item.taggedRecords);
+      if (item.freightRate > 0 && item.freightMode) {
+        const canonicalKey = normalizeDemandMetaKey(item.matrix.demandId) || item.matrix.demandId.trim();
+        const totalKg = item.taggedRecords.reduce(
+          (sum, r) =>
+            sum +
+            (Number(r.qty) || 0) *
+              parseUnitWeightKg(r.productDescription, defaultBagWeightKg || 50).kg,
+          0
+        );
+        const totalMt = totalKg / 1000;
+        const computedFreightAmount =
+          item.freightMode === 'PER_MT'
+            ? Math.round(item.freightRate * totalMt)
+            : item.freightMode === 'PER_BAG'
+            ? Math.round(item.freightRate * 20 * totalMt)
+            : Math.round(item.freightRate);
+        const cleanVehNoSpace = item.matrix.vehicleNo.trim().toUpperCase().replace(/\s+/g, '');
+        const dirHit = opsConfigRef.current.vehicleDirectory.find(
+          (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVehNoSpace
+        );
+        setDemandMeta((prev) => {
+          const existing = getDemandMetaEntry(prev, canonicalKey);
+          return {
+            ...prev,
+            [canonicalKey]: {
+              driverName: existing?.driverName || dirHit?.driverName || '',
+              driverMobile: existing?.driverMobile || dirHit?.driverMobile || '',
+              transporterName: existing?.transporterName || dirHit?.transporterName || '',
+              lrChallanNo: existing?.lrChallanNo || '',
+              truckCapacityMt: existing?.truckCapacityMt || dirHit?.defaultCapacityMt || 0,
+              maxBags: existing?.maxBags || dirHit?.maxBags || 0,
+              ...(existing || {}),
+              freightMode: item.freightMode as 'FIXED' | 'PER_BAG' | 'PER_MT',
+              freightRate: item.freightRate,
+              freightAmount: computedFreightAmount,
+            },
+          };
+        });
+      }
+      if (!isHoldPlaceholderVehicle(item.matrix.vehicleNo)) {
+        recordVehicleNoInDirectory(
+          item.matrix.vehicleNo,
+          item.matrix.route,
+          item.freightRate > 0 && item.freightMode
+            ? {
+                freightMode: item.freightMode as 'FIXED' | 'PER_BAG' | 'PER_MT',
+                freightRate: item.freightRate,
+              }
+            : undefined
+        );
+      }
+    }
+
+    const nextSlots = syncedSlots.map((s, idx) =>
+      dispatchedIds.has(s.id)
+        ? {
+            ...makeEmptyDraftSlot(idx + 1, defaultQuickFreightMode),
+            id: s.id,
+            label: s.label,
+          }
+        : s
+    );
+    const remainingFilled = nextSlots.find((s) =>
+      Boolean(s.vehicleNo.trim() || s.rawParties.trim() || s.posCode.trim())
+    );
+    const nextActiveSlot = remainingFilled || nextSlots[0];
+    setDraftSlots(nextSlots);
+    setActiveDraftSlotId(nextActiveSlot.id);
+    persistDraftSlotsNow(nextSlots, nextActiveSlot.id);
+    applyDraftSlotToForm(nextActiveSlot);
+    clearQuickInputAutoDraft();
+    setRestoredAutoDraftAt(null);
+    setCurrentMatrix(lastMatrix);
+    setBaselineMatrix(lastMatrix);
+    setUndoStack([]);
+    setHasUnsavedEdits(false);
+
+    if (!remainingFilled && !showQuickInputPopupRef.current) {
+      setActiveTab(createdItems.length > 1 ? 'demand_archive' : 'demand_view');
+    }
+
+    const totalBagsAll = createdItems.reduce(
+      (s, it) => s + it.taggedRecords.reduce((a, r) => a + (Number(r.qty) || 0), 0),
+      0
+    );
+    appendActivityLog(
+      'BATCH_MULTI_TRUCK',
+      `Generated ${createdItems.length} Draft Demands`,
+      createdItems.map((c) => `${c.matrix.vehicleNo} (${c.matrix.colorCode})`).join(', ')
+    );
+    pushToast(
+      'success',
+      `${createdItems.length} Draft Demand(s) Ready`,
+      `Created ${createdItems.map((c) => c.matrix.vehicleNo).join(', ')} (${totalBagsAll.toLocaleString()}b total).${
+        failedLabels.length > 0 ? ` Skipped: ${failedLabels.join(', ')}` : ''
       }`
     );
   };
@@ -4048,6 +6145,7 @@ export function App() {
       cleanedData,
       archive,
       colorCounter,
+      demandDateIso: quickDemandDate || undefined,
     });
     if (!created) {
       pushToast(
@@ -4179,6 +6277,7 @@ export function App() {
       cleanedData,
       archive,
       colorCounter,
+      demandDateIso: quickDemandDate || undefined,
     });
     if (!created) {
       pushToast(
@@ -4631,6 +6730,9 @@ export function App() {
             plantCode: normalizePlantCode(payload.plantCode) || undefined,
             lineItemNo: payload.lineItemNo.trim() || undefined,
             sapObdNo: nextObd,
+            obdPunchedAt: nextObd
+              ? firstOld.obdPunchedAt || new Date().toISOString()
+              : firstOld.obdPunchedAt,
             deducted: prevDeducted,
             status: nextObd
               ? prevDeducted
@@ -4845,6 +6947,8 @@ export function App() {
               pendingBatchId: existingLines[0]?.pendingBatchId,
               pendingBatchSeq: existingLines[0]?.pendingBatchSeq,
               pendingBatchLabel: existingLines[0]?.pendingBatchLabel,
+              salesman: row.salesman || existingLines[0]?.salesman,
+              salesManager: row.salesManager || existingLines[0]?.salesManager,
             });
           }
         }
@@ -5032,31 +7136,257 @@ export function App() {
     );
   };
 
-  const handleRenameVehicleNo = (newVehNo: string) => {
-    const cleanVeh = newVehNo.trim().toUpperCase();
-    if (!cleanVeh || !currentMatrix || currentMatrix.isMultiDemand) return;
-    if (checkLockedDemandGuard(currentMatrix.demandId)) return;
-    recordActionUndoSnapshot(
-      `Rename Gaadi (${currentMatrix.vehicleNo} -> ${cleanVeh})`,
-      currentMatrix.demandId
+  const buildRenamedDemandId = (
+    oldDemandId: string,
+    newVehicleNo: string,
+    existingIdsUpper: Set<string>
+  ): string => {
+    const cleanVeh = newVehicleNo.trim().toUpperCase().replace(/\s+/g, '');
+    const oldTrim = (oldDemandId || '').trim();
+    if (!cleanVeh || !oldTrim) return oldTrim;
+    const stampMatch = oldTrim.match(/(_\d{8}_\d{6}(?:_\d+)?)$/);
+    const underscoreIdx = oldTrim.indexOf('_');
+    const suffix = stampMatch
+      ? stampMatch[1]
+      : underscoreIdx > 0
+      ? oldTrim.slice(underscoreIdx)
+      : (() => {
+          const now = new Date();
+          const pad = (n: number) => String(n).padStart(2, '0');
+          return `_${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(
+            now.getHours()
+          )}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+        })();
+    const baseId = `${cleanVeh}${suffix}`;
+    const oldUp = oldTrim.toUpperCase();
+    if (baseId.toUpperCase() === oldUp) return oldTrim;
+    if (!existingIdsUpper.has(baseId.toUpperCase())) return baseId;
+    let seq = 2;
+    while (existingIdsUpper.has(`${baseId}_${seq}`.toUpperCase())) {
+      seq += 1;
+    }
+    return `${baseId}_${seq}`;
+  };
+
+  const applyDemandVehicleReplacements = (
+    replacements: Array<{
+      demandId: string;
+      newVehicleNo: string;
+      oldVehicleNo?: string;
+      routeHint?: string;
+    }>,
+    opts?: {
+      undoTitle?: string;
+      toastTitle?: string;
+      toastDetailSuffix?: string;
+      keepUnsavedEdits?: boolean;
+      useDayCloseLockOnly?: boolean;
+    }
+  ): Array<{ oldDemandId: string; newDemandId: string; oldVehicleNo: string; newVehicleNo: string }> => {
+    if (!replacements || replacements.length === 0) return [];
+
+    const reservedIdsUpper = new Set<string>(
+      archiveRef.current.map((r) => r.demandId.trim().toUpperCase()).filter(Boolean)
     );
-    pushUndoSnapshot(currentMatrix);
-    setCurrentMatrix((prev) => {
-      if (!prev || prev.isMultiDemand) return prev;
+    if (currentMatrix && !currentMatrix.isMultiDemand && currentMatrix.demandId) {
+      reservedIdsUpper.add(currentMatrix.demandId.trim().toUpperCase());
+    }
+
+    const validFixes: Array<{
+      oldDemandId: string;
+      oldIdUp: string;
+      newDemandId: string;
+      oldVehicleNo: string;
+      cleanVeh: string;
+      routeHint?: string;
+    }> = [];
+    const lockedIds: string[] = [];
+    const seenIds = new Set<string>();
+
+    for (const f of replacements) {
+      const oldTrim = (f.demandId || '').trim();
+      const oldIdUp = oldTrim.toUpperCase();
+      const cleanVeh = (f.newVehicleNo || '').trim().toUpperCase().replace(/\s+/g, '');
+      if (!oldIdUp || !cleanVeh || seenIds.has(oldIdUp)) continue;
+      seenIds.add(oldIdUp);
+
+      const isLocked = opts?.useDayCloseLockOnly
+        ? Boolean(getDemandDayCloseLock(oldTrim))
+        : isDemandIdLocked(oldTrim);
+      if (isLocked) {
+        lockedIds.push(oldTrim);
+        continue;
+      }
+
+      // Free the old ID slot before allocating the new renamed ID
+      reservedIdsUpper.delete(oldIdUp);
+      const newDemandId = buildRenamedDemandId(oldTrim, cleanVeh, reservedIdsUpper);
+      reservedIdsUpper.add(newDemandId.toUpperCase());
+
+      const existingRec = archiveRef.current.find(
+        (r) => r.demandId.trim().toUpperCase() === oldIdUp
+      );
+      const resolvedOldVeh = (
+        f.oldVehicleNo ||
+        existingRec?.vehicleNo ||
+        (currentMatrix && !currentMatrix.isMultiDemand && currentMatrix.demandId.trim().toUpperCase() === oldIdUp
+          ? currentMatrix.vehicleNo
+          : '')
+      )
+        .trim()
+        .toUpperCase();
+
+      validFixes.push({
+        oldDemandId: oldTrim,
+        oldIdUp,
+        newDemandId,
+        oldVehicleNo: resolvedOldVeh,
+        cleanVeh,
+        routeHint: f.routeHint || existingRec?.route,
+      });
+    }
+
+    if (validFixes.length === 0) {
+      if (lockedIds.length > 0) {
+        checkLockedDemandGuard(lockedIds[0]);
+      }
+      return [];
+    }
+
+    const fixMap = new Map(validFixes.map((f) => [f.oldIdUp, f]));
+    recordActionUndoSnapshot(
+      opts?.undoTitle || `Replace Gaadi & Demand ID (${validFixes.length})`,
+      validFixes
+        .map((f) => `${f.oldDemandId} -> ${f.newDemandId}`)
+        .join(', ')
+    );
+
+    const nextArchive = archiveRef.current.map((rec) => {
+      const hit = fixMap.get(rec.demandId.trim().toUpperCase());
+      return hit ? { ...rec, demandId: hit.newDemandId, vehicleNo: hit.cleanVeh } : rec;
+    });
+    archiveRef.current = nextArchive;
+    setArchive(nextArchive);
+
+    const applyToMatrix = (prev: DemandMatrixData | null): DemandMatrixData | null => {
+      if (!prev) return prev;
+      if (!prev.isMultiDemand) {
+        const hit = fixMap.get(prev.demandId.trim().toUpperCase());
+        if (!hit) return prev;
+        return {
+          ...prev,
+          demandId: hit.newDemandId,
+          vehicleNo: hit.cleanVeh,
+          rows: prev.rows.map((r) => ({
+            ...r,
+            demandId: hit.newDemandId,
+            vehicleNo: hit.cleanVeh,
+          })),
+        };
+      }
+      const hasAnyRowHit = prev.rows.some(
+        (r) => r.demandId && fixMap.has(r.demandId.trim().toUpperCase())
+      );
+      if (!hasAnyRowHit) return prev;
       return {
         ...prev,
-        vehicleNo: cleanVeh,
-        rows: prev.rows.map((r) => ({ ...r, vehicleNo: cleanVeh })),
+        rows: prev.rows.map((r) => {
+          const hit = r.demandId ? fixMap.get(r.demandId.trim().toUpperCase()) : undefined;
+          return hit ? { ...r, demandId: hit.newDemandId, vehicleNo: hit.cleanVeh } : r;
+        }),
       };
-    });
-    setHasUnsavedEdits(true);
-    if (!isHoldPlaceholderVehicle(cleanVeh)) {
-      recordVehicleNoInDirectory(cleanVeh, currentMatrix.route);
+    };
+
+    if (currentMatrix) {
+      setCurrentMatrix((prev) => applyToMatrix(prev));
+      setBaselineMatrix((prev) => applyToMatrix(prev));
+      if (!opts?.keepUnsavedEdits) {
+        setHasUnsavedEdits(false);
+      }
     }
+
+    // Migrate Demand Logistics Meta from oldDemandId key -> newDemandId key without losing any fields
+    setDemandMeta((prev) => {
+      const next = { ...prev };
+      for (const f of validFixes) {
+        const cleanVehNoSpace = f.cleanVeh.replace(/\s+/g, '');
+        const dirHit = opsConfigRef.current.vehicleDirectory.find(
+          (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVehNoSpace
+        );
+        const oldCanon = normalizeDemandMetaKey(f.oldDemandId) || f.oldDemandId;
+        const newCanon = normalizeDemandMetaKey(f.newDemandId) || f.newDemandId;
+        const existing = getDemandMetaEntry(next, oldCanon);
+
+        // Remove old key(s) matching oldCanon if renamed
+        if (oldCanon !== newCanon) {
+          for (const k of Object.keys(next)) {
+            if (normalizeDemandMetaKey(k) === oldCanon) {
+              delete next[k];
+            }
+          }
+        }
+
+        next[newCanon] = {
+          driverName: existing?.driverName || dirHit?.driverName || '',
+          driverMobile: existing?.driverMobile || dirHit?.driverMobile || '',
+          transporterName: existing?.transporterName || dirHit?.transporterName || '',
+          lrChallanNo: existing?.lrChallanNo || '',
+          truckCapacityMt: existing?.truckCapacityMt || dirHit?.defaultCapacityMt || 0,
+          maxBags: existing?.maxBags || dirHit?.maxBags || 0,
+          ...(existing || {}),
+          ...(!isHoldPlaceholderVehicle(f.cleanVeh) && existing?.carryForwardStatus === 'POSTPONED_HOLD'
+            ? { carryForwardStatus: 'ACTIVE' as const }
+            : {}),
+        };
+      }
+      return next;
+    });
+
+    for (const f of validFixes) {
+      if (!isHoldPlaceholderVehicle(f.cleanVeh)) {
+        recordVehicleNoInDirectory(f.cleanVeh, f.routeHint);
+      }
+    }
+
+    const summary = validFixes
+      .map((f) => `${f.oldDemandId} → ${f.newDemandId}`)
+      .join(', ');
     pushToast(
       'success',
-      'Vehicle Number Updated',
-      `Gaadi No changed to ${cleanVeh} across Demand View, Archive, Row-Wise & Daily Summary.`
+      opts?.toastTitle || `Gaadi & Demand No Updated (${validFixes.length})`,
+      `${summary}${opts?.toastDetailSuffix ? ` — ${opts.toastDetailSuffix}` : ''}${
+        lockedIds.length > 0 ? ` (${lockedIds.length} day-locked skipped)` : ''
+      }`
+    );
+
+    return validFixes.map((f) => ({
+      oldDemandId: f.oldDemandId,
+      newDemandId: f.newDemandId,
+      oldVehicleNo: f.oldVehicleNo,
+      newVehicleNo: f.cleanVeh,
+    }));
+  };
+
+  const handleRenameVehicleNo = (newVehNo: string) => {
+    const cleanVeh = newVehNo.trim().toUpperCase().replace(/\s+/g, '');
+    if (!cleanVeh || !currentMatrix || currentMatrix.isMultiDemand) return;
+    if (checkLockedDemandGuard(currentMatrix.demandId)) return;
+    pushUndoSnapshot(currentMatrix);
+    applyDemandVehicleReplacements(
+      [
+        {
+          demandId: currentMatrix.demandId,
+          oldVehicleNo: currentMatrix.vehicleNo,
+          newVehicleNo: cleanVeh,
+          routeHint: currentMatrix.route,
+        },
+      ],
+      {
+        undoTitle: `Rename Gaadi (${currentMatrix.vehicleNo} -> ${cleanVeh})`,
+        toastTitle: 'Vehicle & Demand No Updated',
+        toastDetailSuffix: `Gaadi No (${cleanVeh}) aur Demand ID dono Archive, Matrix & Summary mein update ho gaye.`,
+        keepUnsavedEdits: hasUnsavedEdits,
+      }
     );
   };
 
@@ -5093,6 +7423,9 @@ export function App() {
         planMode,
         posCodeInput: quickPosCode,
         orderDateFilter: selectedOrderDates,
+        tokenOrderDates,
+        demandDateIso: quickDemandDate || undefined,
+        preDemandOverrides: ln.preDemandOverrides,
       });
 
       if (!res) {
@@ -5203,63 +7536,37 @@ export function App() {
     return { createdCount, failedTokens: allFailed };
   };
 
-  // Easy 2 & 3: Reassign Real Gaadi No on Hold/Archived Demand + Toggle Postpone Carry-Forward
+  // Easy 2 & 3: Reassign Real Gaadi No on Hold/Archived Demand + Auto-Rename Demand ID
   const handleReassignHoldVehicle = (demandId: string, newVehicleNo: string) => {
     const cleanVeh = newVehicleNo.trim().toUpperCase().replace(/\s+/g, '');
     if (!cleanVeh || !demandId) return;
-    if (checkLockedDemandGuard(demandId)) return;
-    recordActionUndoSnapshot(`Assign Gaadi -> ${cleanVeh}`, demandId);
-    const idUp = demandId.trim().toUpperCase();
-    const nextArchive = archiveRef.current.map((rec) =>
-      rec.demandId.trim().toUpperCase() === idUp ? { ...rec, vehicleNo: cleanVeh } : rec
+    applyDemandVehicleReplacements(
+      [{ demandId, newVehicleNo: cleanVeh }],
+      {
+        undoTitle: `Assign Gaadi -> ${cleanVeh}`,
+        toastTitle: `Gaadi & Demand No Updated: ${cleanVeh}`,
+        toastDetailSuffix: `Real Gaadi No (${cleanVeh}) aur naya Demand No update ho gaya.`,
+      }
     );
-    archiveRef.current = nextArchive;
-    setArchive(nextArchive);
+  };
 
-    if (currentMatrix && !currentMatrix.isMultiDemand && currentMatrix.demandId.trim().toUpperCase() === idUp) {
-      setCurrentMatrix((prev) =>
-        prev
-          ? {
-              ...prev,
-              vehicleNo: cleanVeh,
-              rows: prev.rows.map((r) => ({ ...r, vehicleNo: cleanVeh })),
-            }
-          : prev
-      );
-      setHasUnsavedEdits(false);
-    }
-
-    const cleanVehNoSpace = cleanVeh.replace(/\s+/g, '');
-    const dirHit = opsConfigRef.current.vehicleDirectory.find(
-      (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVehNoSpace
-    );
-    const canonicalKey = normalizeDemandMetaKey(demandId) || demandId.trim();
-    setDemandMeta((prev) => {
-      const existing = getDemandMetaEntry(prev, canonicalKey);
-      return {
-        ...prev,
-        [canonicalKey]: {
-          driverName: existing?.driverName || dirHit?.driverName || '',
-          driverMobile: existing?.driverMobile || dirHit?.driverMobile || '',
-          transporterName: existing?.transporterName || dirHit?.transporterName || '',
-          lrChallanNo: existing?.lrChallanNo || '',
-          truckCapacityMt: existing?.truckCapacityMt || dirHit?.defaultCapacityMt || 0,
-          maxBags: existing?.maxBags || dirHit?.maxBags || 0,
-          ...(existing || {}),
-          ...(existing?.carryForwardStatus === 'POSTPONED_HOLD'
-            ? { carryForwardStatus: 'ACTIVE' as const }
-            : {}),
-        },
-      };
-    });
-
-    if (!isHoldPlaceholderVehicle(cleanVeh)) {
-      recordVehicleNoInDirectory(cleanVeh);
-    }
-    pushToast(
-      'success',
-      `Gaadi No Assigned: ${cleanVeh}`,
-      `${demandId} par real Gaadi No ${cleanVeh} update ho gaya.`
+  // VL06O 0-Error 1-Click Fix: Bulk replace swapped vehicle numbers + rename Demand IDs directly from Detailed Audit
+  const handleFixDemandVehiclesFromVl06o = (
+    fixes: Array<{ demandId: string; oldVehicleNo: string; newVehicleNo: string }>
+  ) => {
+    if (!fixes || fixes.length === 0) return;
+    applyDemandVehicleReplacements(
+      fixes.map((f) => ({
+        demandId: f.demandId,
+        oldVehicleNo: f.oldVehicleNo,
+        newVehicleNo: f.newVehicleNo,
+      })),
+      {
+        undoTitle: `VL06O Fix Gaadi & Demand No (${fixes.length})`,
+        toastTitle: `Gaadi & Demand No Fixed (${fixes.length} Truck)`,
+        toastDetailSuffix: 'Demand ID & Gaadi No dono update ho gaye — VL06O audit live refresh ho gaya!',
+        useDayCloseLockOnly: true,
+      }
     );
   };
 
@@ -5325,19 +7632,25 @@ export function App() {
         obdByDemand.set(p.matchedDemandId.trim().toUpperCase(), p.obdNo.trim());
       }
     }
+    const prevArchive = archiveRef.current;
+    captureShortageIdentityBeforeObd(Array.from(obdByDemand.keys()), prevArchive);
     let hitLines = 0;
-    setArchive((prev) =>
-      prev.map((rec) => {
-        const obd = obdByDemand.get(rec.demandId.trim().toUpperCase());
-        if (!obd) return rec;
-        hitLines += 1;
-        return {
-          ...rec,
-          status: isArchiveDeducted(rec) ? 'SAP Punched (Deducted)' : 'SAP Punched',
-          sapObdNo: obd,
-        };
-      })
-    );
+    const todayStampIso = localDateIso();
+    const punchedAtNow = new Date().toISOString();
+    const nextArchive = prevArchive.map((rec) => {
+      const obd = obdByDemand.get(rec.demandId.trim().toUpperCase());
+      if (!obd) return rec;
+      hitLines += 1;
+      return {
+        ...rec,
+        status: isArchiveDeducted(rec) ? ('SAP Punched (Deducted)' as const) : ('SAP Punched' as const),
+        sapObdNo: obd,
+        obdDateIso: rec.obdDateIso || todayStampIso,
+        obdPunchedAt: rec.obdPunchedAt || punchedAtNow,
+      };
+    });
+    archiveRef.current = nextArchive;
+    setArchive(nextArchive);
     markDemandsClearedIfCarryForward(Array.from(obdByDemand.keys()));
     pushToast(
       'success',
@@ -5713,6 +8026,8 @@ export function App() {
             pendingBatchId: prevRec?.pendingBatchId || existingForId[0]?.pendingBatchId,
             pendingBatchSeq: prevRec?.pendingBatchSeq ?? existingForId[0]?.pendingBatchSeq,
             pendingBatchLabel: prevRec?.pendingBatchLabel || existingForId[0]?.pendingBatchLabel,
+            salesman: row.salesman || prevRec?.salesman,
+            salesManager: row.salesManager || prevRec?.salesManager,
           });
         }
       }
@@ -5753,7 +8068,7 @@ export function App() {
           movedArchiveLines.push({
             id: `${newDemandId}_mv_${mIdx}_${Math.random().toString(36).slice(2, 6)}`,
             demandId: newDemandId,
-            dateTime: now.toISOString(),
+            dateTime: currentMatrix.dateTime || now.toISOString(),
             vehicleNo: cleanVeh,
             route: row.route,
             agNo: row.agNo,
@@ -5783,6 +8098,8 @@ export function App() {
             pendingBatchId: prevRec?.pendingBatchId || existingForId[0]?.pendingBatchId,
             pendingBatchSeq: prevRec?.pendingBatchSeq ?? existingForId[0]?.pendingBatchSeq,
             pendingBatchLabel: prevRec?.pendingBatchLabel || existingForId[0]?.pendingBatchLabel,
+            salesman: row.salesman || prevRec?.salesman,
+            salesManager: row.salesManager || prevRec?.salesManager,
           });
         }
       }
@@ -5859,29 +8176,60 @@ export function App() {
     }
   };
 
+  const buildCurrentFullWorkbookParams = () => ({
+    cleanedData,
+    archive,
+    currentMatrix,
+    quickInput: {
+      vehicleNo,
+      rawParties,
+      routeFilter,
+      freightRate: Number(quickFreightRate) || undefined,
+      freightMode: quickFreightMode || undefined,
+      channel: planMode,
+      posCode: quickPosCode,
+    },
+    demandMeta,
+    defaultBagWeightKg,
+    fgStock: effectiveFgStock,
+    fgDeductionMode,
+    fgBaselineAt: opsConfig.fgBaselineAt,
+    opsConfig,
+    lastSapRecoSnapshot,
+  });
+
   const handleExportWorkbookSafe = async () => {
     try {
-      await exportFullWorkbookExcel({
-        cleanedData,
-        archive,
-        currentMatrix,
-        quickInput: { vehicleNo, rawParties, routeFilter },
-        demandMeta,
-        defaultBagWeightKg,
-        fgStock: effectiveFgStock,
-        fgDeductionMode,
-        fgBaselineAt: opsConfig.fgBaselineAt,
-      });
+      await exportFullWorkbookExcel(buildCurrentFullWorkbookParams());
       pushToast(
         'success',
-        'Colour Workbook Exported',
-        'Downloaded full workbook .xlsx with Route Summary, FG Stock Master, Product Tally, live =SUM() formulas, and sheet tab colours.'
+        'Complete Workbook Exported',
+        'Downloaded full 25+ sheet workbook (.xlsx) with Quick Input KPIs, Pending/Route/Production Plans, Freight, MIS, 360 Reco, Masters & live Excel formulas.'
       );
     } catch (err) {
       pushToast(
         'error',
         'Export Failed',
         err instanceof Error ? err.message : 'Unable to generate Excel workbook.'
+      );
+    }
+  };
+
+  const handleExportOfflineExcelSoftwareZip = async () => {
+    try {
+      const zipName = await exportCompleteOfflineExcelSoftwareZip(
+        buildCurrentFullWorkbookParams()
+      );
+      pushToast(
+        'success',
+        'Offline Excel Software Kit Ready (.zip)',
+        `Downloaded ${zipName} — Extract karke LAUNCH_EXCEL_SOFTWARE.bat par double-click karein, 25 VBA Macros & live formulas wali .xlsm software file khud ban kar open ho jayegi.`
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'Offline Excel Kit Failed',
+        err instanceof Error ? err.message : 'Unable to build Offline Excel Software ZIP.'
       );
     }
   };
@@ -5994,6 +8342,7 @@ export function App() {
 
       fgStockRef.current = items;
       setFgStock(items);
+      persistFgBaselineAt(snapshotIso);
       setOpsConfig((prev) => ({
         ...prev,
         fgBaselineAt: snapshotIso,
@@ -6112,6 +8461,7 @@ export function App() {
       } catch {
         // Ignore storage removal errors
       }
+      persistFgBaselineAt('');
       setOpsConfig((prev) => ({
         ...prev,
         fgBaselineAt: '',
@@ -6126,6 +8476,7 @@ export function App() {
     if (isFullReplacement || !opsConfigRef.current.fgBaselineAt) {
       const nextBaseline = nextStock[0]?.updatedAt || new Date().toISOString();
       const totalOpeningBags = nextStock.reduce((s, it) => s + (Number(it.stockQty) || 0), 0);
+      persistFgBaselineAt(nextBaseline);
       setOpsConfig((prev) => ({
         ...prev,
         fgBaselineAt: nextBaseline,
@@ -6133,7 +8484,27 @@ export function App() {
         openingFgSnapshotAt: nextBaseline,
       }));
     }
-  }, []);
+  }, [persistFgBaselineAt]);
+
+  const handleSyncFgBaselineNow = useCallback(() => {
+    const nowIso = new Date().toISOString();
+    persistFgBaselineAt(nowIso);
+    setOpsConfig((prev) => ({
+      ...prev,
+      fgBaselineAt: nowIso,
+      openingFgSnapshotAt: nowIso,
+    }));
+    appendActivityLog(
+      'PRODUCTION_ADDED',
+      'FG Stock Cutoff Synced',
+      'Marked current FG stock as fresh baseline — earlier planned demands will not double-deduct.'
+    );
+    pushToast(
+      'success',
+      'FG Baseline Synced to Now',
+      'Abhi tak ki purani planned demands current FG stock se dubara minus nahi hongi — sirf aage ki nayi demands deduct hongi (refresh par bhi saved rahega).'
+    );
+  }, [appendActivityLog, persistFgBaselineAt, pushToast]);
 
   const handleDownloadFgTemplateSafe = async () => {
     try {
@@ -6198,6 +8569,7 @@ export function App() {
       cleanedData,
       archive,
       colorCounter,
+      demandDateIso: quickDemandDate || undefined,
     });
     if (!res) {
       pushToast(
@@ -6273,26 +8645,82 @@ export function App() {
     }
   };
 
+  const handleInspectBackupFileReadOnly = async (file: File) => {
+    try {
+      let rawRecords: ArchiveRecord[] = [];
+      let labelName = file.name;
+      if (file.name.toLowerCase().endsWith('.json')) {
+        const text = await file.text();
+        const full = parseFullWorkspaceJsonPayload(text);
+        if (full) {
+          rawRecords = full.archive;
+        } else {
+          const parsedRaw = JSON.parse(text) as unknown;
+          if (Array.isArray(parsedRaw)) {
+            rawRecords = parsedRaw as ArchiveRecord[];
+          } else if (
+            parsedRaw &&
+            typeof parsedRaw === 'object' &&
+            Array.isArray((parsedRaw as { archive?: unknown }).archive)
+          ) {
+            rawRecords = (parsedRaw as { archive: ArchiveRecord[] }).archive;
+          } else {
+            throw new Error('Selected JSON file me archive records nahi mile.');
+          }
+        }
+      } else {
+        const parsedXlsx = await parseArchiveBackupFile(file);
+        rawRecords = parsedXlsx.records;
+        labelName = parsedXlsx.fileName || file.name;
+      }
+
+      const { normalized } = normalizeArchiveRecords(rawRecords, colorCounterRef.current);
+      if (normalized.length === 0) {
+        pushToast('warning', 'No Records Found', `"${labelName}" me koi demand rows nahi mili.`);
+        return;
+      }
+      const demandCount = getDistinctDemandSummaries(normalized).length;
+      const snap: ArchiveBackupSnapshot = {
+        id: `file_peek_${Date.now()}`,
+        name: `File Peek · ${labelName}`,
+        createdAt: new Date().toISOString(),
+        recordCount: normalized.length,
+        demandCount,
+        records: normalized,
+      };
+      setEphemeralPeekBackup(snap);
+      setInspectBackupId(snap.id);
+      setShowBackupModal(false);
+      setActiveTab('demand_archive');
+      pushToast(
+        'success',
+        'Read-Only Backup Loaded',
+        `"${labelName}" (${demandCount} demands · ${normalized.length} lines) Read-Only khul gayi hai — aaj ka live planning bilkul untouched hai.`
+      );
+    } catch (err) {
+      pushToast(
+        'error',
+        'Read-Only Backup Open Failed',
+        err instanceof Error ? err.message : 'Unable to read selected backup file.'
+      );
+    }
+  };
+
   const handleImportArchiveBackupFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
     try {
+      upsertAutoBackupSnapshot(archiveRef.current);
       const { records, fileName } = await parseArchiveBackupFile(file);
       const { normalized, nextColorCounter } = normalizeArchiveRecords(records, colorCounter);
       archiveRef.current = normalized;
       setArchive(normalized);
       setColorCounter(nextColorCounter);
       const summaries = getDistinctDemandSummaries(normalized);
-      const restoredIds = new Set(summaries.map((s) => normalizeDemandMetaKey(s.demandId)));
-      setDemandMeta((prev) => {
-        const pruned: Record<string, DemandLogisticsMeta> = {};
-        for (const [k, v] of Object.entries(prev)) {
-          if (restoredIds.has(normalizeDemandMetaKey(k))) pruned[k] = v;
-        }
-        demandMetaRef.current = pruned;
-        return pruned;
-      });
+      const todayIso = localDateIso();
+      const importedDateIso = resolvePrimaryArchiveDateIso(normalized);
+      setQuickDemandDate(importedDateIso && importedDateIso !== todayIso ? importedDateIso : '');
       if (summaries.length > 0) {
         const rawMat = buildDemandMatrixFromArchiveIds(normalized, [
           summaries[summaries.length - 1].demandId,
@@ -6309,8 +8737,8 @@ export function App() {
       setShowBackupModal(false);
       pushToast(
         'success',
-        'Archive Restored from Excel',
-        `Imported ${normalized.length} rows (${summaries.length} demands) from ${fileName}.`
+        'Backup Loaded (Aaj Ka Data Safe Hai)',
+        `Loaded ${normalized.length} rows (${summaries.length} demands) from ${fileName}. Upar 'Wapas Today' dabakar kabhi bhi aaj par laut sakte hain.`
       );
     } catch (err) {
       pushToast(
@@ -6460,6 +8888,8 @@ export function App() {
               pendingBatchId: prevRec?.pendingBatchId || existingForId[0]?.pendingBatchId,
               pendingBatchSeq: prevRec?.pendingBatchSeq ?? existingForId[0]?.pendingBatchSeq,
               pendingBatchLabel: prevRec?.pendingBatchLabel || existingForId[0]?.pendingBatchLabel,
+              salesman: row.salesman || prevRec?.salesman || cleanRec?.salesman,
+              salesManager: row.salesManager || prevRec?.salesManager || cleanRec?.salesManager,
             });
           }
         }
@@ -6505,6 +8935,7 @@ export function App() {
 
       archiveRef.current = nextArchive;
       setArchive(nextArchive);
+      syncUpdatedDemandsIntoBackups(nextArchive, [matrix.demandId]);
 
       // If this demand was previously deducted from Cleaned_Data, reconcile the exact qty delta
       if (prevDeducted) {
@@ -6528,7 +8959,7 @@ export function App() {
       }
       return true;
     },
-    [pushToast, recordActionUndoSnapshot]
+    [pushToast, recordActionUndoSnapshot, syncUpdatedDemandsIntoBackups]
   );
 
   // Debounced Auto-Save & Sync whenever Demand_View is edited with Auto-Save ON
@@ -6686,38 +9117,339 @@ export function App() {
   };
 
   const handleRestoreBackup = (snapshot: ArchiveBackupSnapshot) => {
-    archiveRef.current = snapshot.records;
-    setArchive(snapshot.records);
-    const summaries = getDistinctDemandSummaries(snapshot.records);
-    const restoredIds = new Set(summaries.map((s) => normalizeDemandMetaKey(s.demandId)));
-    setDemandMeta((prev) => {
-      const pruned: Record<string, DemandLogisticsMeta> = {};
-      for (const [k, v] of Object.entries(prev)) {
-        if (restoredIds.has(normalizeDemandMetaKey(k))) pruned[k] = v;
-      }
-      demandMetaRef.current = pruned;
-      return pruned;
+    const snapDate = resolvePrimaryArchiveDateIso(snapshot.records) || localDateIso();
+    handleActivateWorkspaceDate(snapDate, snapshot.records, { label: snapshot.name });
+  };
+
+  const handleLoadBackupSafe = (snapshot: ArchiveBackupSnapshot) => {
+    const snapDate = resolvePrimaryArchiveDateIso(snapshot.records) || localDateIso();
+    handleActivateWorkspaceDate(snapDate, snapshot.records, {
+      label: snapshot.name,
+      nextTab: 'demand_archive',
     });
-    if (summaries.length > 0) {
-      const rawMat = buildDemandMatrixFromArchiveIds(snapshot.records, [
-        summaries[summaries.length - 1].demandId,
-      ]);
-      const enriched = rawMat
-        ? enrichMatrixOrderMetadata(rawMat, cleanedRef.current, snapshot.records)
-        : null;
-      setCurrentMatrix(enriched);
-      setBaselineMatrix(enriched);
-    } else {
-      setCurrentMatrix(null);
-      setBaselineMatrix(null);
+  };
+
+  // NON-DESTRUCTIVE BACKUP MERGE (Preserve active Today / Kal / Backdate planned qty)
+  const handleMergeBackup = (snapshot: ArchiveBackupSnapshot, dateIsoFilter?: string) => {
+    const normRes = normalizeArchiveRecords(snapshot.records, colorCounterRef.current);
+    const candidateRecords = dateIsoFilter
+      ? normRes.normalized.filter((r) => normalizeDateIso(r.dateTime) === dateIsoFilter)
+      : normRes.normalized;
+
+    if (candidateRecords.length === 0) {
+      pushToast(
+        'warning',
+        'No Matching Backup Rows',
+        dateIsoFilter
+          ? `${snapshot.name} mein ${dateIsoFilter} date ka koi archived demand nahi mila.`
+          : `${snapshot.name} mein koi valid archived rows nahi hain.`
+      );
+      return;
     }
-    setUndoStack([]);
-    setHasUnsavedEdits(false);
+
+    const existingDemandIds = new Set(
+      archiveRef.current.map((r) => r.demandId.trim().toUpperCase())
+    );
+    const existingRowKeys = new Set(
+      archiveRef.current.map(
+        (r) =>
+          `${r.demandId.trim().toUpperCase()}||${(r.salesOrder || '').trim().toUpperCase()}||${normalizeSkuKey(r.materialCode)}`
+      )
+    );
+
+    const recordsToAppend: ArchiveRecord[] = [];
+    const addedDemandIds = new Set<string>();
+    for (const rec of candidateRecords) {
+      const didUp = rec.demandId.trim().toUpperCase();
+      if (existingDemandIds.has(didUp)) continue;
+      const rk = `${didUp}||${(rec.salesOrder || '').trim().toUpperCase()}||${normalizeSkuKey(rec.materialCode)}`;
+      if (existingRowKeys.has(rk)) continue;
+      existingRowKeys.add(rk);
+      addedDemandIds.add(didUp);
+      recordsToAppend.push(rec);
+    }
+
+    if (recordsToAppend.length === 0) {
+      pushToast(
+        'info',
+        'Already Present in Archive',
+        dateIsoFilter
+          ? `${dateIsoFilter} ke saare backup demands pehle se active Archive mein maujood hain.`
+          : `Is backup ke saare demands pehle se active Archive mein maujood hain.`
+      );
+      return;
+    }
+
+    const mergedArchive = [...archiveRef.current, ...recordsToAppend];
+    archiveRef.current = mergedArchive;
+    setArchive(mergedArchive);
+
+    const maxMergedColor = recordsToAppend.reduce(
+      (mx, r) => Math.max(mx, Number(extractDigits(r.colorCode)) || 0),
+      0
+    );
+    if (maxMergedColor > colorCounterRef.current) {
+      colorCounterRef.current = maxMergedColor;
+      setColorCounter(maxMergedColor);
+    }
+
+    const addedBags = recordsToAppend.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+    appendActivityLog(
+      'DEMAND_CREATED',
+      `Safe Merge: ${snapshot.name}`,
+      `Merged ${addedDemandIds.size} demand(s) / ${addedBags} bags${dateIsoFilter ? ` for ${dateIsoFilter}` : ''} without overwriting active Archive`
+    );
     pushToast(
       'success',
-      'Backup Restored',
-      `Restored ${snapshot.recordCount} rows (${snapshot.demandCount} demands) from ${snapshot.name}.`
+      `Safely Merged ${addedDemandIds.size} Demand(s)`,
+      `${addedBags} bags active Archive mein add ho gaye — aaj/kal ka chalu planning qty bilkul safe hai.`
     );
+  };
+
+  // CLEAR PAST DATES ONLY (Auto-Backup & remove < todayIso while preserving Today & Future/Kal plans)
+  const handleClearPastDatesOnly = () => {
+    const todayIso = localDateIso();
+    const pastRows = archiveRef.current.filter((r) => {
+      const iso = normalizeDateIso(r.dateTime);
+      return Boolean(iso && iso < todayIso);
+    });
+    const keptRows = archiveRef.current.filter((r) => {
+      const iso = normalizeDateIso(r.dateTime);
+      return !iso || iso >= todayIso;
+    });
+
+    if (pastRows.length === 0) {
+      pushToast(
+        'info',
+        'No Past-Date Demands',
+        'Archive mein koi purane date ka demand nahi hai — saara data Today ya Future planning ka hai.'
+      );
+      return;
+    }
+
+    const pastDemandsCount = new Set(pastRows.map((r) => r.demandId)).size;
+    const keptDemandsCount = new Set(keptRows.map((r) => r.demandId)).size;
+
+    setConfirmPrompt({
+      title: 'Clear Past Dates Only (Keep Today & Future Plans)',
+      message:
+        `Pehle poore Archive ka backup snapshot + colour .xlsx download hoga.\n\nUske baad sirf purane dates ke ${pastDemandsCount} demands (${pastRows.length} rows) archive se hatenge, jabki Today & Kal/Future ke ${keptDemandsCount} demands (${keptRows.length} rows) bilkul safe rahenge. Continue?`,
+      confirmLabel: 'Backup & Clear Past Dates',
+      tone: 'primary',
+      onConfirm: () => {
+        setConfirmPrompt(null);
+        void (async () => {
+          await handleCreateBackup();
+          archiveRef.current = keptRows;
+          setArchive(keptRows);
+          const keptIds = new Set(
+            keptRows.map((r) => normalizeDemandMetaKey(r.demandId))
+          );
+          setDemandMeta((prev) => {
+            const next: Record<string, DemandLogisticsMeta> = {};
+            for (const [k, v] of Object.entries(prev)) {
+              if (keptIds.has(normalizeDemandMetaKey(k))) next[k] = v;
+            }
+            demandMetaRef.current = next;
+            return next;
+          });
+          pushToast(
+            'success',
+            `Cleared ${pastDemandsCount} Past-Date Demand(s)`,
+            `Today & Future ke ${keptDemandsCount} planned demand(s) safe rakhe gaye hain.`
+          );
+        })();
+      },
+    });
+  };
+
+  // MONTH-END ARCHIVE CLEANUP (EXPORT >N DAYS OLD ROWS TO EXCEL + TRIM FROM LIVE ARCHIVE)
+  const handleMonthEndPruneArchive = (olderThanDays: number) => {
+    const cutoffIso = localDateIso(new Date(Date.now() - olderThanDays * 86400000));
+    const oldRows = archiveRef.current.filter((r) => {
+      const iso = normalizeDateIso(r.dateTime);
+      return Boolean(iso && iso < cutoffIso);
+    });
+    if (oldRows.length === 0) {
+      pushToast(
+        'info',
+        `Koi ${olderThanDays}+ Din Purana Data Nahi`,
+        `Archive me ${cutoffIso} se pehle ki koi demand nahi mili.`
+      );
+      return;
+    }
+    const keptRows = archiveRef.current.filter((r) => {
+      const iso = normalizeDateIso(r.dateTime);
+      return !iso || iso >= cutoffIso;
+    });
+    const oldDemandsCount = new Set(oldRows.map((r) => r.demandId)).size;
+    const keptDemandsCount = new Set(keptRows.map((r) => r.demandId)).size;
+    setConfirmPrompt({
+      title: `Month-End Archive Cleanup (>${olderThanDays} Days)`,
+      message:
+        `Pehle ${oldDemandsCount} purani demands (${oldRows.length} rows, < ${cutoffIso}) ki Excel file download hogi aur backup snapshot save hoga.\n\nUske baad recent ${keptDemandsCount} demands ko safe rakh kar purana data archive se trim kar diya jayega. Continue?`,
+      confirmLabel: `Export Excel & Trim >${olderThanDays}d`,
+      tone: 'primary',
+      onConfirm: () => {
+        setConfirmPrompt(null);
+        void (async () => {
+          const pad = (n: number) => String(n).padStart(2, '0');
+          const d = new Date();
+          const stampStr = `Trim_${olderThanDays}d_${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+          await handleCreateBackup();
+          await exportArchiveBackupExcel(oldRows, stampStr);
+          archiveRef.current = keptRows;
+          setArchive(keptRows);
+          const keptIds = new Set(keptRows.map((r) => normalizeDemandMetaKey(r.demandId)));
+          setDemandMeta((prev) => {
+            const next: Record<string, DemandLogisticsMeta> = {};
+            for (const [k, v] of Object.entries(prev)) {
+              if (keptIds.has(normalizeDemandMetaKey(k))) next[k] = v;
+            }
+            demandMetaRef.current = next;
+            return next;
+          });
+          setShowBackupModal(false);
+          pushToast(
+            'success',
+            `Trimmed ${oldDemandsCount} Old Demand(s)`,
+            `Excel backup downloaded (${stampStr}). Archive me ab ${keptDemandsCount} recent demands bachi hain.`
+          );
+        })();
+      },
+    });
+  };
+
+  // MULTI-FILE SAP AUTO-DROP SYNC HANDLER (1. FG -> 2. PENDING -> 3. VL06O)
+  const handleSyncMultiSapFiles = async (
+    items: Array<{ file: File; type: 'fg_stock' | 'pending_orders' | 'billing_obd' }>
+  ) => {
+    let fgDone = 0;
+    let pendingDone = 0;
+    let vl06oDone = 0;
+    let vl06oAutoPunched = 0;
+
+    for (const item of items) {
+      if (item.type === 'fg_stock') {
+        await handleImportFgStockFile(item.file);
+        fgDone += 1;
+      } else if (item.type === 'pending_orders') {
+        await processImportedPendingFile(item.file, { fromWatch: true, autoAdjustUndeducted: true });
+        pendingDone += 1;
+      } else if (item.type === 'billing_obd') {
+        try {
+          const parsedBilling = await parseSapBillingReportFile(item.file, {
+            defaultBagWeightKg: bagWeightRef.current,
+            autoConvertMtToBags: watchConfigRef.current.autoConvertMtToBags,
+          });
+          const recoTodayIso = localDateIso();
+          const { combinedArchive: multiRecoArch, backupDemandIds: multiBackupIds } =
+            buildCombinedRecoArchiveWithBackups(archiveRef.current, backupsRef.current);
+          const rec = reconcileSapBillingAgainstArchive(
+            parsedBilling.lines,
+            multiRecoArch,
+            item.file.name,
+            {
+              detectedQtyHeader: parsedBilling.detectedQtyHeader,
+              detectedSoHeader: parsedBilling.detectedSoHeader,
+              detectedObdHeader: parsedBilling.detectedObdHeader,
+              detectedMatHeader: parsedBilling.detectedMatHeader,
+              recoDateIso: recoTodayIso,
+              backupDemandIds: multiBackupIds,
+            }
+          );
+          const pairsToPunch = rec.demandMatches
+            .filter((m) => m.suggestedObdNos.length > 0)
+            .map((m) => {
+              const merged = Array.from(
+                new Set([
+                  ...String(m.existingObdNo || '')
+                    .split(/[,;\s]+/)
+                    .map((s) => s.trim().toUpperCase())
+                    .filter(Boolean),
+                  ...m.suggestedObdNos.map((s) => s.trim().toUpperCase()).filter(Boolean),
+                ])
+              ).join(', ');
+              return {
+                demandId: m.demandId,
+                obdNo: merged,
+                obdDateIso: m.suggestedObdDateIso,
+                matchedLineObds: m.matchedLineObds,
+                changed:
+                  Boolean(m.needsObdUpdate) ||
+                  merged !== String(m.existingObdNo || '').trim().toUpperCase(),
+              };
+            })
+            .filter((x) => x.changed)
+            .map(({ demandId, obdNo, obdDateIso, matchedLineObds }) => ({
+              demandId,
+              obdNo,
+              obdDateIso,
+              matchedLineObds,
+            }));
+
+          if (pairsToPunch.length > 0) {
+            applyBulkObdRef.current(pairsToPunch, { silent: true });
+            vl06oAutoPunched += pairsToPunch.length;
+          }
+
+          setLastSapRecoSnapshot({
+            id: `sap_drop_${Date.now()}`,
+            savedAtIso: new Date().toISOString(),
+            source: 'MANUAL',
+            fileName: parsedBilling.fileName,
+            recoDateIso: recoTodayIso,
+            selectedQtyCol: parsedBilling.detectedQtyColIndex,
+            autoPunchedCount: pairsToPunch.length,
+            autoCreatedCount: 0,
+            parsedPayload: {
+              lines: parsedBilling.lines,
+              fileName: parsedBilling.fileName,
+              detectedSoHeader: parsedBilling.detectedSoHeader,
+              detectedObdHeader: parsedBilling.detectedObdHeader,
+              detectedMatHeader: parsedBilling.detectedMatHeader,
+              detectedDrHeader: parsedBilling.detectedDrHeader,
+              detectedVehHeader: parsedBilling.detectedVehHeader,
+              detectedPartyHeader: parsedBilling.detectedPartyHeader,
+              detectedDateHeader: parsedBilling.detectedDateHeader,
+              detectedRouteHeader: parsedBilling.detectedRouteHeader,
+              detectedAgHeader: parsedBilling.detectedAgHeader,
+              detectedPosHeader: parsedBilling.detectedPosHeader,
+              detectedPlantHeader: parsedBilling.detectedPlantHeader,
+              detectedHeaders: parsedBilling.detectedHeaders,
+              qtyColumnOptions: parsedBilling.qtyColumnOptions,
+            },
+            result: rec,
+          });
+          vl06oDone += 1;
+        } catch (err) {
+          pushToast(
+            'error',
+            `VL06O Parse Error (${item.file.name})`,
+            err instanceof Error ? err.message : 'VL06O file parse nahi ho payi.'
+          );
+        }
+      }
+    }
+
+    const summaryParts: string[] = [];
+    if (fgDone > 0) summaryParts.push(`${fgDone} FG Stock`);
+    if (pendingDone > 0) summaryParts.push(`${pendingDone} Pending`);
+    if (vl06oDone > 0) {
+      summaryParts.push(
+        `${vl06oDone} VL06O${vl06oAutoPunched > 0 ? ` (${vl06oAutoPunched} OBD punched)` : ''}`
+      );
+    }
+    if (summaryParts.length > 0) {
+      pushToast(
+        'success',
+        'Multi-File SAP Sync Complete',
+        `Sequence me sync complete: ${summaryParts.join(' → ')}.`
+      );
+      if (vl06oDone > 0) {
+        openSapBillingWithTab('date_summary');
+      }
+    }
   };
 
   // 18. START NEW DISPATCH DAY (AUTO-BACKUP + CLEAR ARCHIVE, PRESERVE UNIQUE COLOUR COUNTER)
@@ -6759,6 +9491,7 @@ export function App() {
               setRouteFilter('');
               setPlanMode('ALL');
               setQuickPosCode('');
+              setPreDemandOverrides({});
               setLastUnmatchedTokens([]);
               setActiveTab('quick_input');
               pushToast(
@@ -6826,6 +9559,7 @@ export function App() {
     );
     archiveRef.current = nextArchive;
     setArchive(nextArchive);
+    syncUpdatedDemandsIntoBackups(nextArchive, [targetId]);
     setDemandMeta((prev) => {
       const hasAnyMatch = Object.keys(prev).some((k) => normalizeDemandMetaKey(k) === targetUp);
       if (!hasAnyMatch) return prev;
@@ -6870,6 +9604,79 @@ export function App() {
     );
   };
 
+  const handleDeleteStaleSapDemands = (demandIds: string[]) => {
+    const cleanIds = Array.from(
+      new Set(demandIds.map((id) => String(id || '').trim()).filter(Boolean))
+    );
+    const targetSet = new Set(cleanIds.map((id) => id.toUpperCase()));
+    if (targetSet.size === 0) return;
+
+    const curArchive = archiveRef.current;
+    const removedRows = curArchive.filter((r) =>
+      targetSet.has(r.demandId.trim().toUpperCase())
+    );
+    const existsInBackups = backupsRef.current.some((bkp) =>
+      bkp.records.some((r) => targetSet.has((r.demandId || '').trim().toUpperCase()))
+    );
+    if (removedRows.length === 0 && !existsInBackups) {
+      pushToast('info', 'Nothing to Remove', 'Ye SAP-Auto demands Archive me already remove ho chuki hain.');
+      return;
+    }
+
+    const removedIds = Array.from(
+      new Set([...removedRows.map((r) => r.demandId), ...cleanIds])
+    );
+    recordActionUndoSnapshot(
+      `Remove ${removedIds.length} Absent SAP-Auto Demand(s)`,
+      removedIds.slice(0, 3).join(', ')
+    );
+
+    const nextArchive = curArchive.filter(
+      (r) => !targetSet.has(r.demandId.trim().toUpperCase())
+    );
+    archiveRef.current = nextArchive;
+    setArchive(nextArchive);
+    syncUpdatedDemandsIntoBackups(nextArchive, removedIds);
+
+    setDemandMeta((prev) => {
+      const hasAny = Object.keys(prev).some((k) => targetSet.has(normalizeDemandMetaKey(k)));
+      if (!hasAny) return prev;
+      const copy: Record<string, DemandLogisticsMeta> = {};
+      for (const [k, v] of Object.entries(prev)) {
+        if (!targetSet.has(normalizeDemandMetaKey(k))) copy[k] = v;
+      }
+      demandMetaRef.current = copy;
+      return copy;
+    });
+
+    if (removedRows.some(isArchiveDeducted)) {
+      const nextCleaned = reconcileCleanedDataForDeductedChange(cleanedRef.current, removedRows, []);
+      cleanedRef.current = nextCleaned;
+      setCleanedData(nextCleaned);
+    }
+
+    if (
+      currentMatrix &&
+      targetSet.has(currentMatrix.demandId.trim().toUpperCase())
+    ) {
+      setCurrentMatrix(null);
+      setBaselineMatrix(null);
+      setUndoStack([]);
+      setHasUnsavedEdits(false);
+    }
+
+    appendActivityLog(
+      'DEMAND_DELETED',
+      `Removed ${removedIds.length} Absent SAP-Auto Demand(s)`,
+      `Latest VL06O me absent purani SAP-Auto demands hatayi gayi: ${removedIds.join(', ')}`
+    );
+    pushToast(
+      'success',
+      `${removedIds.length} Absent SAP-Auto Demand Removed`,
+      `${removedIds.slice(0, 3).join(', ')}${removedIds.length > 3 ? ` +${removedIds.length - 3}` : ''} Archive & Backups se hata di gayi (Undo button se wapas la sakte hain).`
+    );
+  };
+
   // 8. DAILY SUMMARY & OPTIONAL CLEAR QUICK_INPUT
   const handleChangeDefaultQuickFreightMode = (mode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT') => {
     setDefaultQuickFreightMode(mode);
@@ -6892,7 +9699,10 @@ export function App() {
     );
   };
 
-  const handleClearQuickInput = () => {
+  const handleClearQuickInput = (options?: {
+    reopenPopup?: boolean;
+    focusTarget?: 'focus-vehicle' | 'focus-express';
+  }) => {
     clearQuickInputAutoDraft();
     setRestoredAutoDraftAt(null);
     setVehicleNo('');
@@ -6901,19 +9711,44 @@ export function App() {
     setPlanMode('ALL');
     setQuickPosCode('');
     setSelectedOrderDates([]);
+    setTokenOrderDates({});
+    setQuickDemandDate('');
+    setPreDemandOverrides({});
     setQuickFreightMode(defaultQuickFreightMode);
     setQuickFreightRate('');
     setLastUnmatchedTokens([]);
-    pushToast('info', 'Quick Input Cleared', 'Ready for the next vehicle sequence.');
+    const clearedSlots = draftSlotsRef.current.map((s, idx) =>
+      s.id === activeDraftSlotIdRef.current
+        ? { ...makeEmptyDraftSlot(idx + 1, defaultQuickFreightMode), id: s.id, label: s.label }
+        : s
+    );
+    setDraftSlots(clearedSlots);
+    persistDraftSlotsNow(clearedSlots, activeDraftSlotIdRef.current);
+    const shouldReopenPopup = Boolean(
+      options?.reopenPopup ||
+        showQuickInputPopupRef.current ||
+        quickPopupSessionActiveRef.current ||
+        activeTabRef.current !== 'quick_input'
+    );
+    if (shouldReopenPopup) {
+      setQuickPopupSessionActive(true);
+      setShowQuickInputPopup(true);
+    }
+    const focusTarget = options?.focusTarget || 'focus-vehicle';
+    pushToast(
+      'info',
+      shouldReopenPopup ? 'Quick Input Cleared · Popup Ready' : 'Quick Input Cleared',
+      'Ready for the next vehicle sequence.'
+    );
     if (typeof window !== 'undefined') {
       requestAnimationFrame(() => {
         window.dispatchEvent(
-          new CustomEvent('gd-quickinput-action', { detail: { action: 'focus-vehicle' } })
+          new CustomEvent('gd-quickinput-action', { detail: { action: focusTarget } })
         );
       });
       window.setTimeout(() => {
         window.dispatchEvent(
-          new CustomEvent('gd-quickinput-action', { detail: { action: 'focus-vehicle' } })
+          new CustomEvent('gd-quickinput-action', { detail: { action: focusTarget } })
         );
       }, 60);
     }
@@ -6921,60 +9756,72 @@ export function App() {
 
   // 9. MARK SAP OBD / PUNCHED
   const handleConfirmMarkObd = (targetId: string, obdNo: string) => {
-    const matchedExists = archiveRef.current.some(
-      (r) => r.demandId.trim().toUpperCase() === targetId.trim().toUpperCase()
+    const targetUp = targetId.trim().toUpperCase();
+    const prevArchive = archiveRef.current;
+    const matchedExists = prevArchive.some(
+      (r) => r.demandId.trim().toUpperCase() === targetUp
     );
-    if (matchedExists) {
-      recordActionUndoSnapshot(`SAP OBD Punch ${targetId}`, `OBD ${obdNo || '—'}`);
-    }
-    let hits = 0;
-    setArchive((prev) =>
-      prev.map((rec) => {
-        if (rec.demandId.trim().toUpperCase() === targetId.trim().toUpperCase()) {
-          hits += 1;
-          return {
-            ...rec,
-            status: isArchiveDeducted(rec) ? 'SAP Punched (Deducted)' : 'SAP Punched',
-            sapObdNo: obdNo || rec.sapObdNo,
-          };
-        }
-        return rec;
-      })
-    );
-
-    if (hits === 0) {
+    if (!matchedExists) {
       pushToast('warning', 'Not Found', `Demand ID "${targetId}" was not found in Archive.`);
-    } else {
-      markDemandsClearedIfCarryForward([targetId]);
-      pushToast(
-        'success',
-        'Marked SAP Punched',
-        `Updated ${targetId} (${hits} lines)${obdNo ? ` · OBD ${obdNo}` : ''}.`
-      );
+      return;
     }
+    recordActionUndoSnapshot(`SAP OBD Punch ${targetId}`, `OBD ${obdNo || '—'}`);
+    captureShortageIdentityBeforeObd([targetId], prevArchive);
+    const todayStampIso = localDateIso();
+    const punchedAtNow = new Date().toISOString();
+    let hits = 0;
+    const nextArchive = prevArchive.map((rec) => {
+      if (rec.demandId.trim().toUpperCase() === targetUp) {
+        hits += 1;
+        const nextObd = obdNo || rec.sapObdNo;
+        return {
+          ...rec,
+          status: isArchiveDeducted(rec) ? ('SAP Punched (Deducted)' as const) : ('SAP Punched' as const),
+          sapObdNo: nextObd,
+          obdDateIso: nextObd ? rec.obdDateIso || todayStampIso : rec.obdDateIso,
+          obdPunchedAt: rec.obdPunchedAt || punchedAtNow,
+        };
+      }
+      return rec;
+    });
+    archiveRef.current = nextArchive;
+    setArchive(nextArchive);
+    markDemandsClearedIfCarryForward([targetId]);
+    pushToast(
+      'success',
+      'Marked SAP Punched',
+      `Updated ${targetId} (${hits} lines)${obdNo ? ` · OBD ${obdNo}` : ''}.`
+    );
   };
 
   const handleBulkMarkObd = (demandIds: string[], obdNo: string) => {
-    const idSet = new Set(demandIds.map((id) => id.trim().toUpperCase()));
+    const idSet = new Set(demandIds.map((id) => id.trim().toUpperCase()).filter(Boolean));
     if (idSet.size === 0) return;
+    const prevArchive = archiveRef.current;
     recordActionUndoSnapshot(
       `Bulk OBD Punch (${idSet.size} demands)`,
       `OBD ${obdNo || '—'}`
     );
+    captureShortageIdentityBeforeObd(demandIds, prevArchive);
+    const todayStampIso = localDateIso();
+    const punchedAtNow = new Date().toISOString();
     let hits = 0;
-    setArchive((prev) =>
-      prev.map((rec) => {
-        if (idSet.has(rec.demandId.trim().toUpperCase())) {
-          hits += 1;
-          return {
-            ...rec,
-            status: isArchiveDeducted(rec) ? 'SAP Punched (Deducted)' : 'SAP Punched',
-            sapObdNo: obdNo || rec.sapObdNo,
-          };
-        }
-        return rec;
-      })
-    );
+    const nextArchive = prevArchive.map((rec) => {
+      if (idSet.has(rec.demandId.trim().toUpperCase())) {
+        hits += 1;
+        const nextObd = obdNo || rec.sapObdNo;
+        return {
+          ...rec,
+          status: isArchiveDeducted(rec) ? ('SAP Punched (Deducted)' as const) : ('SAP Punched' as const),
+          sapObdNo: nextObd,
+          obdDateIso: nextObd ? rec.obdDateIso || todayStampIso : rec.obdDateIso,
+          obdPunchedAt: rec.obdPunchedAt || punchedAtNow,
+        };
+      }
+      return rec;
+    });
+    archiveRef.current = nextArchive;
+    setArchive(nextArchive);
     markDemandsClearedIfCarryForward(demandIds);
     pushToast(
       'success',
@@ -7047,7 +9894,7 @@ export function App() {
       'Default Size Saved',
       `UI ${norm.uiScalePct}% · Sidebar ${
         norm.sidebarCollapsed ? 'Mini' : `${norm.sidebarWidthPx}px`
-      } · Modals ${norm.subWindowSize.toUpperCase()} · Page ${norm.workspaceWidth.toUpperCase()} default ban gaya hai.`
+      } · Tab Bar ${norm.tabBarSize.toUpperCase()} (${norm.tabBarLayout}) · Page ${norm.workspaceWidth.toUpperCase()} default ban gaya hai.`
     );
   };
 
@@ -7057,8 +9904,22 @@ export function App() {
     saveDisplaySize(norm);
     pushToast(
       'info',
-      'Applied Saved Default Size',
+      'Restored Saved Default Size',
       `Restored your saved default display fit (${norm.uiScalePct}% zoom).`
+    );
+  };
+
+  const handleApplyDisplaySizeAndClose = () => {
+    const norm = normalizeDisplaySizeSettings(displaySize);
+    setDisplaySize(norm);
+    saveDisplaySize(norm);
+    applyThemeToDocument(appThemeId, tableDensity, norm);
+    setShowSizePopover(false);
+    setShowCustomizeTabsPopover(false);
+    pushToast(
+      'success',
+      'Display & UI Applied',
+      `UI ${norm.uiScalePct}% · Tab ${norm.tabButtonFontPx}px · Sidebar ${norm.sidebarTabFontPx}px · Btn ${norm.uiBtnFontPx}px · Table ${norm.tableFontPx}px saved.`
     );
   };
 
@@ -7071,9 +9932,22 @@ export function App() {
     pushToast(
       'success',
       'Reset to Actual Size (100%)',
-      'UI 100%, Sidebar 248px, Standard Sub-Windows aur 1600px Page Width restore ho gaya.'
+      'UI 100%, Sidebar 248px, Tab Bar Std (36px), Standard Sub-Windows aur 1600px Page Width restore ho gaya.'
     );
   };
+
+  const handleApplyLaptopComfort = useCallback(() => {
+    const laptop = { ...LAPTOP_COMFORT_DISPLAY_SIZE };
+    setDisplaySize(laptop);
+    saveDisplaySize(laptop);
+    setTableDensity('comfortable');
+    saveTableDensity('comfortable');
+    pushToast(
+      'success',
+      'Laptop Comfort Fit Applied',
+      'Saare table rows, buttons, inputs aur sidebar 1366px/1440px laptop screen ke liye comfortable set ho gaye.'
+    );
+  }, []);
 
   const startSidebarResizeDrag = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
@@ -7125,20 +9999,85 @@ export function App() {
     window.addEventListener('blur', onUp);
   };
 
+  const startTabBarResizeDrag = (e: React.MouseEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const baseDisplaySize = displaySize;
+    const startH = baseDisplaySize.tabBarHeightPx || 36;
+    let latestH = startH;
+    let rafId = 0;
+
+    const resolveSizeForHeight = (h: number): TabBarSizeMode =>
+      h <= 32 ? 'compact' : h >= 44 ? 'large' : 'normal';
+
+    const applyHeightUi = (h: number) => {
+      setDisplaySize((prev) =>
+        normalizeDisplaySizeSettings({
+          ...prev,
+          tabBarLayout: prev.tabBarLayout === 'hidden' ? 'scroll' : prev.tabBarLayout,
+          tabBarHeightPx: h,
+          tabBarSize: resolveSizeForHeight(h),
+        })
+      );
+    };
+
+    const onMove = (ev: MouseEvent) => {
+      latestH = Math.min(64, Math.max(28, Math.round(startH + (ev.clientY - startY))));
+      if (!rafId) {
+        rafId = window.requestAnimationFrame(() => {
+          rafId = 0;
+          applyHeightUi(latestH);
+        });
+      }
+    };
+    const onUp = () => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      const finalSettings = normalizeDisplaySizeSettings({
+        ...baseDisplaySize,
+        tabBarLayout: baseDisplaySize.tabBarLayout === 'hidden' ? 'scroll' : baseDisplaySize.tabBarLayout,
+        tabBarHeightPx: latestH,
+        tabBarSize: resolveSizeForHeight(latestH),
+      });
+      setDisplaySize(finalSettings);
+      saveDisplaySize(finalSettings);
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
+      document.body.style.cursor = '';
+    };
+    document.body.style.cursor = 'row-resize';
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
+  };
+
+  const handleMoveTabOrder = (tabId: SheetTabId, delta: -1 | 1) => {
+    const ids = orderedNavItems.map((t) => t.id);
+    const idx = ids.indexOf(tabId);
+    const target = idx + delta;
+    if (idx < 0 || target < 0 || target >= ids.length) return;
+    const copy = [...ids];
+    const [moved] = copy.splice(idx, 1);
+    copy.splice(target, 0, moved);
+    handleChangeDisplaySize({ ...displaySize, tabOrder: copy });
+  };
+
+  const handleToggleTabVisibility = (tabId: SheetTabId) => {
+    if (tabId === 'quick_input') return;
+    const nextHidden = new Set(displaySize.hiddenTabs || []);
+    if (nextHidden.has(tabId)) nextHidden.delete(tabId);
+    else nextHidden.add(tabId);
+    handleChangeDisplaySize({ ...displaySize, hiddenTabs: Array.from(nextHidden) });
+  };
+
   const isActualNativeDisplaySize =
-    displaySize.uiScalePct === ACTUAL_NATIVE_DISPLAY_SIZE.uiScalePct &&
-    displaySize.sidebarWidthPx === ACTUAL_NATIVE_DISPLAY_SIZE.sidebarWidthPx &&
-    displaySize.sidebarCollapsed === ACTUAL_NATIVE_DISPLAY_SIZE.sidebarCollapsed &&
-    displaySize.subWindowSize === ACTUAL_NATIVE_DISPLAY_SIZE.subWindowSize &&
-    displaySize.workspaceWidth === ACTUAL_NATIVE_DISPLAY_SIZE.workspaceWidth &&
+    isDisplaySizeEqual(displaySize, ACTUAL_NATIVE_DISPLAY_SIZE) &&
     tableDensity === 'comfortable';
 
-  const isDefaultDisplaySizeMatch =
-    displaySize.uiScalePct === defaultDisplaySize.uiScalePct &&
-    displaySize.sidebarWidthPx === defaultDisplaySize.sidebarWidthPx &&
-    displaySize.sidebarCollapsed === defaultDisplaySize.sidebarCollapsed &&
-    displaySize.subWindowSize === defaultDisplaySize.subWindowSize &&
-    displaySize.workspaceWidth === defaultDisplaySize.workspaceWidth;
+  const isDefaultDisplaySizeMatch = isDisplaySizeEqual(displaySize, defaultDisplaySize);
 
   const handleManualCleanSalesOrders = () => {
     const currentRows = cleanedRef.current;
@@ -7174,6 +10113,138 @@ export function App() {
         : `${result.keptCount} active rows checked — Line Items, SO Dates & Routes verified clean.`;
     appendActivityLog('MANUAL_SO_CLEAN', 'Sale Order Cleaned Manually', summaryText);
     pushToast('success', 'Sale Order Clean Complete', summaryText);
+  };
+
+  const applyManualToRealSoAutoLink = useCallback(
+    (
+      baseArchive: ArchiveRecord[],
+      baseCleaned: CleanedOrderRow[],
+      sourceLabel: string,
+      opts?: { onlyDemandId?: string }
+    ) => {
+      const res = autoLinkManualRecordsToRealSapSos({
+        archive: baseArchive,
+        cleanedData: baseCleaned,
+        onlyDemandId: opts?.onlyDemandId,
+      });
+      if (res.linkedCount > 0) {
+        if (
+          currentMatrix &&
+          !currentMatrix.isMultiDemand &&
+          res.affectedDemandIds.includes(currentMatrix.demandId.trim().toUpperCase())
+        ) {
+          const rebuilt = buildDemandMatrixFromArchiveIds(res.updatedArchive, [
+            currentMatrix.demandId,
+          ]);
+          const enriched = rebuilt
+            ? enrichMatrixOrderMetadata(rebuilt, res.updatedCleaned, res.updatedArchive)
+            : null;
+          if (enriched) {
+            setCurrentMatrix(enriched);
+            setBaselineMatrix(enriched);
+            setUndoStack([]);
+            setHasUnsavedEdits(false);
+          }
+        }
+        const previewPairs = res.linkedEvents
+          .slice(0, 3)
+          .map((ev) => `${ev.partyName || ev.drCode} → SO ${ev.newSalesOrder}`)
+          .join(', ');
+        appendActivityLog(
+          'DEMAND_EDITED',
+          `Auto-Linked ${res.linkedCount} Manual Line(s) to Real SAP SO`,
+          `${sourceLabel}: ${previewPairs}${res.linkedEvents.length > 3 ? ` (+${res.linkedEvents.length - 3} more)` : ''}`
+        );
+        pushToast(
+          'success',
+          `${res.linkedCount} Manual Order → Real SAP SO Linked`,
+          `${previewPairs}${res.linkedEvents.length > 3 ? ` +${res.linkedEvents.length - 3} more` : ''} — SAP SO auto-linked & VA05 qty deducted.`
+        );
+      }
+      return res;
+    },
+    [appendActivityLog, currentMatrix, pushToast]
+  );
+
+  const handleConfirmPasteVa05Rows = (payload: {
+    pastedRows: CleanedOrderRow[];
+    modeLabel: string;
+  }) => {
+    const mergeRes = mergePastedPendingRows(cleanedRef.current, payload.pastedRows);
+    const linkRes = applyManualToRealSoAutoLink(
+      archiveRef.current,
+      mergeRes.mergedCleaned,
+      'VA05 Paste'
+    );
+    cleanedRef.current = linkRes.updatedCleaned;
+    setCleanedData(linkRes.updatedCleaned);
+    if (linkRes.linkedCount > 0) {
+      archiveRef.current = linkRes.updatedArchive;
+      setArchive(linkRes.updatedArchive);
+    }
+    const parts: string[] = [];
+    if (mergeRes.addedCount > 0) parts.push(`+${mergeRes.addedCount} new`);
+    if (mergeRes.updatedCount > 0) parts.push(`${mergeRes.updatedCount} qty updated`);
+    if (mergeRes.skippedDuplicateCount > 0) parts.push(`${mergeRes.skippedDuplicateCount} unchanged`);
+    if (linkRes.linkedCount > 0) parts.push(`${linkRes.linkedCount} Manual SO linked`);
+    const summary = parts.length > 0 ? parts.join(' · ') : `${payload.pastedRows.length} rows processed`;
+    appendActivityLog(
+      'PENDING_UPLOADED',
+      `VA05 Rows Pasted (${payload.modeLabel})`,
+      `${summary} (+${mergeRes.addedQty.toLocaleString()} bags).`
+    );
+    pushToast(
+      'success',
+      'VA05 Rows Merged',
+      `${summary} (+${mergeRes.addedQty.toLocaleString()} bags).`
+    );
+  };
+
+  const handleAutoLinkCurrentDemandManualSos = () => {
+    if (!currentMatrix || currentMatrix.isMultiDemand) return;
+    const res = applyManualToRealSoAutoLink(
+      archiveRef.current,
+      cleanedRef.current,
+      'Demand Gate Auto-Link',
+      { onlyDemandId: currentMatrix.demandId }
+    );
+    if (res.linkedCount > 0) {
+      archiveRef.current = res.updatedArchive;
+      cleanedRef.current = res.updatedCleaned;
+      setArchive(res.updatedArchive);
+      setCleanedData(res.updatedCleaned);
+    } else {
+      pushToast(
+        'info',
+        'No Matching Real SO in VA05 Yet',
+        'Abhi current Cleaned Data me matching real SAP SO nahi mila. Naya VA05 row "Paste VA05 Row" se paste karein ya file re-sync karein.'
+      );
+    }
+  };
+
+  const handleSyncReducedVa05Impacts = (impacts: Va05DemandImpact[]) => {
+    if (!currentMatrix || currentMatrix.isMultiDemand) return;
+    const updates: Array<{ rowIndex: number; prodKey: string; newQty: number }> = [];
+    for (const imp of impacts) {
+      if (imp.kind !== 'VA05_QTY_REDUCED' || imp.va05Qty === undefined) continue;
+      const targetSku = normalizeSkuKey(imp.materialCode || imp.productDescription || '');
+      const prod = currentMatrix.products.find(
+        (p) => normalizeSkuKey(p.materialCode || p.productDescription || '') === targetSku
+      );
+      if (!prod) continue;
+      updates.push({
+        rowIndex: imp.rowIndex,
+        prodKey: prod.key,
+        newQty: Math.max(0, Math.round(imp.va05Qty)),
+      });
+    }
+    if (updates.length === 0) return;
+    handleBatchQuantityUpdates(updates);
+    pushToast(
+      'success',
+      'VA05 Reduced Qty Synced',
+      `Updated ${updates.length} SKU line(s) on ${currentMatrix.colorCode} to match latest VA05 open qty.`
+    );
   };
 
   // 11. IMPORT PENDING ORDER FILE (.xlsx / .xls / .xlsm / .csv)
@@ -7298,10 +10369,15 @@ export function App() {
               currentArchive,
               smartPlan.autoDeductDemandIds
             );
-          cleanedRef.current = updatedCleaned;
-          setCleanedData(updatedCleaned);
-          archiveRef.current = updatedArchive;
-          setArchive(updatedArchive);
+          const linkedAfterReconcile = applyManualToRealSoAutoLink(
+            updatedArchive,
+            updatedCleaned,
+            options?.fromWatch ? 'VA05 Watch Auto-Sync' : 'VA05 Re-Import'
+          );
+          cleanedRef.current = linkedAfterReconcile.updatedCleaned;
+          setCleanedData(linkedAfterReconcile.updatedCleaned);
+          archiveRef.current = linkedAfterReconcile.updatedArchive;
+          setArchive(linkedAfterReconcile.updatedArchive);
           if (!options?.fromWatch) {
             setActiveTab('cleaned_data');
           }
@@ -7358,8 +10434,17 @@ export function App() {
         }
         return { rowCount: rows.length, awaitingReconcile: true };
       } else {
-        cleanedRef.current = rows;
-        setCleanedData(rows);
+        const linkedFresh = applyManualToRealSoAutoLink(
+          currentArchive,
+          rows,
+          options?.fromWatch ? 'VA05 Watch Sync' : 'VA05 Import'
+        );
+        cleanedRef.current = linkedFresh.updatedCleaned;
+        setCleanedData(linkedFresh.updatedCleaned);
+        if (linkedFresh.linkedCount > 0) {
+          archiveRef.current = linkedFresh.updatedArchive;
+          setArchive(linkedFresh.updatedArchive);
+        }
         if (!options?.fromWatch) {
           setActiveTab('cleaned_data');
         }
@@ -7485,11 +10570,30 @@ export function App() {
   const importPendingRef = useRef(processImportedPendingFile);
   importPendingRef.current = processImportedPendingFile;
   const applyBulkObdRef = useRef<
-    (pairs: Array<{ demandId: string; obdNo: string }>, opts?: { silent?: boolean }) => void
+    (
+      pairs: Array<{
+        demandId: string;
+        obdNo: string;
+        obdDateIso?: string;
+        matchedLineObds?: SapBillingMatchedLineObd[];
+      }>,
+      opts?: { silent?: boolean }
+    ) => void
   >(() => undefined);
+  const createDemandsFromSapRef = useRef<
+    (
+      groups: Array<{
+        vehicleNo: string;
+        route: string;
+        demandDateIso: string;
+        rows: SapBillingExcelLine[];
+      }>,
+      opts?: { openDemandView?: boolean; silent?: boolean }
+    ) => number
+  >(() => 0);
 
   const runWatchFolderScan = useCallback(
-    async (isManualTrigger = false) => {
+    async (isManualTrigger = false, scanOptions?: { includeSeenBilling?: boolean }) => {
       if (watchScanInFlightRef.current || watchHardResetInProgressRef.current) return;
       const cfg = watchConfigRef.current;
       if (watchBackend === 'electron' && !cfg.electronFolderPath) return;
@@ -7600,7 +10704,13 @@ export function App() {
                 (seenKind === 'fg_stock' &&
                   (cfg.mode === 'FG_ONLY' || cfg.mode === 'BOTH') &&
                   fgStockRef.current.length === 0));
-            if (!manualRecovery) {
+            const billingRecovery =
+              seenKind === 'billing_obd' &&
+              (Boolean(scanOptions?.includeSeenBilling) ||
+                (!lastSapRecoSnapshotRef.current &&
+                  ((cfg.mode === 'BOTH' && cfg.autoSyncBillingObd) || cfg.mode === 'BILLING_ONLY') &&
+                  !cfg.skipExistingOnStart));
+            if (!manualRecovery && !billingRecovery) {
               alreadySeenCount += 1;
               return false;
             }
@@ -7682,8 +10792,10 @@ export function App() {
               (cfg.mode === 'PENDING_ONLY' || cfg.mode === 'BOTH') &&
               detectedType === 'pending_orders';
             const wantsBilling =
-              ((cfg.mode === 'BOTH' && cfg.autoSyncBillingObd) || cfg.mode === 'BILLING_ONLY') &&
-              detectedType === 'billing_obd';
+              (((cfg.mode === 'BOTH' && cfg.autoSyncBillingObd) ||
+                cfg.mode === 'BILLING_ONLY' ||
+                Boolean(scanOptions?.includeSeenBilling)) &&
+                detectedType === 'billing_obd');
 
             if (!wantsFg && !wantsPending && !wantsBilling) {
               const skipKey = `${sig}::${cfg.mode}::${cfg.fgKeywords}::${cfg.pendingKeywords}::${cfg.billingKeywords}::${cfg.autoSyncBillingObd}::${detectedType}`;
@@ -7735,7 +10847,7 @@ export function App() {
                 ? fgStockRef.current.length > 0
                 : detectedType === 'pending_orders'
                 ? cleanedRef.current.length > 0
-                : true;
+                : !scanOptions?.includeSeenBilling && Boolean(lastSapRecoSnapshotRef.current);
             const sameContentAlreadyImported =
               !isManualTrigger &&
               liveHasData &&
@@ -7867,28 +10979,33 @@ export function App() {
               }
               return 1;
             } else {
-              // SAP Billing / OBD (VL06O / VF05) auto-punch against Demand Archive
-              if (archiveRef.current.length === 0) {
-                watchSessionSkipRef.current.add(`reconcile_cancel::${latest.sig}`);
-                appendWatchLogEntry({
-                  fileName: latest.entry.name,
-                  detectedType: 'billing_obd',
-                  status: 'skipped',
-                  message: 'SAP Billing / OBD file mili, lekin Demand Archive abhi khali hai.',
-                });
-                return 0;
-              }
-              const parsedBilling = await parseSapBillingReportFile(latest.file);
+              // SAP Billing / OBD / Dispatch & Sales Register auto-punch + auto-create missing demands
+              const hadPrevReco = Boolean(lastSapRecoSnapshotRef.current);
+              const parsedBilling = await parseSapBillingReportFile(latest.file, {
+                defaultBagWeightKg: bagWeightRef.current,
+                autoConvertMtToBags: cfg.autoConvertMtToBags,
+              });
               if (scanEpoch !== watchEpochRef.current) return 0;
+              const watchTodayIso = localDateIso();
+              const prevWatchPlantOverride =
+                normalizePlantCode(
+                  lastSapRecoSnapshotRef.current?.vl06oPlantOverride ||
+                    lastSapRecoSnapshotRef.current?.result?.vl06oPlantOverride
+                ) || undefined;
+              const { combinedArchive: watchRecoArch, backupDemandIds: watchBackupIds } =
+                buildCombinedRecoArchiveWithBackups(archiveRef.current, backupsRef.current);
               const rec = reconcileSapBillingAgainstArchive(
                 parsedBilling.lines,
-                archiveRef.current,
+                watchRecoArch,
                 latest.entry.name,
                 {
                   detectedQtyHeader: parsedBilling.detectedQtyHeader,
                   detectedSoHeader: parsedBilling.detectedSoHeader,
                   detectedObdHeader: parsedBilling.detectedObdHeader,
                   detectedMatHeader: parsedBilling.detectedMatHeader,
+                  recoDateIso: watchTodayIso,
+                  vl06oPlantOverride: prevWatchPlantOverride,
+                  backupDemandIds: watchBackupIds,
                 }
               );
               const pairsToPunch = rec.demandMatches
@@ -7906,11 +11023,91 @@ export function App() {
                   return {
                     demandId: m.demandId,
                     obdNo: merged,
-                    changed: merged !== String(m.existingObdNo || '').trim().toUpperCase(),
+                    obdDateIso: m.suggestedObdDateIso,
+                    matchedLineObds: m.matchedLineObds,
+                    changed:
+                      Boolean(m.needsObdUpdate) ||
+                      merged !== String(m.existingObdNo || '').trim().toUpperCase(),
                   };
                 })
                 .filter((x) => x.changed)
-                .map(({ demandId, obdNo }) => ({ demandId, obdNo }));
+                .map(({ demandId, obdNo, obdDateIso, matchedLineObds }) => ({
+                  demandId,
+                  obdNo,
+                  obdDateIso,
+                  matchedLineObds,
+                }));
+
+              if (pairsToPunch.length > 0) {
+                applyBulkObdRef.current(pairsToPunch, { silent: true });
+              }
+
+              let autoCreatedDemandCount = 0;
+              let autoCreatedBagsCount = 0;
+              if (cfg.autoCreateDemandsFromWatchBilling && rec.unmatchedSapRows.length > 0) {
+                const effectiveUnmatched = rec.vl06oPlantOverride
+                  ? rec.unmatchedSapRows.map((r) => ({
+                      ...r,
+                      plantCode: normalizePlantCode(r.plantCode) || rec.vl06oPlantOverride,
+                    }))
+                  : rec.unmatchedSapRows;
+                const candidateGroups = buildUnmatchedSapDemandGroups({
+                  unmatchedRows: effectiveUnmatched,
+                  groupBy: 'VEHICLE_TRIP_WISE',
+                  cleanedData: cleanedRef.current,
+                  archive: watchRecoArch,
+                  historicalObdNos: getHistoricalObdNosFromBackups(),
+                  skipOlderDatesThanIso: watchTodayIso,
+                  partyRouteMaster: opsConfigRef.current.partyRouteMaster || [],
+                  defaultBagWeightKg: bagWeightRef.current,
+                }).filter((g) => g.totalBags > 0);
+                if (candidateGroups.length > 0) {
+                  autoCreatedBagsCount = candidateGroups.reduce(
+                    (s, g) => s + (Number(g.totalBags) || 0),
+                    0
+                  );
+                  autoCreatedDemandCount = createDemandsFromSapRef.current(
+                    candidateGroups.map((g) => ({
+                      vehicleNo: g.vehicleNo,
+                      route: g.route,
+                      demandDateIso: g.docDateIso || watchTodayIso,
+                      rows: g.rows,
+                    })),
+                    { openDemandView: false, silent: true }
+                  );
+                }
+              }
+
+              const watchSavedIso = new Date().toISOString();
+              setLastSapRecoSnapshot({
+                id: `sap_watch_${Date.now()}`,
+                savedAtIso: watchSavedIso,
+                source: 'WATCH',
+                fileName: parsedBilling.fileName,
+                recoDateIso: watchTodayIso,
+                selectedQtyCol: parsedBilling.detectedQtyColIndex,
+                vl06oPlantOverride: rec.vl06oPlantOverride,
+                autoPunchedCount: pairsToPunch.length,
+                autoCreatedCount: autoCreatedDemandCount,
+                parsedPayload: {
+                  lines: parsedBilling.lines,
+                  fileName: parsedBilling.fileName,
+                  detectedSoHeader: parsedBilling.detectedSoHeader,
+                  detectedObdHeader: parsedBilling.detectedObdHeader,
+                  detectedMatHeader: parsedBilling.detectedMatHeader,
+                  detectedDrHeader: parsedBilling.detectedDrHeader,
+                  detectedVehHeader: parsedBilling.detectedVehHeader,
+                  detectedPartyHeader: parsedBilling.detectedPartyHeader,
+                  detectedDateHeader: parsedBilling.detectedDateHeader,
+                  detectedRouteHeader: parsedBilling.detectedRouteHeader,
+                  detectedAgHeader: parsedBilling.detectedAgHeader,
+                  detectedPosHeader: parsedBilling.detectedPosHeader,
+                  detectedPlantHeader: parsedBilling.detectedPlantHeader,
+                  detectedHeaders: parsedBilling.detectedHeaders,
+                  qtyColumnOptions: parsedBilling.qtyColumnOptions,
+                },
+                result: rec,
+              });
 
               seenMap[latest.sig] = {
                 ts: Date.now(),
@@ -7921,34 +11118,55 @@ export function App() {
               saveProcessedWatchSignatures(seenMap);
               watchErrorRetryRef.current.delete(latest.sig);
 
-              if (pairsToPunch.length > 0) {
-                applyBulkObdRef.current(pairsToPunch, { silent: true });
-                const mismatchNote =
-                  rec.mismatches.length > 0
-                    ? ` · ${rec.mismatches.length} Qty Mismatch detected (Ops Hub > Billing Reconciler check karein)`
-                    : '';
+              const mismatchNote =
+                rec.mismatches.length > 0
+                  ? ` · ${rec.mismatches.length} Qty Mismatch detected`
+                  : '';
+              const kalExcludedNote =
+                (rec.earlierDateUnmatchedBags || 0) > 0
+                  ? ` · ${rec.earlierDateUnmatchedBags} Kal bags excluded`
+                  : '';
+
+              if (pairsToPunch.length > 0 || autoCreatedDemandCount > 0) {
+                const parts: string[] = [];
+                if (pairsToPunch.length > 0) {
+                  parts.push(`${pairsToPunch.length} demand(s) OBD Punched`);
+                }
+                if (autoCreatedDemandCount > 0) {
+                  parts.push(
+                    `${autoCreatedDemandCount} missing demand(s) auto-created (${autoCreatedBagsCount} bags)`
+                  );
+                }
+                const summary = parts.join(' + ');
                 appendWatchLogEntry({
                   fileName: latest.entry.name,
                   detectedType: 'billing_obd',
                   status: 'imported',
-                  message: `Auto-punched OBD across ${pairsToPunch.length} demand(s) from ${parsedBilling.lines.length} billing rows${mismatchNote}.`,
+                  message: `${summary} from ${parsedBilling.lines.length} register rows${mismatchNote}${kalExcludedNote}. Result saved in VL06O Match tab.`,
                 });
                 pushToastRef.current(
                   rec.mismatches.length > 0 ? 'warning' : 'success',
-                  `Billing / OBD Auto-Punched (${pairsToPunch.length} Demands)`,
-                  `Watch synced "${latest.entry.name}" — ${pairsToPunch.length} demand(s) SAP Punched ho gayin${mismatchNote}.`
+                  'Dispatch / Billing Register Auto-Synced',
+                  `Watch synced "${latest.entry.name}" — ${summary}${mismatchNote}. Header/Quick Input mein "VL06O Result" button se 1-click mein result dekhein.`
                 );
                 return 1;
               } else {
                 appendWatchLogEntry({
                   fileName: latest.entry.name,
                   detectedType: 'billing_obd',
-                  status: 'skipped',
-                  message: `Checked ${parsedBilling.lines.length} billing rows — ${rec.demandMatches.length} demand(s) pehle se punched hain${
+                  status: 'imported',
+                  message: `Loaded ${parsedBilling.lines.length} register rows — ${rec.demandMatches.length} demand(s) matched, ${rec.unmatchedSapRows.length} unmatched${
                     rec.mismatches.length > 0 ? ` (${rec.mismatches.length} qty mismatch)` : ''
-                  }.`,
+                  }${kalExcludedNote}. Result saved in VL06O Reco tab.`,
                 });
-                return 0;
+                if (isManualTrigger || scanOptions?.includeSeenBilling || !hadPrevReco) {
+                  pushToastRef.current(
+                    rec.mismatches.length > 0 ? 'warning' : 'success',
+                    'VL06O Reconciliation Loaded',
+                    `Watch synced "${latest.entry.name}" — ${rec.demandMatches.length} matched, ${rec.mismatches.length} diff, ${rec.unmatchedSapRows.length} unmatched rows VL06O Reco tab mein ready hain.`
+                  );
+                }
+                return 1;
               }
             }
           } catch (err) {
@@ -8283,6 +11501,39 @@ export function App() {
     );
   };
 
+  const handleSyncWatchVl06o = async () => {
+    if (watchBackend === 'unsupported_file_protocol' || watchBackend === 'unsupported_browser') {
+      setShowWatchFolderModal(true);
+      return;
+    }
+    if (watchBackend === 'electron') {
+      if (!watchConfigRef.current.electronFolderPath) {
+        await handlePickWatchFolder();
+      }
+      if (watchConfigRef.current.electronFolderPath) {
+        await runWatchFolderScan(true, { includeSeenBilling: true });
+      }
+      return;
+    }
+    if (watchBackend === 'browser_fsa') {
+      if (!watchBrowserDirHandleRef.current) {
+        await handlePickWatchFolder();
+        if (watchBrowserDirHandleRef.current) {
+          await runWatchFolderScan(true, { includeSeenBilling: true });
+        }
+        return;
+      }
+      const permitted = await ensureBrowserDirPermission(watchBrowserDirHandleRef.current, true);
+      if (!permitted) {
+        setWatchNeedsPermissionResume(true);
+        pushToast('warning', 'Permission Needed', 'Watch folder access allow karein taaki VL06O file load ho sake.');
+        return;
+      }
+      setWatchNeedsPermissionResume(false);
+      await runWatchFolderScan(true, { includeSeenBilling: true });
+    }
+  };
+
   // Smart Dispatch & Ops Handlers (Fair Rationing, Resize+Split, Borrow Stock, Bulk OBD, Multi-Truck, Templates)
   const handleApplyFairRationing = (shortages: VariantShortageInfo[]) => {
     if (!currentMatrix || currentMatrix.isMultiDemand) return;
@@ -8447,28 +11698,194 @@ export function App() {
   };
 
   const handleApplyBulkObdMatches = (
-    pairs: Array<{ demandId: string; obdNo: string }>,
+    pairs: Array<{
+      demandId: string;
+      obdNo: string;
+      obdDateIso?: string;
+      matchedLineObds?: SapBillingMatchedLineObd[];
+    }>,
     opts?: { silent?: boolean }
   ) => {
-    const map = new Map<string, string>();
+    const map = new Map<
+      string,
+      {
+        obdNo: string;
+        obdDateIso?: string;
+        matchedLineObds?: SapBillingMatchedLineObd[];
+      }
+    >();
     for (const p of pairs) {
-      map.set(p.demandId.trim().toUpperCase(), p.obdNo.trim().toUpperCase());
+      map.set(p.demandId.trim().toUpperCase(), {
+        obdNo: p.obdNo.trim().toUpperCase(),
+        obdDateIso: normalizeDateIso(p.obdDateIso),
+        matchedLineObds: p.matchedLineObds,
+      });
     }
     if (map.size === 0) return;
 
+    const normDoc = (val: string | undefined) => {
+      const up = String(val || '').trim().toUpperCase();
+      if (!up) return '';
+      return /^\d+$/.test(up) ? up.replace(/^0+/, '') || '0' : up;
+    };
+    const splitObdTokens = (raw: string | undefined): string[] =>
+      String(raw || '')
+        .split(/[,;\s/]+/)
+        .map((t) => t.trim().toUpperCase())
+        .filter(Boolean);
+
+    // Track which demands in this VL06O batch legitimately claim each OBD so previously
+    // mis-punched cross-truck OBDs are cleanly replaced instead of concatenated.
+    const obdClaimedByDemands = new Map<string, Set<string>>();
+    for (const [didKey, ent] of map.entries()) {
+      const allToks = [
+        ...splitObdTokens(ent.obdNo),
+        ...(ent.matchedLineObds || []).flatMap((m) => splitObdTokens(m.obdNo)),
+      ];
+      for (const tok of allToks) {
+        const nk = normDoc(tok) || tok;
+        let set = obdClaimedByDemands.get(nk);
+        if (!set) {
+          set = new Set<string>();
+          obdClaimedByDemands.set(nk, set);
+        }
+        set.add(didKey);
+      }
+    }
+    const stripReassignedStaleObds = (existingRaw: string | undefined, ownDemandIdKey: string): string => {
+      const kept = splitObdTokens(existingRaw).filter((tok) => {
+        const nk = normDoc(tok) || tok;
+        const claimants = obdClaimedByDemands.get(nk);
+        if (!claimants || claimants.size === 0) return true;
+        return claimants.has(ownDemandIdKey);
+      });
+      return kept.join(', ');
+    };
+    const normDr = (val: string | undefined) => {
+      let up = String(val || '')
+        .trim()
+        .toUpperCase()
+        .replace(/^(DR|AG|POS)[-\s:_]*/i, '')
+        .replace(/[\s-]+/g, '');
+      if (!up || up === 'MANUAL' || up === 'NODR' || up === 'NA' || up === '-') return '';
+      if (/^\d+$/.test(up)) up = up.replace(/^0+/, '') || '0';
+      return up;
+    };
+
+    const fallbackSnapPlant = normalizePlantCode(
+      lastSapRecoSnapshotRef.current?.vl06oPlantOverride ||
+        lastSapRecoSnapshotRef.current?.result?.vl06oPlantOverride
+    );
+    const autoPlantItems: SapBillingPlantSyncItem[] = [];
+
+    const todayStampIso = localDateIso();
     let updatedLines = 0;
-    const nextArchive = archiveRef.current.map((rec) => {
-      const obd = map.get(rec.demandId.trim().toUpperCase());
-      if (!obd) return rec;
+    const baseArchiveWithBackups = ensureArchiveContainsBackupDemands(
+      archiveRef.current,
+      Array.from(map.keys())
+    );
+    const nextArchive = baseArchiveWithBackups.map((rec) => {
+      const recDemandKey = rec.demandId.trim().toUpperCase();
+      const entry = map.get(recDemandKey);
+      if (!entry || !entry.obdNo) return rec;
+      const cleanedExistingObd = stripReassignedStaleObds(rec.sapObdNo, recDemandKey);
+
+      // When per-line VL06O matches are supplied (e.g. 3 of 5 agencies got OBDs now, 2 pending for 1 hr later),
+      // stamp ONLY the matched agency lines and leave unbilled lines cleanly open!
+      if (entry.matchedLineObds && entry.matchedLineObds.length > 0) {
+        const isPlaceholderSo = (v: string) =>
+          !v || v === 'MANUAL-ORD' || v === 'MANUAL' || v === 'NO-SO' || v === 'NA' || v === '-';
+        const recSo = isPlaceholderSo(normDoc(rec.salesOrder)) ? '' : normDoc(rec.salesOrder);
+        const recDr = normDr(rec.drCode) || normDr(rec.agNo);
+        const recMat = normalizeSkuKey(rec.materialCode);
+        const lineHits = entry.matchedLineObds.filter((ml) => {
+          const mlSo = isPlaceholderSo(normDoc(ml.salesOrder)) ? '' : normDoc(ml.salesOrder);
+          const mlDr = normDr(ml.drCode);
+          const mlMat = normalizeSkuKey(ml.materialCode);
+          if (mlMat && recMat && mlMat !== recMat) return false;
+          if (mlSo && recSo && mlSo === recSo) return true;
+          if (mlDr && recDr && mlDr === recDr) return true;
+          return !mlSo && !mlDr;
+        });
+        if (lineHits.length === 0) {
+          return rec;
+        }
+        updatedLines += 1;
+        const lineObdJoined = lineHits.reduce((acc, h) => mergeObdStrings(acc, h.obdNo), '');
+        const mergedObd = mergeObdStrings(cleanedExistingObd, lineObdJoined);
+        const hitDate =
+          lineHits
+            .map((h) => normalizeDateIso(h.obdDateIso))
+            .filter(Boolean)
+            .sort()
+            .pop() ||
+          entry.obdDateIso ||
+          rec.obdDateIso ||
+          todayStampIso;
+        const hitPlant =
+          lineHits.map((h) => normalizePlantCode(h.plantCode)).find(Boolean) || fallbackSnapPlant;
+        if (hitPlant) {
+          autoPlantItems.push({
+            demandId: rec.demandId,
+            salesOrder: rec.salesOrder,
+            drCode: rec.drCode,
+            materialCode: rec.materialCode,
+            plantCode: hitPlant,
+          });
+        }
+        const stampedPunchedAt =
+          rec.obdPunchedAt ||
+          (hitDate && hitDate < todayStampIso ? `${hitDate}T23:59:59` : new Date().toISOString());
+        return {
+          ...rec,
+          status: isArchiveDeducted(rec) ? ('SAP Punched (Deducted)' as const) : ('SAP Punched' as const),
+          sapObdNo: mergedObd || lineObdJoined || entry.obdNo,
+          obdDateIso: hitDate,
+          obdPunchedAt: stampedPunchedAt,
+          plantCode: hitPlant || rec.plantCode,
+        };
+      }
+
       updatedLines += 1;
+      const mergedObd = mergeObdStrings(cleanedExistingObd, entry.obdNo);
+      const effectiveObdDate = entry.obdDateIso || rec.obdDateIso || todayStampIso;
+      const stampedPunchedAt =
+        rec.obdPunchedAt ||
+        (effectiveObdDate && effectiveObdDate < todayStampIso
+          ? `${effectiveObdDate}T23:59:59`
+          : new Date().toISOString());
+      if (fallbackSnapPlant) {
+        autoPlantItems.push({
+          demandId: rec.demandId,
+          salesOrder: rec.salesOrder,
+          drCode: rec.drCode,
+          materialCode: rec.materialCode,
+          plantCode: fallbackSnapPlant,
+        });
+      }
       return {
         ...rec,
         status: isArchiveDeducted(rec) ? ('SAP Punched (Deducted)' as const) : ('SAP Punched' as const),
-        sapObdNo: obd,
+        sapObdNo: mergedObd || entry.obdNo,
+        obdDateIso: effectiveObdDate,
+        obdPunchedAt: stampedPunchedAt,
+        plantCode: fallbackSnapPlant || rec.plantCode,
       };
     });
+    if (updatedLines > 0) {
+      captureShortageIdentityBeforeObd(Array.from(map.keys()), archiveRef.current);
+      recordActionUndoSnapshot(
+        `VL06O Matched OBD (${map.size} Demand)`,
+        `${updatedLines} line(s) par OBD stamp hua`
+      );
+    }
     archiveRef.current = nextArchive;
     setArchive(nextArchive);
+    syncUpdatedDemandsIntoBackups(nextArchive, Array.from(map.keys()));
+    if (autoPlantItems.length > 0) {
+      handleSyncSapPlantsFromVl06o(autoPlantItems, { skipUndo: true, silent: true, skipArchive: true });
+    }
+    markDemandsClearedIfCarryForward(Array.from(map.keys()));
     if (!opts?.silent) {
       appendActivityLog(
         'OBD_PUNCHED',
@@ -8484,12 +11901,669 @@ export function App() {
   };
   applyBulkObdRef.current = handleApplyBulkObdMatches;
 
+  const handleMarkUnbilledCarryForward = (demandIds: string[], reason?: string) => {
+    const cleanIds = Array.from(new Set(demandIds.map((id) => id.trim()).filter(Boolean)));
+    if (cleanIds.length === 0) return;
+    recordActionUndoSnapshot(
+      `Carry-Forward ${cleanIds.length} Unbilled Demand(s)`,
+      reason || 'VL06O Next-Day Rollover'
+    );
+    setDemandMeta((prev) => {
+      const next = { ...prev };
+      for (const did of cleanIds) {
+        const canonicalKey = normalizeDemandMetaKey(did) || did;
+        const existing = getDemandMetaEntry(next, canonicalKey);
+        const origLine = archiveRef.current.find(
+          (r) => r.demandId.trim().toUpperCase() === did.trim().toUpperCase()
+        );
+        const origDate = normalizeDateIso(origLine?.dateTime) || localDateIso();
+        next[canonicalKey] = {
+          driverName: existing?.driverName || '',
+          driverMobile: existing?.driverMobile || '',
+          transporterName: existing?.transporterName || '',
+          lrChallanNo: existing?.lrChallanNo || '',
+          truckCapacityMt: existing?.truckCapacityMt || 0,
+          ...(existing || {}),
+          carryForwardStatus: 'POSTPONED_HOLD',
+          postponedFromDate: existing?.postponedFromDate || origDate,
+          carryForwardReason:
+            reason || existing?.carryForwardReason || 'Unbilled Today — Carry Forward to Next Day',
+        };
+      }
+      demandMetaRef.current = next;
+      return next;
+    });
+    pushToast(
+      'warning',
+      `${cleanIds.length} Demand(s) Marked Carry-Forward`,
+      'Aaj unbilled demands ko Next-Day Carry-Forward queue me move kar diya gaya.'
+    );
+  };
+
+  const handleMergeSapRowsIntoDemand = (
+    demandId: string,
+    rows: SapBillingExcelLine[],
+    opts?: { openDemandView?: boolean; silent?: boolean }
+  ): boolean => {
+    if (!demandId || rows.length === 0) return false;
+    const baseArchiveWithDemand = ensureArchiveContainsBackupDemands(archiveRef.current, [demandId]);
+    const mergeRes = mergeSapRowsIntoExistingDemand({
+      archive: baseArchiveWithDemand,
+      demandId,
+      rows,
+      cleanedData: cleanedRef.current,
+      partyRouteMaster: opsConfigRef.current.partyRouteMaster || [],
+    });
+    if (mergeRes.updatedExistingLines === 0 && mergeRes.addedNewLines === 0) {
+      if (!opts?.silent) {
+        pushToast('warning', 'No Lines Updated', `Demand ${demandId} me koi matching line nahi mili.`);
+      }
+      return false;
+    }
+    recordActionUndoSnapshot(
+      `VL06O Merge OBD → ${demandId}`,
+      `${mergeRes.updatedExistingLines} existing updated, ${mergeRes.addedNewLines} added`
+    );
+    archiveRef.current = mergeRes.nextArchive;
+    setArchive(mergeRes.nextArchive);
+    syncUpdatedDemandsIntoBackups(mergeRes.nextArchive, [demandId]);
+    const mergePlantItems: SapBillingPlantSyncItem[] = rows
+      .filter((r) => Boolean(normalizePlantCode(r.plantCode)))
+      .map((r) => ({
+        demandId,
+        salesOrder: r.salesOrder,
+        drCode: r.drCode,
+        materialCode: r.materialCode,
+        plantCode: normalizePlantCode(r.plantCode),
+      }));
+    if (mergePlantItems.length > 0) {
+      handleSyncSapPlantsFromVl06o(mergePlantItems, { skipUndo: true, silent: true, skipArchive: true });
+    }
+    markDemandsClearedIfCarryForward([demandId]);
+
+    const summaryNote = [
+      mergeRes.updatedExistingLines > 0
+        ? `${mergeRes.updatedExistingLines} purani agency line par OBD mark`
+        : '',
+      mergeRes.addedNewLines > 0 ? `${mergeRes.addedNewLines} nayi line add` : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
+
+    appendActivityLog(
+      'OBD_PUNCHED',
+      `Merged VL06O → ${demandId}`,
+      `${summaryNote}${mergeRes.mergedObdNos.length > 0 ? ` (OBD: ${mergeRes.mergedObdNos.join(', ')})` : ''}`
+    );
+    if (!opts?.silent) {
+      pushToast(
+        'success',
+        `Purani Demand ${demandId} Update Hui`,
+        `Duplicate demand banaye bina ${summaryNote}${mergeRes.mergedObdNos.length > 0 ? ` · OBD ${mergeRes.mergedObdNos.join(', ')}` : ''}.`
+      );
+    }
+    if (opts?.openDemandView) {
+      handleLoadSingleDemand(demandId);
+      setShowSapBillingModal(false);
+    }
+    return true;
+  };
+
+  const handleCreateDemandsFromSap = (
+    groups: Array<{
+      vehicleNo: string;
+      route: string;
+      demandDateIso: string;
+      rows: SapBillingExcelLine[];
+    }>,
+    opts?: { openDemandView?: boolean; silent?: boolean }
+  ): number => {
+    if (groups.length === 0) return 0;
+
+    // Duplicate-Demand Guard: if a group's agencies ALREADY exist in an earlier demand on the same vehicle,
+    // automatically merge & mark OBD into that existing demand instead of creating a duplicate demand!
+    let workingArchive = archiveRef.current;
+    const { combinedArchive: matchSearchArchive } = buildCombinedRecoArchiveWithBackups(
+      workingArchive,
+      backupsRef.current
+    );
+    const mergedDemandIds: string[] = [];
+    let mergedLinesTotal = 0;
+    let mergedAddedLinesTotal = 0;
+    const trulyNewGroups: typeof groups = [];
+
+    for (const g of groups) {
+      const existingHit = findMatchingExistingDemandForSapGroup({
+        archive: matchSearchArchive,
+        vehicleNo: g.vehicleNo,
+        docDateIso: g.demandDateIso,
+        rows: g.rows,
+      });
+      if (existingHit && existingHit.matchedAgencyCount > 0) {
+        workingArchive = ensureArchiveContainsBackupDemands(workingArchive, [existingHit.demandId]);
+        const res = mergeSapRowsIntoExistingDemand({
+          archive: workingArchive,
+          demandId: existingHit.demandId,
+          rows: g.rows,
+          cleanedData: cleanedRef.current,
+          partyRouteMaster: opsConfigRef.current.partyRouteMaster || [],
+        });
+        if (res.updatedExistingLines > 0 || res.addedNewLines > 0) {
+          workingArchive = res.nextArchive;
+          mergedDemandIds.push(existingHit.demandId);
+          mergedLinesTotal += res.updatedExistingLines;
+          mergedAddedLinesTotal += res.addedNewLines;
+          continue;
+        }
+      }
+      trulyNewGroups.push(g);
+    }
+
+    if (trulyNewGroups.length === 0) {
+      if (mergedDemandIds.length > 0) {
+        recordActionUndoSnapshot(
+          `VL06O OBD Merge (${mergedDemandIds.length} Demand)`,
+          `Existing ${mergedDemandIds.slice(0, 3).join(', ')} me ${mergedLinesTotal} lines OBD mark`
+        );
+        archiveRef.current = workingArchive;
+        setArchive(workingArchive);
+        syncUpdatedDemandsIntoBackups(workingArchive, mergedDemandIds);
+        const mergedOnlyPlants: SapBillingPlantSyncItem[] = groups
+          .flatMap((g) => g.rows)
+          .filter((r) => Boolean(normalizePlantCode(r.plantCode)))
+          .map((r) => ({
+            salesOrder: r.salesOrder,
+            drCode: r.drCode,
+            materialCode: r.materialCode,
+            plantCode: normalizePlantCode(r.plantCode),
+          }));
+        if (mergedOnlyPlants.length > 0) {
+          handleSyncSapPlantsFromVl06o(mergedOnlyPlants, { skipUndo: true, silent: true, skipArchive: true });
+        }
+        markDemandsClearedIfCarryForward(mergedDemandIds);
+        appendActivityLog(
+          'OBD_PUNCHED',
+          `VL06O Auto-Merged into Existing (${mergedDemandIds.length})`,
+          `Duplicate demand roka gaya — ${mergedDemandIds.join(', ')} me ${mergedLinesTotal} existing agency lines OBD mark hui${mergedAddedLinesTotal > 0 ? ` + ${mergedAddedLinesTotal} nayi line` : ''}`
+        );
+        if (!opts?.silent) {
+          pushToast(
+            'success',
+            `Purani Demand Me OBD Update (${mergedDemandIds.length})`,
+            `Naya duplicate demand nahi banaya — ${mergedDemandIds.join(', ')} me ${mergedLinesTotal} existing agency lines par OBD mark ho gaya. (Undo button se wapas kar sakte hain)`
+          );
+        }
+        if (opts?.openDemandView) {
+          handleLoadSingleDemand(mergedDemandIds[mergedDemandIds.length - 1]);
+          setShowSapBillingModal(false);
+        }
+        return mergedDemandIds.length;
+      }
+      return 0;
+    }
+
+    const createdRes = createDemandsFromSapBillingGroups({
+      groups: trulyNewGroups,
+      cleanedData: cleanedRef.current,
+      archive: workingArchive,
+      historicalObdNos: getHistoricalObdNosFromBackups(),
+      partyRouteMaster: opsConfigRef.current.partyRouteMaster || [],
+      colorCounter: colorCounterRef.current,
+    });
+    if (createdRes.createdDemands.length === 0) {
+      if (mergedDemandIds.length > 0) {
+        recordActionUndoSnapshot(
+          `VL06O OBD Merge (${mergedDemandIds.length} Demand)`,
+          `Existing ${mergedDemandIds.slice(0, 3).join(', ')} me ${mergedLinesTotal} lines OBD mark`
+        );
+        archiveRef.current = workingArchive;
+        setArchive(workingArchive);
+        syncUpdatedDemandsIntoBackups(workingArchive, mergedDemandIds);
+        markDemandsClearedIfCarryForward(mergedDemandIds);
+        appendActivityLog(
+          'OBD_PUNCHED',
+          `VL06O Auto-Merged into Existing (${mergedDemandIds.length})`,
+          `Duplicate demand roka gaya — ${mergedDemandIds.join(', ')} me ${mergedLinesTotal} existing agency lines OBD mark hui${mergedAddedLinesTotal > 0 ? ` + ${mergedAddedLinesTotal} nayi line` : ''}`
+        );
+        if (!opts?.silent) {
+          pushToast(
+            'success',
+            `Purani Demand Me OBD Update (${mergedDemandIds.length})`,
+            `${mergedDemandIds.join(', ')} me ${mergedLinesTotal} agency lines par OBD mark ho gaya.`
+          );
+        }
+        return mergedDemandIds.length;
+      }
+      if (!opts?.silent) {
+        pushToast(
+          'warning',
+          'No Valid SAP Lines',
+          'Selected unmatched SAP groups me positive billed qty nahi mili.'
+        );
+      }
+      return 0;
+    }
+
+    const newArchiveLines = createdRes.createdDemands.flatMap((d) =>
+      tagArchiveRecordsWithBatch(d.archiveRecords)
+    );
+    const totalBagsCreated = newArchiveLines.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+    const createdIdsPreview = createdRes.createdDemands.map((d) => d.matrix.demandId);
+    recordActionUndoSnapshot(
+      `VL06O Created ${createdRes.createdDemands.length} Demand(s)`,
+      `${totalBagsCreated} bags · ${createdIdsPreview.slice(0, 3).join(', ')}${
+        createdIdsPreview.length > 3 ? ` +${createdIdsPreview.length - 3}` : ''
+      }`
+    );
+
+    const nextArchive = [...workingArchive, ...newArchiveLines];
+    archiveRef.current = nextArchive;
+    setArchive(nextArchive);
+    if (mergedDemandIds.length > 0) {
+      syncUpdatedDemandsIntoBackups(nextArchive, mergedDemandIds);
+    }
+    const createdPlantItems: SapBillingPlantSyncItem[] = groups
+      .flatMap((g) => g.rows)
+      .filter((r) => Boolean(normalizePlantCode(r.plantCode)))
+      .map((r) => ({
+        salesOrder: r.salesOrder,
+        drCode: r.drCode,
+        materialCode: r.materialCode,
+        plantCode: normalizePlantCode(r.plantCode),
+      }));
+    if (createdPlantItems.length > 0) {
+      handleSyncSapPlantsFromVl06o(createdPlantItems, { skipUndo: true, silent: true, skipArchive: true });
+    }
+    if (mergedDemandIds.length > 0) {
+      markDemandsClearedIfCarryForward(mergedDemandIds);
+      appendActivityLog(
+        'OBD_PUNCHED',
+        `VL06O Auto-Merged into Existing (${mergedDemandIds.length})`,
+        `Duplicate demand roka gaya — ${mergedDemandIds.join(', ')} me ${mergedLinesTotal} existing agency lines OBD mark hui${mergedAddedLinesTotal > 0 ? ` + ${mergedAddedLinesTotal} nayi line` : ''}`
+      );
+    }
+    colorCounterRef.current = createdRes.nextColorCounter;
+    setColorCounter(createdRes.nextColorCounter);
+
+    for (const d of createdRes.createdDemands) {
+      seedDemandMetaFromVehicle(d.matrix.demandId, d.matrix.vehicleNo, d.archiveRecords);
+      recordVehicleNoInDirectory(d.matrix.vehicleNo, d.matrix.route);
+    }
+
+    const lastCreated = createdRes.createdDemands[createdRes.createdDemands.length - 1];
+    if (lastCreated) {
+      const enriched = enrichMatrixOrderMetadata(
+        lastCreated.matrix,
+        cleanedRef.current,
+        nextArchive
+      );
+      setCurrentMatrix(enriched);
+      setBaselineMatrix(enriched);
+      setUndoStack([]);
+      setHasUnsavedEdits(false);
+    }
+
+    appendActivityLog(
+      'DEMAND_CREATED',
+      `Direct SAP Demands (${createdRes.createdDemands.length})`,
+      `Created ${createdRes.createdDemands.length} SAP Punched demand(s) (${totalBagsCreated} bags) directly from SAP Register`
+    );
+    if (!opts?.silent) {
+      const mergePrefix =
+        mergedDemandIds.length > 0
+          ? `${mergedDemandIds.length} purani demand me OBD merge hua + `
+          : '';
+      pushToast(
+        'success',
+        `${createdRes.createdDemands.length} Demand(s) Created from SAP`,
+        `${mergePrefix}${totalBagsCreated} bags SAP Punched save hue. Galti se bana ho to upar Undo button se 1 click me wapas karein.`
+      );
+    }
+    if (opts?.openDemandView) {
+      setShowSapBillingModal(false);
+      setActiveTab('demand_view');
+    }
+    return createdRes.createdDemands.length + mergedDemandIds.length;
+  };
+  createDemandsFromSapRef.current = handleCreateDemandsFromSap;
+
+  const handleMergeMultipleDemands = (
+    demandIds: string[],
+    opts?: { openAfter?: boolean; preferredMasterDemandId?: string }
+  ) => {
+    const cleanIds = Array.from(new Set(demandIds.map((id) => id.trim()).filter(Boolean)));
+    if (cleanIds.length < 2) {
+      pushToast('info', 'Select 2+ Demands', 'Merge karne ke liye kam se kam 2 demands select karein.');
+      return;
+    }
+
+    const executeMerge = () => {
+      const mergeRes = mergeMultipleDemandsInArchive({
+        archive: archiveRef.current,
+        demandMeta: demandMetaRef.current,
+        targetDemandIds: cleanIds,
+        preferredMasterDemandId: opts?.preferredMasterDemandId,
+      });
+      if (!mergeRes) {
+        pushToast('warning', 'Merge Not Possible', 'Selected demands Archive me nahi mile.');
+        return;
+      }
+
+      recordActionUndoSnapshot(
+        `Merge ${mergeRes.mergedDemandIds.length} Demands -> ${mergeRes.masterDemandId}`,
+        `${mergeRes.masterVehicleNo} · ${mergeRes.totalBags} bags (${mergeRes.mergedDemandIds.join(' + ')})`
+      );
+
+      archiveRef.current = mergeRes.nextArchive;
+      setArchive(mergeRes.nextArchive);
+      demandMetaRef.current = mergeRes.nextDemandMeta;
+      setDemandMeta(mergeRes.nextDemandMeta);
+
+      const mergedSetUp = new Set(mergeRes.mergedDemandIds.map((id) => id.toUpperCase()));
+      const shouldReloadMatrix =
+        Boolean(opts?.openAfter) ||
+        Boolean(currentMatrix && mergedSetUp.has(currentMatrix.demandId.trim().toUpperCase()));
+      if (shouldReloadMatrix) {
+        const rebuilt = buildDemandMatrixFromArchiveIds(mergeRes.nextArchive, [
+          mergeRes.masterDemandId,
+        ]);
+        if (rebuilt) {
+          const enriched = enrichMatrixOrderMetadata(
+            rebuilt,
+            cleanedRef.current,
+            mergeRes.nextArchive
+          );
+          setCurrentMatrix(enriched);
+          setBaselineMatrix(enriched);
+          setUndoStack([]);
+          setHasUnsavedEdits(false);
+          if (opts?.openAfter) setActiveTab('demand_view');
+        }
+      }
+
+      appendActivityLog(
+        'DEMAND_EDITED',
+        `Merged ${mergeRes.mergedDemandIds.length} Demands -> ${mergeRes.masterDemandId}`,
+        `Vehicle ${mergeRes.masterVehicleNo} · Total ${mergeRes.totalBags} bags unified from ${mergeRes.mergedDemandIds.join(', ')}`
+      );
+      pushToast(
+        'success',
+        `${mergeRes.mergedDemandIds.length} Demands Merged -> ${mergeRes.masterDemandId}`,
+        `Gaadi ${mergeRes.masterVehicleNo} ki ${mergeRes.totalBags} bags ek hi demand me aa gayi. Galti se merge hua ho to Undo button se wapas alag karein.`
+      );
+    };
+
+    const hasLocked = cleanIds.some((id) => isDemandIdLocked(id));
+    if (hasLocked) {
+      runWithSupervisorPin(
+        `Merge ${cleanIds.length} Demands`,
+        'Day-Close locked demand(s) ko merge karne ke liye Supervisor PIN darj karein.',
+        executeMerge
+      );
+    } else {
+      executeMerge();
+    }
+  };
+
+  // Sync authoritative Plant Code from SAP VL06O -> Archive, Pending Orders (cleanedData), and Active Matrix
+  const handleSyncSapPlantsFromVl06o = (
+    items: SapBillingPlantSyncItem[],
+    opts?: { skipUndo?: boolean; silent?: boolean; skipArchive?: boolean }
+  ) => {
+    if (!items || items.length === 0) return;
+
+    const byComposite = new Map<string, string>();
+    const byDidSoSku = new Map<string, string>();
+    const byDidDrSku = new Map<string, string>();
+    const bySoSku = new Map<string, string>();
+    const byDrSku = new Map<string, string>();
+    const didPlantSets = new Map<string, Set<string>>();
+    const soPlantSets = new Map<string, Set<string>>();
+    const touchedDemands = new Set<string>();
+
+    for (const raw of items) {
+      const targetPlant = normalizePlantCode(raw.plantCode);
+      if (!targetPlant) continue;
+      const did = (raw.demandId || '').trim().toUpperCase();
+      const so = (raw.salesOrder || '').trim().toUpperCase();
+      const dr = (raw.drCode || '').trim().toUpperCase();
+      const sku = normalizeSkuKey(raw.materialCode || '');
+
+      if (did) {
+        touchedDemands.add(did);
+        const set = didPlantSets.get(did) || new Set<string>();
+        set.add(targetPlant);
+        didPlantSets.set(did, set);
+      }
+      if (so) {
+        const set = soPlantSets.get(so) || new Set<string>();
+        set.add(targetPlant);
+        soPlantSets.set(so, set);
+      }
+      byComposite.set(`${did}||${so}||${dr}||${sku}`, targetPlant);
+      if (did && so && sku) byDidSoSku.set(`${did}||${so}||${sku}`, targetPlant);
+      if (did && dr && sku) byDidDrSku.set(`${did}||${dr}||${sku}`, targetPlant);
+      if (so && sku) bySoSku.set(`${so}||${sku}`, targetPlant);
+      if (dr && sku) byDrSku.set(`${dr}||${sku}`, targetPlant);
+    }
+
+    const bySingleDid = new Map<string, string>();
+    for (const [did, set] of didPlantSets.entries()) {
+      if (set.size === 1) bySingleDid.set(did, Array.from(set)[0]);
+    }
+    const bySingleSo = new Map<string, string>();
+    for (const [so, set] of soPlantSets.entries()) {
+      if (set.size === 1) bySingleSo.set(so, Array.from(set)[0]);
+    }
+
+    const resolveTargetForArchive = (rec: ArchiveRecord): string => {
+      const did = rec.demandId.trim().toUpperCase();
+      const so = (rec.salesOrder || '').trim().toUpperCase();
+      const dr = (rec.drCode || '').trim().toUpperCase();
+      const sku = normalizeSkuKey(rec.materialCode);
+      return (
+        byComposite.get(`${did}||${so}||${dr}||${sku}`) ||
+        (did && so && sku ? byDidSoSku.get(`${did}||${so}||${sku}`) : '') ||
+        (did && dr && sku ? byDidDrSku.get(`${did}||${dr}||${sku}`) : '') ||
+        (so && sku ? bySoSku.get(`${so}||${sku}`) : '') ||
+        (so ? bySingleSo.get(so) : '') ||
+        (dr && sku ? byDrSku.get(`${dr}||${sku}`) : '') ||
+        (did ? bySingleDid.get(did) : '') ||
+        ''
+      );
+    };
+
+    const resolveTargetForCleaned = (row: CleanedOrderRow): string => {
+      const so = (row.salesOrder || '').trim().toUpperCase();
+      const dr = (row.drCode || '').trim().toUpperCase();
+      const sku = normalizeSkuKey(row.productCode);
+      return (
+        (so && sku ? bySoSku.get(`${so}||${sku}`) : '') ||
+        (so ? bySingleSo.get(so) : '') ||
+        (dr && sku ? byDrSku.get(`${dr}||${sku}`) : '') ||
+        ''
+      );
+    };
+
+    let archiveUpdatedCount = 0;
+    const prevArchive = opts?.skipArchive
+      ? archiveRef.current
+      : ensureArchiveContainsBackupDemands(archiveRef.current, Array.from(touchedDemands));
+    const nextArchive = opts?.skipArchive
+      ? prevArchive
+      : prevArchive.map((rec) => {
+          const targetPlant = resolveTargetForArchive(rec);
+          if (!targetPlant) return rec;
+          const currentPlant = normalizePlantCode(rec.plantCode);
+          if (currentPlant === targetPlant) return rec;
+          archiveUpdatedCount += 1;
+          return {
+            ...rec,
+            plantCode: targetPlant,
+          };
+        });
+
+    let cleanedUpdatedCount = 0;
+    const prevCleaned = cleanedRef.current;
+    const nextCleaned = prevCleaned.map((row) => {
+      const targetPlant = resolveTargetForCleaned(row);
+      if (!targetPlant) return row;
+      const currentPlant = normalizePlantCode(row.plantCode);
+      if (currentPlant === targetPlant) return row;
+      cleanedUpdatedCount += 1;
+      return {
+        ...row,
+        plantCode: targetPlant,
+      };
+    });
+
+    if (archiveUpdatedCount === 0 && cleanedUpdatedCount === 0 && !opts?.skipArchive) {
+      return;
+    }
+
+    if (!opts?.skipUndo && (archiveUpdatedCount > 0 || cleanedUpdatedCount > 0)) {
+      recordActionUndoSnapshot(
+        `Sync VL06O Plant (${touchedDemands.size || items.length} lines)`,
+        `${archiveUpdatedCount} demand line, ${cleanedUpdatedCount} pending order updated`
+      );
+    }
+
+    if (archiveUpdatedCount > 0 && !opts?.skipArchive) {
+      archiveRef.current = nextArchive;
+      setArchive(nextArchive);
+      syncUpdatedDemandsIntoBackups(nextArchive, Array.from(touchedDemands));
+    }
+    if (cleanedUpdatedCount > 0) {
+      cleanedRef.current = nextCleaned;
+      setCleanedData(nextCleaned);
+    }
+
+    // Refresh active matrix so Demand View Header & Row Plant pills immediately show synced Plant (e.g. 2100)
+    if (currentMatrix) {
+      if (!currentMatrix.isMultiDemand) {
+        const openDid = currentMatrix.demandId.trim().toUpperCase();
+        const matrixTouched =
+          touchedDemands.has(openDid) ||
+          currentMatrix.rows.some(
+            (r) =>
+              Boolean(bySingleSo.get((r.salesOrder || '').trim().toUpperCase())) ||
+              Object.keys(r.quantities || {}).some((prodKey) => {
+                const so = (r.salesOrder || '').trim().toUpperCase();
+                const dr = (r.drCode || '').trim().toUpperCase();
+                const sku = normalizeSkuKey(prodKey);
+                return Boolean(
+                  (so && bySoSku.get(`${so}||${sku}`)) || (dr && byDrSku.get(`${dr}||${sku}`))
+                );
+              })
+          );
+        if (matrixTouched) {
+          const rebuilt = buildDemandMatrixFromArchiveIds(nextArchive, [currentMatrix.demandId]);
+          const enriched = rebuilt
+            ? enrichMatrixOrderMetadata(rebuilt, nextCleaned, nextArchive)
+            : null;
+          if (enriched) {
+            setCurrentMatrix(enriched);
+            setBaselineMatrix(enriched);
+            setUndoStack([]);
+            setHasUnsavedEdits(false);
+          }
+        }
+      } else {
+        const patchedRows = currentMatrix.rows.map((r) => {
+          const so = (r.salesOrder || '').trim().toUpperCase();
+          const dr = (r.drCode || '').trim().toUpperCase();
+          const nextPlantCodes = { ...(r.plantCodes || {}) };
+          let rowPlant = r.plantCode;
+          let changed = false;
+          for (const prod of currentMatrix.products) {
+            const sku = normalizeSkuKey(prod.materialCode || prod.key);
+            const target =
+              (so && sku ? bySoSku.get(`${so}||${sku}`) : '') ||
+              (so ? bySingleSo.get(so) : '') ||
+              (dr && sku ? byDrSku.get(`${dr}||${sku}`) : '') ||
+              '';
+            if (target && normalizePlantCode(nextPlantCodes[prod.key]) !== target) {
+              nextPlantCodes[prod.key] = target;
+              rowPlant = target;
+              changed = true;
+            }
+          }
+          return changed ? { ...r, plantCode: rowPlant, plantCodes: nextPlantCodes } : r;
+        });
+        const enriched = enrichMatrixOrderMetadata(
+          { ...currentMatrix, rows: patchedRows },
+          nextCleaned,
+          nextArchive
+        );
+        setCurrentMatrix(enriched);
+        setBaselineMatrix(enriched);
+      }
+    }
+
+    // Re-sync persisted VL06O snapshot against updated archive so 360° Full Reco & badges reflect 0 plant gaps immediately
+    const snap = lastSapRecoSnapshotRef.current;
+    if (snap && (archiveUpdatedCount > 0 || cleanedUpdatedCount > 0) && !opts?.skipArchive) {
+      const chosenOpt = snap.parsedPayload.qtyColumnOptions.find(
+        (o) => o.colIndex === snap.selectedQtyCol
+      );
+      const adjustedLines =
+        snap.selectedQtyCol >= 0
+          ? snap.parsedPayload.lines.map((ln) => ({
+              ...ln,
+              billedQty: ln.numericByCol ? ln.numericByCol[snap.selectedQtyCol] ?? 0 : ln.billedQty,
+            }))
+          : snap.parsedPayload.lines;
+      const snapPlant =
+        normalizePlantCode(snap.vl06oPlantOverride || snap.result?.vl06oPlantOverride) || undefined;
+      const { combinedArchive: plantRecoArch, backupDemandIds: plantBackupIds } =
+        buildCombinedRecoArchiveWithBackups(nextArchive, backupsRef.current);
+      const nextRec = reconcileSapBillingAgainstArchive(
+        adjustedLines,
+        plantRecoArch,
+        snap.fileName || snap.parsedPayload.fileName,
+        {
+          detectedQtyHeader: chosenOpt?.header || '',
+          detectedSoHeader: snap.parsedPayload.detectedSoHeader,
+          detectedObdHeader: snap.parsedPayload.detectedObdHeader,
+          detectedMatHeader: snap.parsedPayload.detectedMatHeader,
+          recoDateIso: snap.recoDateIso || localDateIso(),
+          vl06oPlantOverride: snapPlant,
+          backupDemandIds: plantBackupIds,
+        }
+      );
+      setLastSapRecoSnapshot({
+        ...snap,
+        vl06oPlantOverride: snapPlant,
+        result: nextRec,
+      });
+    }
+
+    if (!opts?.silent && (archiveUpdatedCount > 0 || cleanedUpdatedCount > 0)) {
+      appendActivityLog(
+        'OBD_PUNCHED',
+        `VL06O Plant Synced`,
+        `Updated ${archiveUpdatedCount} archive demand line(s) and ${cleanedUpdatedCount} pending order row(s) to SAP VL06O Plant`
+      );
+      pushToast(
+        'success',
+        'VL06O Plant Synced',
+        `${archiveUpdatedCount} Demand line(s) aur ${cleanedUpdatedCount} Pending Order row(s) ko SAP VL06O Plant par update kar diya gaya — MIS & 360° Reco updated!`
+      );
+    }
+  };
+
   // Sync partial billed qty from VL06O Reconciler -> Archive, CleanedData, and Active Matrix
   const handleSyncSapMismatchQty = (items: SapBillingMismatchSyncItem[]) => {
     if (items.length === 0) return;
 
     const itemByCompositeKey = new Map<string, SapBillingMismatchSyncItem>();
     const touchedDemands = new Set<string>();
+    const plantSyncItems: SapBillingPlantSyncItem[] = [];
+    const fallbackSnapPlant = normalizePlantCode(
+      lastSapRecoSnapshotRef.current?.vl06oPlantOverride ||
+        lastSapRecoSnapshotRef.current?.result?.vl06oPlantOverride
+    );
+
     for (const item of items) {
       const demUp = item.demandId.trim().toUpperCase();
       const soUp = (item.salesOrder || '').trim().toUpperCase();
@@ -8498,9 +12572,22 @@ export function App() {
       const compKey = `${demUp}||${soUp}||${drUp}||${matNorm}`;
       itemByCompositeKey.set(compKey, item);
       touchedDemands.add(demUp);
+      const itemPlant = normalizePlantCode(item.plantCode) || fallbackSnapPlant;
+      if (itemPlant) {
+        plantSyncItems.push({
+          demandId: item.demandId,
+          salesOrder: item.salesOrder,
+          drCode: item.drCode,
+          materialCode: item.materialCode,
+          plantCode: itemPlant,
+        });
+      }
     }
 
-    const oldArchive = archiveRef.current;
+    const oldArchive = ensureArchiveContainsBackupDemands(
+      archiveRef.current,
+      Array.from(touchedDemands)
+    );
     const oldRowsForTouched = oldArchive.filter((r) =>
       touchedDemands.has(r.demandId.trim().toUpperCase())
     );
@@ -8546,10 +12633,16 @@ export function App() {
           ? 'SAP Punched (Deducted)'
           : 'SAP Punched'
         : rec.status;
+      const syncedPlant = normalizePlantCode(syncItem.plantCode) || fallbackSnapPlant || rec.plantCode;
       nextArchive.push({
         ...rec,
         qty: billedQty,
+        plantCode: syncedPlant,
         sapObdNo: syncItem.obdNo || rec.sapObdNo,
+        obdDateIso: syncItem.obdNo ? rec.obdDateIso || localDateIso() : rec.obdDateIso,
+        obdPunchedAt: syncItem.obdNo
+          ? rec.obdPunchedAt || new Date().toISOString()
+          : rec.obdPunchedAt,
         status: pickHigherDemandStatus(rec.status, nextStatus),
         originalPendingQty: origQty > billedQty ? origQty : rec.originalPendingQty,
         shortageReason:
@@ -8559,6 +12652,7 @@ export function App() {
 
     archiveRef.current = nextArchive;
     setArchive(nextArchive);
+    syncUpdatedDemandsIntoBackups(nextArchive, Array.from(touchedDemands));
 
     let nextCleaned = cleanedRef.current;
     let cleanedChanged = false;
@@ -8573,6 +12667,39 @@ export function App() {
         nextCleaned = reconcileCleanedDataForDeductedChange(nextCleaned, oldForDem, newForDem);
         cleanedChanged = true;
       }
+    }
+    if (plantSyncItems.length > 0) {
+      const pBySoSku = new Map<string, string>();
+      const pBySoSet = new Map<string, Set<string>>();
+      const pByDrSku = new Map<string, string>();
+      for (const p of plantSyncItems) {
+        const so = (p.salesOrder || '').trim().toUpperCase();
+        const dr = (p.drCode || '').trim().toUpperCase();
+        const sku = normalizeSkuKey(p.materialCode || '');
+        if (so && sku) pBySoSku.set(`${so}||${sku}`, p.plantCode);
+        if (so) {
+          const s = pBySoSet.get(so) || new Set<string>();
+          s.add(p.plantCode);
+          pBySoSet.set(so, s);
+        }
+        if (dr && sku) pByDrSku.set(`${dr}||${sku}`, p.plantCode);
+      }
+      nextCleaned = nextCleaned.map((row) => {
+        const so = (row.salesOrder || '').trim().toUpperCase();
+        const dr = (row.drCode || '').trim().toUpperCase();
+        const sku = normalizeSkuKey(row.productCode);
+        const soSet = so ? pBySoSet.get(so) : undefined;
+        const target =
+          (so && sku ? pBySoSku.get(`${so}||${sku}`) : '') ||
+          (soSet && soSet.size === 1 ? Array.from(soSet)[0] : '') ||
+          (dr && sku ? pByDrSku.get(`${dr}||${sku}`) : '') ||
+          '';
+        if (target && normalizePlantCode(row.plantCode) !== target) {
+          cleanedChanged = true;
+          return { ...row, plantCode: target };
+        }
+        return row;
+      });
     }
     if (cleanedChanged) {
       cleanedRef.current = nextCleaned;
@@ -8629,6 +12756,7 @@ export function App() {
         archive: archiveRef.current,
         colorCounter,
         planMode: 'ALL',
+        demandDateIso: quickDemandDate || undefined,
       });
       if (res) {
         const taggedSkippedRecords = tagArchiveRecordsWithBatch(res.archiveRecords);
@@ -8775,9 +12903,15 @@ export function App() {
     routeFilter?: string;
     planMode?: QuickPlanMode;
     posCode?: string;
+    preDemandOverrides?: Record<string, PreDemandLineOverride>;
+    autoCreate?: boolean;
   }) => {
     setRawParties(draft.tokensText);
     setSelectedOrderDates([]);
+    setTokenOrderDates({});
+    setPreDemandOverrides(draft.preDemandOverrides || {});
+    let resolvedFreightMode = defaultQuickFreightMode;
+    let resolvedFreightRate = '';
     if (draft.vehicleNo) {
       setVehicleNo(draft.vehicleNo);
       const cleanVehNoSpace = draft.vehicleNo.trim().toUpperCase().replace(/\s+/g, '');
@@ -8785,21 +12919,40 @@ export function App() {
         (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVehNoSpace
       );
       if (dirHit && (dirHit.freightRate || 0) > 0) {
-        setQuickFreightMode(dirHit.freightMode || defaultQuickFreightMode);
-        setQuickFreightRate(String(dirHit.freightRate));
+        resolvedFreightMode = dirHit.freightMode || defaultQuickFreightMode;
+        resolvedFreightRate = String(dirHit.freightRate);
+        setQuickFreightMode(resolvedFreightMode);
+        setQuickFreightRate(resolvedFreightRate);
       } else {
         setQuickFreightMode(defaultQuickFreightMode);
         setQuickFreightRate('');
       }
     }
-    if (draft.routeFilter) setRouteFilter(draft.routeFilter);
+    if (draft.routeFilter !== undefined) setRouteFilter(draft.routeFilter);
     if (draft.planMode) setPlanMode(draft.planMode);
-    if (draft.posCode) setQuickPosCode(draft.posCode);
+    if (draft.posCode !== undefined) setQuickPosCode(draft.posCode);
+
+    if (draft.autoCreate && draft.vehicleNo && draft.tokensText.trim()) {
+      handleGenerateDemand({
+        vehicleNo: draft.vehicleNo,
+        rawParties: draft.tokensText,
+        routeFilter: draft.routeFilter ?? '',
+        planMode: draft.planMode ?? planMode,
+        posCode: draft.posCode ?? '',
+        preDemandOverrides: draft.preDemandOverrides || {},
+        quickFreightMode: resolvedFreightMode,
+        quickFreightRate: resolvedFreightRate,
+      });
+      return;
+    }
+
     setActiveTab('quick_input');
     pushToast(
       'info',
       'Draft Loaded in Quick Input',
-      'Review vehicle number and preview live stock before generating demand.'
+      draft.preDemandOverrides && Object.keys(draft.preDemandOverrides).length > 0
+        ? 'Gaadi, parties aur modified SKU quantities load ho gayi hain — Pre-Demand SKU Table check karke Create Demand dabayein.'
+        : 'Review vehicle number and preview live stock before generating demand.'
     );
   };
 
@@ -8884,7 +13037,12 @@ export function App() {
     if (code === 'Backspace') return 'backspace';
     if (code === 'Enter' || code === 'NumpadEnter') return 'enter';
     if (code === 'Slash') return '/';
-    return e.key.toLowerCase();
+    if (code === 'Backquote') return '`';
+    if (code === 'BracketLeft') return '[';
+    if (code === 'BracketRight') return ']';
+    if (code === 'Equal') return '=';
+    if (code === 'Backslash') return '\\';
+    return (e.key || '').toLowerCase();
   };
 
   shortcutActionRef.current = (e: KeyboardEvent) => {
@@ -8911,15 +13069,73 @@ export function App() {
       return;
     }
 
+    if (key === 'f8' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      if (!confirmPrompt && !showStartupAuthGate) {
+        e.preventDefault();
+        toggleSapWorkspaceMode();
+        return;
+      }
+    }
+
+    if (key === 'f9' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      if (!confirmPrompt && !showStartupAuthGate) {
+        e.preventDefault();
+        activateSapWorkspaceMode();
+        setTimeout(() => {
+          const el = document.getElementById('gd-sap-tcode-input') as HTMLInputElement | null;
+          el?.focus();
+          el?.select();
+        }, 60);
+        return;
+      }
+    }
+
+    if (
+      (key === 'f4' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) ||
+      ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && (key === 'k' || key === 'q')) ||
+      (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && key === '`')
+    ) {
+      if (!confirmPrompt && !showStartupAuthGate) {
+        e.preventDefault();
+        if (showQuickInputPopupRef.current) {
+          setShowQuickInputPopup(false);
+        } else {
+          openQuickInputPopup('focus-vehicle');
+        }
+        return;
+      }
+    }
+
     if (e.key === '?' && !e.ctrlKey && !e.metaKey && !e.altKey && !isTypingInput) {
       e.preventDefault();
       setShowShortcutsModal((prev) => !prev);
       return;
     }
 
+    if (
+      !confirmPrompt &&
+      !showStartupAuthGate &&
+      ((key === '/' && !isTypingInput && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) ||
+        ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && key === '/'))
+    ) {
+      e.preventDefault();
+      if (sapWorkspaceMode) {
+        setTimeout(() => {
+          const el = document.getElementById('gd-sap-tcode-input') as HTMLInputElement | null;
+          el?.focus();
+          el?.select();
+        }, 20);
+      } else {
+        setSpotlightTCodeHint(true);
+        setShowSpotlight(true);
+      }
+      return;
+    }
+
     if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.code === 'Space' || e.key === ' ')) {
       if (!confirmPrompt && !showStartupAuthGate) {
         e.preventDefault();
+        setSpotlightTCodeHint(false);
         setShowSpotlight((prev) => !prev);
         return;
       }
@@ -8927,6 +13143,10 @@ export function App() {
 
     if (e.key === 'Escape') {
       if (confirmPrompt) setConfirmPrompt(null);
+      else if (showMultiSapDropModal) setShowMultiSapDropModal(false);
+      else if (showDailyAuditModal) setShowDailyAuditModal(false);
+      else if (showMobileToolsPopover) setShowMobileToolsPopover(false);
+      else if (showDesktopToolsPopover) setShowDesktopToolsPopover(false);
       else if (showResetDataModal) setShowResetDataModal(false);
       else if (sapMappingPrompt) setSapMappingPrompt(null);
       else if (supervisorPinModalMode) {
@@ -8952,15 +13172,18 @@ export function App() {
       else if (showBackupModal) setShowBackupModal(false);
       else if (showExcelMacroModal) setShowExcelMacroModal(false);
       else if (showManualExcelModal) setShowManualExcelModal(false);
+      else if (showPasteVa05Modal) setShowPasteVa05Modal(false);
       else if (manualModalState?.open) setManualModalState(null);
       else if (showCloudModal) setShowCloudModal(false);
       else if (showReverseLoadingModal) setShowReverseLoadingModal(false);
       else if (showA5ChallanModal) setShowA5ChallanModal(false);
+      else if (showDeliverySlipsModal) setShowDeliverySlipsModal(false);
       else if (showBatchChallanModal) setShowBatchChallanModal(false);
       else if (showDowngradeModal) setShowDowngradeModal(false);
       else if (showBorrowModal) setShowBorrowModal(false);
       else if (showBulkObdModal) setShowBulkObdModal(false);
       else if (showWhatsAppParserModal) setShowWhatsAppParserModal(false);
+      else if (showHardCopyScannerModal) setShowHardCopyScannerModal(false);
       else if (showSapBillingModal) setShowSapBillingModal(false);
       else if (showSkippedOrdersModal) setShowSkippedOrdersModal(false);
       else if (showEodWizard) setShowEodWizard(false);
@@ -8972,6 +13195,7 @@ export function App() {
       else if (showSizePopover) setShowSizePopover(false);
       else if (showSapStrip) setShowSapStrip(false);
       else if (showCalcWidget) setShowCalcWidget(false);
+      else if (showQuickInputPopup) setShowQuickInputPopup(false);
       else if (focusMode) setFocusMode(false);
       else if (qrScannedDemand) {
         setQrScannedDemand(null);
@@ -8982,6 +13206,8 @@ export function App() {
 
     const hasOpenBlockingModal = Boolean(
       confirmPrompt ||
+        showMultiSapDropModal ||
+        showDailyAuditModal ||
         showResetDataModal ||
         sapMappingPrompt ||
         showBrandStampModal ||
@@ -9007,15 +13233,18 @@ export function App() {
         showBackupModal ||
         showExcelMacroModal ||
         showManualExcelModal ||
+        showPasteVa05Modal ||
         manualModalState?.open ||
         showCloudModal ||
         showReverseLoadingModal ||
         showA5ChallanModal ||
+        showDeliverySlipsModal ||
         showBatchChallanModal ||
         showDowngradeModal ||
         showBorrowModal ||
         showBulkObdModal ||
         showWhatsAppParserModal ||
+        showHardCopyScannerModal ||
         showSapBillingModal ||
         showSkippedOrdersModal ||
         showEodWizard ||
@@ -9059,6 +13288,29 @@ export function App() {
         case '0':
           e.preventDefault();
           handleResetActualSize();
+          break;
+        case '1':
+        case '2':
+        case '3':
+        case '4': {
+          e.preventDefault();
+          const draftIdx = Number(key) - 1;
+          const targetSlot = draftSlotsRef.current[draftIdx];
+          if (targetSlot) {
+            if (!showQuickInputPopupRef.current) setActiveTab('quick_input');
+            handleSwitchDraftTab(targetSlot.id);
+          } else {
+            pushToast('info', `Draft ${key} Not Open`, '+ New Draft (Alt+=) se naya Draft Tab add karein.');
+          }
+          break;
+        }
+        case '7':
+          e.preventDefault();
+          handleApplyLaptopComfort();
+          break;
+        case '8':
+          e.preventDefault();
+          setActiveTab('ops_radar');
           break;
         case 'a':
           e.preventDefault();
@@ -9252,6 +13504,14 @@ export function App() {
             window.dispatchEvent(new CustomEvent('gd-quickinput-action', { detail: { action: 'focus-vehicle' } }));
           }, 60);
           break;
+        case 'x':
+          e.preventDefault();
+          toggleExcelWorkspaceMode();
+          break;
+        case '\\':
+          e.preventDefault();
+          toggleSapWorkspaceMode();
+          break;
         case 'y':
           e.preventDefault();
           setActiveTab('freight_ledger');
@@ -9270,6 +13530,15 @@ export function App() {
     }
 
     if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      if (e.shiftKey && key === 'q') {
+        e.preventDefault();
+        if (showQuickInputPopupRef.current) {
+          setShowQuickInputPopup(false);
+        } else {
+          openQuickInputPopup('focus-vehicle');
+        }
+        return;
+      }
       if (key === 'k') {
         e.preventDefault();
         setShowGlobalSearch((prev) => !prev);
@@ -9594,7 +13863,7 @@ export function App() {
         }
         case 'backspace':
           e.preventDefault();
-          handleClearQuickInput();
+          handleClearQuickInput({ reopenPopup: true, focusTarget: 'focus-vehicle' });
           break;
         default:
           break;
@@ -9675,7 +13944,7 @@ export function App() {
         break;
       case 'v':
         e.preventDefault();
-        setShowSapBillingModal(true);
+        openSapBillingWithTab();
         break;
       case 'q':
         e.preventDefault();
@@ -9792,12 +14061,121 @@ export function App() {
           window.dispatchEvent(new CustomEvent('gd-demand-action', { detail: { action: 'toggle-tools-collapsed' } }));
         }, 60);
         break;
+      case '[':
+      case ']': {
+        e.preventDefault();
+        const slots = draftSlotsRef.current;
+        if (slots.length > 0) {
+          if (!showQuickInputPopupRef.current) setActiveTab('quick_input');
+          const curIdx = slots.findIndex((s) => s.id === activeDraftSlotIdRef.current);
+          const baseIdx = curIdx >= 0 ? curIdx : 0;
+          const nextIdx = key === '[' ? (baseIdx - 1 + slots.length) % slots.length : (baseIdx + 1) % slots.length;
+          handleSwitchDraftTab(slots[nextIdx].id);
+        }
+        break;
+      }
+      case '=':
+        e.preventDefault();
+        if (!showQuickInputPopupRef.current) setActiveTab('quick_input');
+        handleAddDraftTab();
+        break;
       default:
         break;
     }
   };
 
   const activeNavMeta = SHEET_NAV_ITEMS.find((item) => item.id === activeTab) || SHEET_NAV_ITEMS[0];
+
+  const excelVisibleNavItems = useMemo(
+    () =>
+      visibleOrderedNavItems.filter((item) => {
+        if (item.id === activeTab) return true;
+        if (showAllDeskTabs) return true;
+        const deskAllowed = DESK_MODE_TABS[deskMode];
+        const roleAllowed = ROLE_PRESET_TABS[userRolePreset];
+        if (deskAllowed && !deskAllowed.includes(item.id)) return false;
+        if (roleAllowed && !roleAllowed.includes(item.id)) return false;
+        return true;
+      }),
+    [visibleOrderedNavItems, activeTab, showAllDeskTabs, deskMode, userRolePreset]
+  );
+
+  const handleInspectExcelCell = useCallback((ev: React.SyntheticEvent<HTMLElement>) => {
+    const target = ev.target as HTMLElement | null;
+    if (!target) return;
+    const commitCell = (next: { ref: string; label: string; value: string }) => {
+      setExcelFocusedCell((prev) =>
+        prev.ref === next.ref && prev.label === next.label && prev.value === next.value
+          ? prev
+          : next
+      );
+    };
+    const inputEl =
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLSelectElement ||
+      target instanceof HTMLTextAreaElement
+        ? target
+        : null;
+    const td = target.closest('td, th') as HTMLTableCellElement | null;
+    if (td) {
+      const colIdx = td.cellIndex >= 0 ? td.cellIndex : 0;
+      let colCode = '';
+      let n = colIdx + 1;
+      while (n > 0) {
+        const rem = (n - 1) % 26;
+        colCode = String.fromCharCode(65 + rem) + colCode;
+        n = Math.floor((n - 1) / 26);
+      }
+      const tr = td.closest('tr');
+      const table = td.closest('table');
+      let rowNum = 1;
+      let colLabel = '';
+      if (table && tr) {
+        const rows = Array.from(table.querySelectorAll('tbody tr'));
+        const idx = rows.indexOf(tr);
+        rowNum = idx >= 0 ? idx + 1 : 1;
+        const hdrRows = Array.from(table.querySelectorAll<HTMLTableRowElement>('thead tr'));
+        const lastHdr = hdrRows[hdrRows.length - 1];
+        if (lastHdr && lastHdr.cells[colIdx]) {
+          colLabel = (lastHdr.cells[colIdx].innerText || '').replace(/\s+/g, ' ').trim();
+        }
+      }
+      const rawVal = inputEl
+        ? inputEl.value
+        : (td.innerText || '').replace(/\s+/g, ' ').trim();
+      commitCell({
+        ref: `${colCode}${rowNum}`,
+        label: colLabel.slice(0, 48),
+        value: rawVal.slice(0, 140),
+      });
+      return;
+    }
+    const xlCell = target.closest('[data-xl-cell-ref]') as HTMLElement | null;
+    if (xlCell) {
+      const refCode = xlCell.getAttribute('data-xl-cell-ref') || 'B2';
+      const xlLbl = xlCell.getAttribute('data-xl-cell-label') || 'Sheet Input';
+      const cellVal = inputEl
+        ? String(inputEl.value || '')
+        : (xlCell.innerText || '').replace(/\s+/g, ' ').trim();
+      commitCell({
+        ref: refCode,
+        label: xlLbl.slice(0, 48),
+        value: cellVal.slice(0, 140),
+      });
+      return;
+    }
+    if (inputEl) {
+      const lbl =
+        inputEl.getAttribute('aria-label') ||
+        inputEl.getAttribute('placeholder') ||
+        'Input';
+      commitCell({
+        ref: 'INPUT',
+        label: lbl.slice(0, 48),
+        value: String(inputEl.value || '').slice(0, 140),
+      });
+    }
+  }, []);
 
   const getTabCountLabel = (id: SheetTabId): string | null => {
     switch (id) {
@@ -9815,6 +14193,8 @@ export function App() {
         return navCounts.distinctDemands > 0 || navCounts.positiveOpenCount > 0
           ? String(navCounts.distinctDemands + navCounts.positiveOpenCount)
           : null;
+      case 'ops_radar':
+        return '7';
       case 'loading_floor':
         if (navCounts.activeYardCount > 0 && navCounts.waitingGateCount > 0) {
           return `${navCounts.activeYardCount} · Q${navCounts.waitingGateCount}`;
@@ -9841,6 +14221,13 @@ export function App() {
       }
       case 'sap_punch':
         return navCounts.sapLineCount > 0 ? String(navCounts.sapLineCount) : null;
+      case 'vl06o_reco':
+        if (!lastSapRecoSnapshot) return null;
+        return lastSapRecoSnapshot.result.mismatches.length > 0
+          ? `${lastSapRecoSnapshot.result.mismatches.length} diff`
+          : lastSapRecoSnapshot.result.demandMatches.length > 0
+          ? `${lastSapRecoSnapshot.result.demandMatches.length}M`
+          : null;
       case 'daily_summary':
         return navCounts.vehicleCount > 0 ? String(navCounts.vehicleCount) : null;
       case 'cleaned_data':
@@ -10002,6 +14389,222 @@ export function App() {
     );
   }
 
+  const quickInputViewProps: React.ComponentProps<typeof QuickInputView> = {
+    vehicleNo,
+    rawParties,
+    routeFilter,
+    planMode,
+    posCode: quickPosCode,
+    selectedOrderDates,
+    tokenOrderDates,
+    quickDemandDate,
+    preDemandOverrides,
+    draftTabs: draftSlots.map((s) => {
+      const isAct = s.id === activeDraftSlotId;
+      const slotVeh = isAct ? vehicleNo : s.vehicleNo;
+      const slotRawParties = isAct ? rawParties : s.rawParties;
+      const slotRoute = isAct ? routeFilter : s.routeFilter;
+      const slotPlanMode = isAct ? planMode : s.planMode;
+      const slotPos = isAct ? quickPosCode : s.posCode;
+      const slotOrderDates = isAct ? selectedOrderDates : s.selectedOrderDates;
+      const slotTokenDates = isAct ? tokenOrderDates : s.tokenOrderDates;
+      const slotOverrides = isAct ? preDemandOverrides : s.preDemandOverrides;
+      const expandedSlotParties = expandAliasTokensInInput(slotRawParties, shortNameAliases);
+      const hasInput = Boolean(expandedSlotParties.trim() || slotPos.trim());
+      const prev = hasInput
+        ? previewQuickInputDemand({
+            rawParties: expandedSlotParties,
+            routeFilter: slotRoute,
+            cleanedData,
+            archive,
+            fgStock: effectiveFgStock,
+            fgDeductionMode,
+            fgBaselineAt: opsConfig.fgBaselineAt,
+            planMode: slotPlanMode,
+            posCodeInput: slotPos,
+            orderDateFilter: slotOrderDates,
+            tokenOrderDates: slotTokenDates,
+            defaultBagWeightKg,
+            preDemandOverrides: slotOverrides,
+          })
+        : null;
+      const bags = prev ? prev.totalQty : 0;
+      const mt = prev ? Math.round(prev.totalMt * 100) / 100 : 0;
+      const hasShortFg = prev ? prev.shortVariantCount > 0 : false;
+      const isReady = Boolean(slotVeh.trim() && hasInput && bags > 0);
+      return {
+        id: s.id,
+        label: s.label,
+        vehicleNo: slotVeh,
+        rawParties: slotRawParties,
+        posCode: slotPos,
+        bags,
+        mt,
+        hasShortFg,
+        isReady,
+      };
+    }),
+    activeDraftTabId: activeDraftSlotId,
+    onSwitchDraftTab: handleSwitchDraftTab,
+    onAddDraftTab: handleAddDraftTab,
+    onCloseDraftTab: handleCloseDraftTab,
+    onMovePartyToDraft: handleMovePartyToDraft,
+    onGenerateAllDrafts: handleGenerateAllDrafts,
+    quickFreightMode,
+    quickFreightRate,
+    defaultQuickFreightMode,
+    recentFreightPresets: recentQuickFreightPresets,
+    lastUnmatchedTokens,
+    onChangeVehicleNo: setVehicleNo,
+    onChangeRawParties: (val) => {
+      setRawParties(val);
+      if (lastUnmatchedTokens.length > 0) setLastUnmatchedTokens([]);
+    },
+    onChangeRouteFilter: setRouteFilter,
+    onChangePlanMode: setPlanMode,
+    onChangePosCode: setQuickPosCode,
+    onChangeSelectedOrderDates: setSelectedOrderDates,
+    onChangeTokenOrderDates: setTokenOrderDates,
+    onChangeQuickDemandDate: setQuickDemandDate,
+    onChangePreDemandOverrides: setPreDemandOverrides,
+    onChangeQuickFreightMode: setQuickFreightMode,
+    onChangeQuickFreightRate: setQuickFreightRate,
+    onChangeDefaultQuickFreightMode: handleChangeDefaultQuickFreightMode,
+    onRemoveRecentFreightPreset: (idx) =>
+      setRecentQuickFreightPresets((prev) => removeRecentQuickFreightPreset(prev, idx)),
+    onOpenManualDemand: (prefillDr) =>
+      setManualModalState({ open: true, mode: 'create', prefillDr }),
+    onOpenManualExcelUpload: () => setShowManualExcelModal(true),
+    onOpenPasteVa05: () => setShowPasteVa05Modal(true),
+    cleanedData,
+    archive,
+    fgStock: effectiveFgStock,
+    openingFgStock: fgStock,
+    productionReceipts: opsConfig.productionReceipts,
+    millPipeline: opsConfig.millPipeline,
+    agencyRules: opsConfig.agencyRules,
+    vehicleDirectory: opsConfig.vehicleDirectory,
+    adjacentRoutePairs: opsConfig.adjacentRoutePairs,
+    skuSubstitutes: opsConfig.skuSubstitutes,
+    materialSlocs: opsConfig.materialSlocs,
+    fgDeductionMode,
+    onChangeFgDeductionMode: persistFgDeductionMode,
+    onSyncFgBaselineNow: handleSyncFgBaselineNow,
+    fgBaselineAt: opsConfig.fgBaselineAt,
+    defaultBagWeightKg,
+    currentMatrix,
+    hasUnsavedEdits,
+    onGenerateDemand: (afterActionOverride?: 'open_demand' | 'stay_draft') =>
+      handleGenerateDemand(
+        afterActionOverride ? { afterCreateAction: afterActionOverride } : undefined
+      ),
+    mainQuickAfterCreateAction,
+    onChangeMainQuickAfterCreateAction: handleChangeMainQuickAfterCreateAction,
+    onSaveEditedDemand: handleSaveEditedDemand,
+    onOpenPreviewModal: () => setShowPreviewModal(true),
+    onExportSapPunch: handleExportSapPunch,
+    onOpenBackupModal: () => setShowBackupModal(true),
+    backupsCount: backups.length,
+    onPeekLatestBackup: () => {
+      if (backups[0]) {
+        setInspectBackupId(backups[0].id);
+      } else {
+        setInspectBackupId(`date_peek::${localDateIso()}`);
+      }
+      setShowQuickInputPopup(false);
+      setActiveTab('demand_archive');
+    },
+    onOpenFreightSearch: () => {
+      setShowQuickInputPopup(false);
+      setActiveTab('freight_ledger');
+    },
+    onOpenVl06oReco: () => {
+      setShowQuickInputPopup(false);
+      openSapBillingWithTab();
+    },
+    onDeductArchived: handleDeductArchived,
+    onOpenDeleteModal: () =>
+      setDeleteDefaultId(
+        currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : ''
+      ),
+    onOpenDailySummary: () => {
+      setShowQuickInputPopup(false);
+      setActiveTab('daily_summary');
+    },
+    onOpenMarkObdModal: () =>
+      setMarkObdDefaultId(
+        currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : ''
+      ),
+    onOpenRemainingBalance: () => {
+      setShowQuickInputPopup(false);
+      setActiveTab('remaining_balance');
+    },
+    onTriggerImportFile: () => fileInputRef.current?.click(),
+    onApplyAllAndSync: handleApplyAllAndSync,
+    onClearQuickInput: () => handleClearQuickInput(),
+    onExportWorkbook: handleExportWorkbookSafe,
+    onOpenExcelMacroModal: () => setShowExcelMacroModal(true),
+    onOpenRoutePlanner: () => {
+      setShowQuickInputPopup(false);
+      setActiveTab('route_planner');
+    },
+    onOpenPipelineHub: () => {
+      setShowQuickInputPopup(false);
+      setOpsHubInitialSubTab('fg_pipeline');
+      setActiveTab('fg_pipeline');
+    },
+    onOpenWhatsAppParser: () => setShowWhatsAppParserModal(true),
+    onOpenHardCopyScanner: () => setShowHardCopyScannerModal(true),
+    gateQueue: opsConfig.gateQueue || [],
+    onAssignGateQueueVehicle: handleAssignGateQueueVehicle,
+    partyRouteMaster: opsConfig.partyRouteMaster || [],
+    milkRunTemplates: opsConfig.milkRunTemplates || [],
+    onApplyMilkRunTemplate: (tpl) =>
+      handleLoadQuickInputWithDraft({
+        tokensText: tpl.partyTokens.join(' '),
+        vehicleNo: tpl.vehicleNo,
+        routeFilter: tpl.route === 'ALL' ? '' : tpl.route,
+      }),
+    onOpenMasterSheet: () => {
+      setShowQuickInputPopup(false);
+      setActiveTab('master_sheet');
+    },
+    onOpenSkippedDrawer: () => setShowSkippedOrdersModal(true),
+    onOpenPartyHistory: setPartyHistoryTarget,
+    onManualCleanSalesOrders: handleManualCleanSalesOrders,
+    onOpenSapSummary: (tab) => setSapSummaryModalTab(tab),
+    isDemoData,
+    onRemoveDemoData: handleRemoveDemoOrResetData,
+    shortNameAliases,
+    vehicleWarnings,
+    restoredAutoDraftAt,
+    onDismissAutoDraftBanner: () => setRestoredAutoDraftAt(null),
+    onBatchMultiTruckGenerate: handleBatchMultiTruckGenerate,
+    rapidNextTruckMode,
+    onToggleRapidNextTruckMode: handleToggleRapidNextTruckMode,
+    lastRapidCreated,
+    onOpenDemandView: () => {
+      setShowQuickInputPopup(false);
+      setActiveTab('demand_view');
+    },
+    prefillBatchPadRequest,
+    onLoadBatchRowInQuickInput: handleLoadQuickInputWithDraft,
+    yesterdayCarryForwardItems,
+    onLoadCarryForwardDemand: handleLoadSingleDemand,
+    lastSapRecoSnapshot,
+    onOpenLastSapReco: () => {
+      setShowQuickInputPopup(false);
+      openSapBillingWithTab();
+    },
+    routeRateCards: opsConfig.routeRateCards || [],
+    demandMeta,
+    onOpenMultiSapDrop: () => setShowMultiSapDropModal(true),
+    onOpenDailyAudit: () => setShowDailyAuditModal(true),
+    dailyAuditCount: dailyAuditIssues.length,
+    displaySize,
+    excelMode: excelWorkspaceMode,
+  };
+
   return (
     <div className="min-h-screen w-full max-w-full overflow-x-clip flex gd-app-shell">
       {/* Hidden File Picker for 11. Import Pending File */}
@@ -10018,6 +14621,19 @@ export function App() {
         type="file"
         accept=".xlsx,.xls,.xlsm"
         onChange={handleImportArchiveBackupFile}
+        className="hidden"
+      />
+
+      {/* Hidden File Picker for Read-Only Any-Date Backup Inspect (.xlsx / .json) */}
+      <input
+        ref={readonlyPeekFileInputRef}
+        type="file"
+        accept=".xlsx,.xls,.xlsm,.csv,.json,application/json"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (f) void handleInspectBackupFileReadOnly(f);
+        }}
         className="hidden"
       />
 
@@ -10038,24 +14654,41 @@ export function App() {
         />
       )}
 
-      {/* Floating Exit Focus Mode Pill */}
+      {/* Floating Focus Mode Controls */}
       {focusMode && (
-        <button
-          type="button"
-          onClick={() => setFocusMode(false)}
-          title="Exit Focus Mode (Esc)"
-          className="no-print fixed top-3 right-3 z-50 inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900/95 hover:bg-slate-800 border border-slate-700 rounded-full shadow-lg transition-all"
-        >
-          <Minimize2 className="w-3.5 h-3.5 text-amber-400" />
-          <span>Exit Focus Mode</span>
-          <kbd className="px-1 text-[9px] font-mono-num bg-slate-800 border border-slate-600 rounded">
-            Esc
-          </kbd>
-        </button>
+        <div className="no-print fixed top-3 right-3 z-50 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (showQuickInputPopup) setShowQuickInputPopup(false);
+              else openQuickInputPopup('focus-vehicle');
+            }}
+            title="Quick Input Popup Window [F4]"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 border border-indigo-500 rounded-full shadow-lg transition-all"
+          >
+            <Layers className="w-3.5 h-3.5" />
+            <span>Quick Popup</span>
+            <kbd className="px-1 text-[9px] font-mono-num bg-black/25 border border-white/25 rounded">
+              F4
+            </kbd>
+          </button>
+          <button
+            type="button"
+            onClick={() => setFocusMode(false)}
+            title="Exit Focus Mode (Esc)"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900/95 hover:bg-slate-800 border border-slate-700 rounded-full shadow-lg transition-all"
+          >
+            <Minimize2 className="w-3.5 h-3.5 text-amber-400" />
+            <span>Exit Focus Mode</span>
+            <kbd className="px-1 text-[9px] font-mono-num bg-slate-800 border border-slate-600 rounded">
+              Esc
+            </kbd>
+          </button>
+        </div>
       )}
 
-      {/* Left Sidebar Navigation (Resizable 190–340px / Mini 68px, Actual = 248px) */}
-      {!focusMode && (
+      {/* Left Sidebar Navigation (Hidden when Focus Mode, Excel Mode, or SAP Fiori Mode is active) */}
+      {!focusMode && !excelWorkspaceMode && !sapWorkspaceMode && (
       <aside
         className={`no-print gd-sidebar fixed lg:sticky top-0 left-0 z-40 h-screen w-[248px] shrink-0 bg-slate-900 text-slate-200 flex flex-col border-r border-slate-800 transition-transform duration-150 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
@@ -10129,10 +14762,42 @@ export function App() {
         </div>
 
         <nav className={`flex-1 overflow-y-auto py-3 space-y-1 ${displaySize.sidebarCollapsed ? 'px-3 lg:px-2' : 'px-3'}`}>
+          <div className="px-1 pb-2">
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarOpen(false);
+                if (showQuickInputPopup) setShowQuickInputPopup(false);
+                else openQuickInputPopup('focus-vehicle');
+              }}
+              title="Quick Input Popup Window (Ctrl+Enter = Create & Close · Alt+Shift+Backspace = Clear & Re-open) [F4]"
+              className={`w-full py-2 rounded-md flex items-center justify-between gap-2 text-xs font-semibold transition-colors border whitespace-nowrap ${
+                displaySize.sidebarCollapsed ? 'px-2 lg:justify-center' : 'px-2.5'
+              } ${
+                showQuickInputPopup
+                  ? 'bg-indigo-600 text-white border-indigo-400'
+                  : 'bg-indigo-950/75 text-indigo-100 border-indigo-700/70 hover:bg-indigo-800/80'
+              }`}
+            >
+              <span className="flex items-center gap-2 truncate">
+                <Layers className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+                <span className={`truncate ${displaySize.sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                  Quick Input Popup
+                </span>
+              </span>
+              <kbd
+                className={`font-mono-num text-[9px] px-1 py-0.2 rounded bg-black/30 text-indigo-200 border border-indigo-500/50 shrink-0 ${
+                  displaySize.sidebarCollapsed ? 'lg:hidden' : ''
+                }`}
+              >
+                F4
+              </kbd>
+            </button>
+          </div>
           <div className={`px-1.5 pb-2 space-y-1.5 ${displaySize.sidebarCollapsed ? 'lg:hidden' : ''}`}>
             <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-slate-400">
               <span>Role Desk Mode</span>
-              {deskMode !== 'BILLING' && (
+              {(deskMode !== 'BILLING' || userRolePreset !== 'FULL_ADMIN') && (
                 <button
                   type="button"
                   onClick={() => setShowAllDeskTabs((v) => !v)}
@@ -10171,6 +14836,32 @@ export function App() {
                 </button>
               ))}
             </div>
+            <div className="flex items-center justify-between pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              <span>Staff Role Preset</span>
+            </div>
+            <div className="flex flex-wrap gap-1">
+              {ROLE_PRESET_LABELS.map((rp) => (
+                <button
+                  key={rp.id}
+                  type="button"
+                  onClick={() => {
+                    setUserRolePreset(rp.id);
+                    setShowAllDeskTabs(false);
+                    const allowed = ROLE_PRESET_TABS[rp.id];
+                    if (allowed && !allowed.includes(activeTab)) {
+                      setActiveTab(allowed[0]);
+                    }
+                  }}
+                  className={`px-1.5 py-0.5 rounded text-[10px] font-semibold transition-colors border ${
+                    userRolePreset === rp.id
+                      ? 'bg-indigo-600 text-white border-indigo-500'
+                      : 'bg-slate-950/50 text-slate-400 border-slate-800 hover:text-white'
+                  }`}
+                >
+                  {rp.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div
@@ -10180,10 +14871,13 @@ export function App() {
           >
             Workbook Sheets
           </div>
-          {SHEET_NAV_ITEMS.filter((item) => {
+          {visibleOrderedNavItems.filter((item) => {
             if (showAllDeskTabs) return true;
-            const allowed = DESK_MODE_TABS[deskMode];
-            return !allowed || allowed.includes(item.id);
+            const deskAllowed = DESK_MODE_TABS[deskMode];
+            const roleAllowed = ROLE_PRESET_TABS[userRolePreset];
+            if (deskAllowed && !deskAllowed.includes(item.id)) return false;
+            if (roleAllowed && !roleAllowed.includes(item.id)) return false;
+            return true;
           }).map((item) => {
             const Icon = item.icon;
             const isActive = activeTab === item.id;
@@ -10198,7 +14892,7 @@ export function App() {
                     setActiveTab(item.id);
                     setSidebarOpen(false);
                   }}
-                  className={`flex-1 min-w-0 py-2 rounded-md flex items-center justify-between gap-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`gd-sidebar-tab flex-1 min-w-0 py-2 rounded-md flex items-center justify-between gap-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
                     displaySize.sidebarCollapsed ? 'px-2.5 lg:px-2 lg:justify-center' : 'px-2.5'
                   } ${
                     isActive
@@ -10264,7 +14958,7 @@ export function App() {
               setShowGlobalSearch(true);
               setSidebarOpen(false);
             }}
-            className={`w-full py-2 text-xs font-medium text-slate-200 hover:text-white bg-slate-800/70 hover:bg-slate-800 rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-medium text-slate-200 hover:text-white bg-slate-800/70 hover:bg-slate-800 rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             }`}
           >
@@ -10289,7 +14983,7 @@ export function App() {
               setSidebarOpen(false);
             }}
             title="User Login, New User, Reset/Forgot Password"
-            className={`w-full py-2 text-xs font-semibold rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             } ${
               firebaseUser
@@ -10331,7 +15025,7 @@ export function App() {
               setSidebarOpen(false);
             }}
             title="Admin Console, User Roles & App Health Check"
-            className={`w-full py-2 text-xs font-semibold rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             } ${
               isCurrentUserAdmin
@@ -10361,7 +15055,7 @@ export function App() {
               setSidebarOpen(false);
             }}
             title="Multi-PC Cloud Sync [Alt+Shift+C]"
-            className={`w-full py-2 text-xs font-semibold rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             } ${
               firebaseUser && cloudWorkspace
@@ -10401,7 +15095,7 @@ export function App() {
               setSidebarOpen(false);
             }}
             title="Archive Backups [Alt+B]"
-            className={`w-full py-2 text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             }`}
           >
@@ -10425,7 +15119,7 @@ export function App() {
               setSidebarOpen(false);
             }}
             title="Delivery Challan (Rule 55) & Billing Invoice Studio"
-            className={`w-full py-2 text-xs font-semibold text-blue-200 hover:text-white hover:bg-slate-800 rounded-md flex items-center gap-2 transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold text-blue-200 hover:text-white hover:bg-slate-800 rounded-md flex items-center gap-2 transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             }`}
           >
@@ -10442,7 +15136,7 @@ export function App() {
               setSidebarOpen(false);
             }}
             title="Rename App, Firm Profile, Digital Stamp & Signature"
-            className={`w-full py-2 text-xs font-semibold text-indigo-200 hover:text-white hover:bg-slate-800 rounded-md flex items-center gap-2 transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold text-indigo-200 hover:text-white hover:bg-slate-800 rounded-md flex items-center gap-2 transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             }`}
           >
@@ -10459,7 +15153,7 @@ export function App() {
               setSidebarOpen(false);
             }}
             title="EOD Closing Wizard [Alt+Shift+W]"
-            className={`w-full py-2 text-xs font-semibold text-emerald-300 hover:text-emerald-200 hover:bg-slate-800 rounded-md flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold text-emerald-300 hover:text-emerald-200 hover:bg-slate-800 rounded-md flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             }`}
           >
@@ -10485,7 +15179,7 @@ export function App() {
               setSidebarOpen(false);
             }}
             title="Apply All & Sync [Alt+A]"
-            className={`w-full py-2 text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 rounded-md flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-medium text-slate-300 hover:text-white hover:bg-slate-800 rounded-md flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             }`}
           >
@@ -10511,7 +15205,7 @@ export function App() {
               setSidebarOpen(false);
             }}
             title="Excel + VBA Macro Kit [Alt+Shift+V]"
-            className={`w-full py-2 text-xs font-semibold text-teal-300 hover:text-teal-200 hover:bg-slate-800 rounded-md flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold text-teal-300 hover:text-teal-200 hover:bg-slate-800 rounded-md flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             }`}
           >
@@ -10534,7 +15228,7 @@ export function App() {
             type="button"
             onClick={handleExportWorkbookSafe}
             title="Export Full Workbook [Alt+E]"
-            className={`w-full py-2 text-xs font-medium text-emerald-300 hover:text-emerald-200 hover:bg-slate-800 rounded-md flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-medium text-emerald-300 hover:text-emerald-200 hover:bg-slate-800 rounded-md flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             }`}
           >
@@ -10560,7 +15254,7 @@ export function App() {
               setShowUserGuideModal(true);
               setSidebarOpen(false);
             }}
-            className={`w-full py-2 text-xs font-semibold text-amber-200 hover:text-white bg-amber-950/40 hover:bg-amber-900/60 border border-amber-800/40 rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold text-amber-200 hover:text-white bg-amber-950/40 hover:bg-amber-900/60 border border-amber-800/40 rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             }`}
           >
@@ -10586,7 +15280,7 @@ export function App() {
               setSidebarOpen(false);
               setShowOfflinePortableModal(true);
             }}
-            className={`w-full py-2 text-xs font-semibold text-sky-200 hover:text-white bg-sky-950/45 hover:bg-sky-900/65 border border-sky-800/45 rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold text-sky-200 hover:text-white bg-sky-950/45 hover:bg-sky-900/65 border border-sky-800/45 rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             }`}
           >
@@ -10612,7 +15306,7 @@ export function App() {
               setSidebarOpen(false);
               setShowWatchFolderModal(true);
             }}
-            className={`w-full py-2 text-xs font-semibold rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             } ${
               watchActive
@@ -10654,7 +15348,7 @@ export function App() {
               setSidebarOpen(false);
             }}
             title="Supervisor 4-Digit PIN Guard [Alt+K]"
-            className={`w-full py-2 text-xs font-semibold rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             } ${
               hasActiveSupervisorPin
@@ -10680,11 +15374,63 @@ export function App() {
           <button
             type="button"
             onClick={() => {
+              setSidebarOpen(false);
+              toggleSapWorkspaceMode();
+            }}
+            title="Switch entire app into Latest SAP S/4HANA Fiori Look (T-Code Bar + Horizon Chrome + Tables) [F8]"
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold text-sky-100 hover:text-white bg-[#0b4a8b]/60 hover:bg-[#0070f2]/75 border border-[#0070f2]/60 rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
+              displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
+            }`}
+          >
+            <span className="flex items-center gap-2 truncate">
+              <Command className="w-3.5 h-3.5 text-sky-300 shrink-0" />
+              <span className={`truncate ${displaySize.sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                SAP Latest Look
+              </span>
+            </span>
+            <span
+              className={`font-mono-num text-[9.5px] text-sky-200 shrink-0 ${
+                displaySize.sidebarCollapsed ? 'lg:hidden' : ''
+              }`}
+            >
+              F8
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setSidebarOpen(false);
+              toggleExcelWorkspaceMode();
+            }}
+            title="Switch entire app into 1-Click Full Excel Mode (Ribbon + Formula Bar + Gridlines + Sheet Tabs) [Ctrl+Alt+X]"
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold text-emerald-200 hover:text-white bg-emerald-950/60 hover:bg-emerald-900/75 border border-emerald-700/60 rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
+              displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
+            }`}
+          >
+            <span className="flex items-center gap-2 truncate">
+              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              <span className={`truncate ${displaySize.sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                Excel View Mode
+              </span>
+            </span>
+            <span
+              className={`font-mono-num text-[9.5px] text-emerald-300 shrink-0 ${
+                displaySize.sidebarCollapsed ? 'lg:hidden' : ''
+              }`}
+            >
+              Ctrl+Alt+X
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
               setShowThemeModal(true);
               setSidebarOpen(false);
             }}
             title="Themes, Display & Size Control [Alt+Shift+T]"
-            className={`w-full py-2 text-xs font-medium text-slate-200 hover:text-white gd-sidebar-item rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-medium text-slate-200 hover:text-white gd-sidebar-item rounded-md flex items-center justify-between transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             }`}
           >
@@ -10711,7 +15457,7 @@ export function App() {
                 setSidebarOpen(false);
                 handleRemoveDemoOrResetData();
               }}
-              className={`w-full py-2 text-xs font-medium text-red-300 hover:text-red-200 hover:bg-slate-800 rounded-md flex items-center gap-2 transition-colors whitespace-nowrap ${
+              className={`gd-sidebar-tab w-full py-2 text-xs font-medium text-red-300 hover:text-red-200 hover:bg-slate-800 rounded-md flex items-center gap-2 transition-colors whitespace-nowrap ${
                 displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
               }`}
             >
@@ -10729,7 +15475,7 @@ export function App() {
               setSidebarOpen(false);
               handleHardResetEverything();
             }}
-            className={`w-full py-2 text-xs font-semibold text-rose-200 bg-rose-950/50 hover:bg-rose-900/70 hover:text-white border border-rose-800/60 rounded-md flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
+            className={`gd-sidebar-tab w-full py-2 text-xs font-semibold text-rose-200 bg-rose-950/50 hover:bg-rose-900/70 hover:text-white border border-rose-800/60 rounded-md flex items-center justify-between gap-2 transition-colors whitespace-nowrap ${
               displaySize.sidebarCollapsed ? 'px-3 lg:px-2 lg:justify-center' : 'px-3'
             }`}
           >
@@ -10753,7 +15499,307 @@ export function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 min-w-0 max-w-full flex flex-col">
-        {/* Top Bar: Clean 2-tier layout prevents breadcrumb / tab overlap & horizontal clipping at all widths */}
+        {excelWorkspaceMode && !focusMode ? (
+          <ExcelTopRibbon
+            appBrandTitle={appBrandTitle}
+            activeTab={activeTab}
+            activeSheetMeta={activeNavMeta}
+            navItems={excelVisibleNavItems}
+            onSelectTab={setActiveTab}
+            ribbonTab={excelRibbonTab}
+            onChangeRibbonTab={setExcelRibbonTab}
+            ribbonCollapsed={excelRibbonCollapsed}
+            onToggleRibbonCollapsed={() => setExcelRibbonCollapsed((v) => !v)}
+            focusedCell={excelFocusedCell}
+            deskMode={deskMode}
+            onCycleDeskMode={() => {
+              const modes: DeskMode[] = ['BILLING', 'GODOWN', 'GATE'];
+              const nextMode = modes[(modes.indexOf(deskMode) + 1) % modes.length];
+              setDeskMode(nextMode);
+              setShowAllDeskTabs(false);
+              const allowed = DESK_MODE_TABS[nextMode];
+              if (allowed && !allowed.includes(activeTab)) setActiveTab(allowed[0]);
+              pushToast('info', `Role Desk → ${nextMode}`, `Switched workspace mode to ${nextMode}.`);
+            }}
+            onSelectDeskMode={(modeId) => {
+              setDeskMode(modeId);
+              setShowAllDeskTabs(false);
+              const allowed = DESK_MODE_TABS[modeId];
+              if (allowed && !allowed.includes(activeTab)) setActiveTab(allowed[0]);
+            }}
+            userRolePreset={userRolePreset}
+            onSelectRolePreset={(preset) => {
+              setUserRolePreset(preset);
+              setShowAllDeskTabs(false);
+              const allowed = ROLE_PRESET_TABS[preset];
+              if (allowed && !allowed.includes(activeTab)) setActiveTab(allowed[0]);
+            }}
+            rolePresetLabels={ROLE_PRESET_LABELS}
+            showAllDeskTabs={showAllDeskTabs}
+            onToggleShowAllDeskTabs={() => setShowAllDeskTabs((v) => !v)}
+            distinctDemandCount={distinctDemandCount}
+            pendingRowCount={cleanedData.length}
+            archiveRowCount={archive.length}
+            backupsCount={backups.length}
+            auditIssueCount={dailyAuditIssues.length}
+            hasAuditError={dailyAuditIssues.some((i) => i.severity === 'error')}
+            hasActiveDemand={Boolean(currentMatrix)}
+            hasSingleDemand={Boolean(currentMatrix && !currentMatrix.isMultiDemand)}
+            userDisplayName={
+              firebaseUser ? firebaseUser.displayName || firebaseUser.email || 'Account' : null
+            }
+            userRoleLabel={(userProfile?.role || 'USER').toUpperCase()}
+            isCurrentUserAdmin={isCurrentUserAdmin}
+            cloudWorkspace={cloudWorkspace}
+            watchActive={watchActive}
+            watchNeedsResume={watchNeedsPermissionResume}
+            watchFolderLabel={watchConfig.folderLabel}
+            hasActiveSupervisorPin={hasActiveSupervisorPin}
+            lastSapRecoSnapshot={lastSapRecoSnapshot}
+            undoSnapshots={undoSnapshots}
+            tableDensity={tableDensity}
+            uiScalePct={displaySize.uiScalePct}
+            focusMode={focusMode}
+            showSapStrip={showSapStrip}
+            showCalcWidget={showCalcWidget}
+            isDemoData={isDemoData}
+            colorCounter={colorCounter}
+            onExitExcelMode={toggleExcelWorkspaceMode}
+            onOpenQuickPopup={() => {
+              if (showQuickInputPopup) setShowQuickInputPopup(false);
+              else openQuickInputPopup('focus-vehicle');
+            }}
+            onImportPending={() => fileInputRef.current?.click()}
+            onSaveDemand={handleSaveEditedDemand}
+            onApplyAllAndSync={handleApplyAllAndSync}
+            onExportWorkbook={handleExportWorkbookSafe}
+            onExportCurrentSheet={() => {
+              if (currentMatrix) void handleExportCurrentSheetSafe(currentMatrix);
+            }}
+            onExportWorkspaceJson={handleExportFullWorkspaceJson}
+            onOpenSpotlight={() => {
+              setSpotlightTCodeHint(false);
+              setShowSpotlight(true);
+            }}
+            onOpenGlobalSearch={() => setShowGlobalSearch(true)}
+            onOpenAuthModal={() => {
+              setAuthModalTab(firebaseUser ? 'profile' : 'login');
+              setShowAuthModal(true);
+            }}
+            onOpenMultiSapDrop={() => setShowMultiSapDropModal(true)}
+            onOpenDailyAudit={() => setShowDailyAuditModal(true)}
+            onOpenVl06oSnapshot={() => {
+              if (lastSapRecoSnapshot) {
+                openSapBillingWithTab(
+                  lastSapRecoSnapshot.result.mismatches.length > 0 ? 'mismatches' : 'date_summary'
+                );
+              }
+            }}
+            onOpenBulkObd={() => setShowBulkObdModal(true)}
+            onOpenWatchFolder={() => setShowWatchFolderModal(true)}
+            onResumeWatchPermission={() => {
+              void handleResumeBrowserWatchPermission();
+            }}
+            onOpenDeliveryBilling={() => setShowDeliveryBillingModal(true)}
+            onOpenBrandStamp={() => setShowBrandStampModal(true)}
+            onOpenEodWizard={() => setShowEodWizard(true)}
+            onOpenExcelMacro={() => setShowExcelMacroModal(true)}
+            onOpenSkippedOrders={() => setShowSkippedOrdersModal(true)}
+            onOpenQrScanner={() => setShowQrScannerModal(true)}
+            onOpenBackupModal={() => setShowBackupModal(true)}
+            onOpenCloudModal={() => setShowCloudModal(true)}
+            onOpenSupervisorPin={() => setSupervisorPinModalMode('manage')}
+            onOpenAdminModal={() => setShowAdminModal(true)}
+            onOpenUserGuide={() => setShowUserGuideModal(true)}
+            onOpenOfflinePortable={() => setShowOfflinePortableModal(true)}
+            onOpenShortcuts={() => setShowShortcutsModal(true)}
+            onOpenThemeModal={() => setShowThemeModal(true)}
+            onToggleSapStrip={() => setShowSapStrip((v) => !v)}
+            onToggleCalcWidget={() => setShowCalcWidget((v) => !v)}
+            onToggleFocusMode={() => setFocusMode((v) => !v)}
+            onToggleDensity={() => {
+              const next = tableDensity === 'compact' ? 'comfortable' : 'compact';
+              setTableDensity(next);
+              saveTableDensity(next);
+            }}
+            sheetLayoutPrefs={excelSheetLayout}
+            onChangeSheetLayoutPrefs={handleChangeExcelSheetLayout}
+            onResetExcelGridSizing={handleResetExcelGridSizing}
+            customResizedColCount={
+              Object.entries(excelTableColWidths)
+                .filter(([k]) => k.startsWith(`${activeTab}::`))
+                .reduce((s, [, cols]) => s + Object.keys(cols).length, 0) +
+              Object.keys(tableBoxHeights).filter((k) => k.startsWith(`${activeTab}::`)).length
+            }
+            defaultBoxMaxHeightPx={defaultBoxMaxHeightPx}
+            onChangeDefaultBoxMaxHeightPx={setDefaultBoxMaxHeightPx}
+            onAdjustZoom={(delta) =>
+              handleChangeDisplaySize({
+                ...displaySize,
+                uiScalePct: Math.min(115, Math.max(85, displaySize.uiScalePct + delta)),
+              })
+            }
+            onResetZoom100={handleResetActualSize}
+            onUndoSnapshot={handleRestoreUndoSnapshot}
+            onPrintCurrent={() => window.print()}
+            onRemoveDemoOrReset={handleRemoveDemoOrResetData}
+            onHardReset={handleHardResetEverything}
+            onSwitchToSapMode={toggleSapWorkspaceMode}
+            onApplyLaptopComfort={handleApplyLaptopComfort}
+          />
+        ) : sapWorkspaceMode && !focusMode ? (
+          <SapTopShellBar
+            appBrandTitle={appBrandTitle}
+            activeTab={activeTab}
+            activeSheetMeta={activeNavMeta}
+            navItems={excelVisibleNavItems}
+            onSelectTab={setActiveTab}
+            floorplanTab={sapFloorplanTab}
+            onChangeFloorplanTab={setSapFloorplanTab}
+            ribbonCollapsed={sapRibbonCollapsed}
+            onToggleRibbonCollapsed={() => setSapRibbonCollapsed((v) => !v)}
+            focusedCell={excelFocusedCell}
+            deskMode={deskMode}
+            onCycleDeskMode={() => {
+              const modes: DeskMode[] = ['BILLING', 'GODOWN', 'GATE'];
+              const nextMode = modes[(modes.indexOf(deskMode) + 1) % modes.length];
+              setDeskMode(nextMode);
+              setShowAllDeskTabs(false);
+              const allowed = DESK_MODE_TABS[nextMode];
+              if (allowed && !allowed.includes(activeTab)) setActiveTab(allowed[0]);
+              pushToast('info', `Role Desk → ${nextMode}`, `Switched workspace mode to ${nextMode}.`);
+            }}
+            onSelectDeskMode={(modeId) => {
+              setDeskMode(modeId);
+              setShowAllDeskTabs(false);
+              const allowed = DESK_MODE_TABS[modeId];
+              if (allowed && !allowed.includes(activeTab)) setActiveTab(allowed[0]);
+            }}
+            userRolePreset={userRolePreset}
+            onSelectRolePreset={(preset) => {
+              setUserRolePreset(preset);
+              setShowAllDeskTabs(false);
+              const allowed = ROLE_PRESET_TABS[preset];
+              if (allowed && !allowed.includes(activeTab)) setActiveTab(allowed[0]);
+            }}
+            rolePresetLabels={ROLE_PRESET_LABELS}
+            showAllDeskTabs={showAllDeskTabs}
+            onToggleShowAllDeskTabs={() => setShowAllDeskTabs((v) => !v)}
+            distinctDemandCount={distinctDemandCount}
+            pendingRowCount={cleanedData.length}
+            archiveRowCount={archive.length}
+            backupsCount={backups.length}
+            auditIssueCount={dailyAuditIssues.length}
+            hasAuditError={dailyAuditIssues.some((i) => i.severity === 'error')}
+            hasActiveDemand={Boolean(currentMatrix)}
+            hasSingleDemand={Boolean(currentMatrix && !currentMatrix.isMultiDemand)}
+            userDisplayName={
+              firebaseUser ? firebaseUser.displayName || firebaseUser.email || 'Account' : null
+            }
+            userRoleLabel={(userProfile?.role || 'USER').toUpperCase()}
+            isCurrentUserAdmin={isCurrentUserAdmin}
+            cloudWorkspace={cloudWorkspace}
+            watchActive={watchActive}
+            watchNeedsResume={watchNeedsPermissionResume}
+            watchFolderLabel={watchConfig.folderLabel}
+            hasActiveSupervisorPin={hasActiveSupervisorPin}
+            lastSapRecoSnapshot={lastSapRecoSnapshot}
+            undoSnapshots={undoSnapshots}
+            tableDensity={tableDensity}
+            uiScalePct={displaySize.uiScalePct}
+            focusMode={focusMode}
+            showSapStrip={showSapStrip}
+            showCalcWidget={showCalcWidget}
+            isDemoData={isDemoData}
+            colorCounter={colorCounter}
+            onExitSapMode={toggleSapWorkspaceMode}
+            onSwitchToExcelMode={toggleExcelWorkspaceMode}
+            onApplyLaptopComfort={handleApplyLaptopComfort}
+            onOpenQuickPopup={() => {
+              if (showQuickInputPopup) setShowQuickInputPopup(false);
+              else openQuickInputPopup('focus-vehicle');
+            }}
+            onImportPending={() => fileInputRef.current?.click()}
+            onSaveDemand={handleSaveEditedDemand}
+            onApplyAllAndSync={handleApplyAllAndSync}
+            onExportWorkbook={handleExportWorkbookSafe}
+            onExportCurrentSheet={() => {
+              if (currentMatrix) void handleExportCurrentSheetSafe(currentMatrix);
+            }}
+            onExportWorkspaceJson={handleExportFullWorkspaceJson}
+            onOpenSpotlight={() => {
+              setSpotlightTCodeHint(false);
+              setShowSpotlight(true);
+            }}
+            onOpenGlobalSearch={() => setShowGlobalSearch(true)}
+            onOpenAuthModal={() => {
+              setAuthModalTab(firebaseUser ? 'profile' : 'login');
+              setShowAuthModal(true);
+            }}
+            onOpenMultiSapDrop={() => setShowMultiSapDropModal(true)}
+            onOpenDailyAudit={() => setShowDailyAuditModal(true)}
+            onOpenVl06oSnapshot={() => {
+              if (lastSapRecoSnapshot) {
+                openSapBillingWithTab(
+                  lastSapRecoSnapshot.result.mismatches.length > 0 ? 'mismatches' : 'date_summary'
+                );
+              }
+            }}
+            onOpenBulkObd={() => setShowBulkObdModal(true)}
+            onOpenWatchFolder={() => setShowWatchFolderModal(true)}
+            onResumeWatchPermission={() => {
+              void handleResumeBrowserWatchPermission();
+            }}
+            onOpenDeliveryBilling={() => setShowDeliveryBillingModal(true)}
+            onOpenBrandStamp={() => setShowBrandStampModal(true)}
+            onOpenEodWizard={() => setShowEodWizard(true)}
+            onOpenExcelMacro={() => setShowExcelMacroModal(true)}
+            onOpenSkippedOrders={() => setShowSkippedOrdersModal(true)}
+            onOpenQrScanner={() => setShowQrScannerModal(true)}
+            onOpenBackupModal={() => setShowBackupModal(true)}
+            onOpenCloudModal={() => setShowCloudModal(true)}
+            onOpenSupervisorPin={() => setSupervisorPinModalMode('manage')}
+            onOpenAdminModal={() => setShowAdminModal(true)}
+            onOpenUserGuide={() => setShowUserGuideModal(true)}
+            onOpenOfflinePortable={() => setShowOfflinePortableModal(true)}
+            onOpenShortcuts={() => setShowShortcutsModal(true)}
+            onOpenThemeModal={() => setShowThemeModal(true)}
+            onToggleSapStrip={() => setShowSapStrip((v) => !v)}
+            onToggleCalcWidget={() => setShowCalcWidget((v) => !v)}
+            onToggleFocusMode={() => setFocusMode((v) => !v)}
+            onToggleDensity={() => {
+              const next = tableDensity === 'compact' ? 'comfortable' : 'compact';
+              setTableDensity(next);
+              saveTableDensity(next);
+            }}
+            sheetLayoutPrefs={excelSheetLayout}
+            onChangeSheetLayoutPrefs={handleChangeExcelSheetLayout}
+            onResetGridSizing={handleResetExcelGridSizing}
+            customResizedColCount={
+              Object.entries(excelTableColWidths)
+                .filter(([k]) => k.startsWith(`${activeTab}::`))
+                .reduce((s, [, cols]) => s + Object.keys(cols).length, 0) +
+              Object.keys(tableBoxHeights).filter((k) => k.startsWith(`${activeTab}::`)).length
+            }
+            defaultBoxMaxHeightPx={defaultBoxMaxHeightPx}
+            onChangeDefaultBoxMaxHeightPx={setDefaultBoxMaxHeightPx}
+            onAdjustZoom={(delta) =>
+              handleChangeDisplaySize({
+                ...displaySize,
+                uiScalePct: Math.min(115, Math.max(85, displaySize.uiScalePct + delta)),
+              })
+            }
+            onResetZoom100={handleResetActualSize}
+            onUndoSnapshot={handleRestoreUndoSnapshot}
+            onPrintCurrent={() => window.print()}
+            onRemoveDemoOrReset={handleRemoveDemoOrResetData}
+            onHardReset={handleHardResetEverything}
+            onNotifyInvalidTCode={(code) =>
+              pushToast('info', `SAP T-Code: ${code}`, 'Valid T-Codes: ZQI01, VL01N, VL10B, VL06O, VA05N, MB52, VF04, XD03.')
+            }
+          />
+        ) : (
+        /* Top Bar: Clean 2-tier layout prevents breadcrumb / tab overlap & horizontal clipping at all widths */
         <header className="no-print gd-header sticky top-0 z-30 w-full max-w-full bg-white border-b border-slate-200 px-3 lg:px-5 py-2 flex flex-col gap-1.5">
           {/* Tier 1: Breadcrumb + Right Action Buttons */}
           <div className="flex flex-wrap items-center justify-between gap-2 min-w-0 w-full">
@@ -10778,12 +15824,68 @@ export function App() {
             <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
               <button
                 type="button"
+                onClick={toggleSapWorkspaceMode}
+                title="1-Click SAP Latest Look: SAP S/4HANA Fiori Horizon view + T-Code Command Bar [F8]"
+                className="gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-[#0057c2] bg-[#ebf3ff] border border-[#0070f2]/50 hover:bg-[#dbeafe] rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <Command className="w-3.5 h-3.5 text-[#0070f2]" />
+                <span>SAP Latest</span>
+                <kbd className="hidden xl:inline px-1 py-0.2 text-[9px] font-mono-num bg-white/85 text-[#0057c2] border border-[#0070f2]/30 rounded">
+                  F8
+                </kbd>
+              </button>
+              <button
+                type="button"
+                onClick={toggleExcelWorkspaceMode}
+                title="1-Click Excel View: Pura App Excel Ribbon, Formula Bar, Gridlines aur Bottom Sheet Tabs me badlein [Ctrl+Alt+X]"
+                className="gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-[#145331] bg-[#eaf4ee] border border-[#217346]/60 hover:bg-[#d9eadf] rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-[#217346]" />
+                <span>Excel View</span>
+                <kbd className="hidden xl:inline px-1 py-0.2 text-[9px] font-mono-num bg-white/85 text-[#145331] border border-[#217346]/30 rounded">
+                  Ctrl+Alt+X
+                </kbd>
+              </button>
+              <button
+                type="button"
+                onClick={handleToggleFlexToolbar}
+                title="Har Table & Box ko Excel jaisa drag-to-resize & adjust karein (Col Width, Row Height, Table Box Height)"
+                className={`gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  flexToolbarOpen
+                    ? 'text-emerald-950 bg-emerald-100 border-emerald-400'
+                    : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                }`}
+              >
+                <SlidersHorizontal className="w-3.5 h-3.5 text-emerald-700" />
+                <span className="hidden sm:inline">Table Flex</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (showQuickInputPopup) setShowQuickInputPopup(false);
+                  else openQuickInputPopup('focus-vehicle');
+                }}
+                title="Quick Input Popup Window (Ctrl+Enter = Create & Close · Alt+Shift+Backspace = Clear & Re-open) [F4]"
+                className={`gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  showQuickInputPopup
+                    ? 'text-white bg-indigo-700 border-indigo-700'
+                    : 'text-white bg-indigo-600 border-indigo-700 hover:bg-indigo-700'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5" />
+                <span>Quick Popup</span>
+                <kbd className="hidden sm:inline px-1 py-0.2 text-[9px] font-mono-num bg-white/20 text-white border border-white/25 rounded">
+                  F4
+                </kbd>
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setAuthModalTab(firebaseUser ? 'profile' : 'login');
                   setShowAuthModal(true);
                 }}
                 title="Current User Login, New User, Reset & Forgot Password"
-                className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
                   firebaseUser
                     ? firebaseUser.emailVerified
                       ? 'text-blue-900 bg-blue-50 border-blue-300 hover:bg-blue-100'
@@ -10811,37 +15913,256 @@ export function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setShowAdminModal(true)}
-                title="Admin Console, Desk Lock & App Health Check"
-                className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  isCurrentUserAdmin
-                    ? 'text-purple-900 bg-purple-50 border-purple-300 hover:bg-purple-100'
-                    : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                onClick={() => setShowMultiSapDropModal(true)}
+                title="1-Click Multi-File SAP Auto-Drop (FG Stock + Pending Orders + VL06O)"
+                className="gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <Layers className="w-3.5 h-3.5 text-indigo-700" />
+                <span className="hidden sm:inline">Multi-Drop SAP</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowDailyAuditModal(true)}
+                title="One-Click Daily Dispatch Sanity & Audit Check"
+                className={`gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  dailyAuditIssues.some((i) => i.severity === 'error')
+                    ? 'text-red-950 bg-red-50 border-red-300 hover:bg-red-100'
+                    : dailyAuditIssues.length > 0
+                    ? 'text-amber-950 bg-amber-50 border-amber-300 hover:bg-amber-100'
+                    : 'text-emerald-950 bg-emerald-50 border-emerald-300 hover:bg-emerald-100'
                 }`}
               >
-                <ShieldAlert className="w-3.5 h-3.5 text-purple-700" />
-                <span className="hidden md:inline">Admin</span>
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Audit</span>
+                <span className="font-mono-num text-[10px] px-1 rounded bg-white/85 border border-black/10">
+                  {dailyAuditIssues.length}
+                </span>
               </button>
-              <button
-                type="button"
-                onClick={() => setShowDeliveryBillingModal(true)}
-                title="Generate Delivery Challan & Billing Invoice PDF with Stamp & Signature"
-                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <FileText className="w-3.5 h-3.5 text-blue-700" />
-                <span className="hidden md:inline">Challan / Bill</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowBrandStampModal(true)}
-                title="App Name, Firm Profile, Digital Stamp & Signature Setup"
-                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <Stamp className="w-3.5 h-3.5 text-indigo-700" />
-                <span className="hidden xl:inline">Stamp / Brand</span>
-              </button>
-              <SoundControlsPopover />
-              <OfflineIndicator />
+              <div ref={mobileToolsPopoverRef} className="relative md:hidden shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowMobileToolsPopover((v) => !v)}
+                  className="gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-300 hover:bg-slate-200 rounded-md whitespace-nowrap"
+                >
+                  <Wrench className="w-3.5 h-3.5 text-slate-700" />
+                  <span>Tools</span>
+                </button>
+                {showMobileToolsPopover && (
+                  <div className="fixed inset-x-2.5 top-14 max-h-[78vh] overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-2xl p-3 z-50 text-xs space-y-2">
+                    <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                      <span className="font-bold text-slate-900">Quick Dispatch Tools</span>
+                      <button
+                        type="button"
+                        onClick={() => setShowMobileToolsPopover(false)}
+                        className="p-0.5 text-slate-400 hover:text-slate-700"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          openQuickInputPopup('focus-vehicle');
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-indigo-600 text-white border border-indigo-700 rounded flex items-center gap-1.5"
+                      >
+                        <Layers className="w-3.5 h-3.5" /> Quick Popup [F4]
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          handleClearQuickInput({ reopenPopup: true, focusTarget: 'focus-vehicle' });
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-indigo-50 text-indigo-900 border border-indigo-200 rounded flex items-center gap-1.5"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" /> Clear → Popup
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          setShowDeliveryBillingModal(true);
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-blue-50 text-blue-900 border border-blue-200 rounded flex items-center gap-1.5"
+                      >
+                        <FileText className="w-3.5 h-3.5" /> Challan / Bill
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          setShowSkippedOrdersModal(true);
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-amber-50 text-amber-900 border border-amber-200 rounded flex items-center gap-1.5"
+                      >
+                        <ClipboardList className="w-3.5 h-3.5" /> Skipped Orders
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          setShowSpotlight(true);
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-indigo-50 text-indigo-900 border border-indigo-200 rounded flex items-center gap-1.5"
+                      >
+                        <Command className="w-3.5 h-3.5" /> Spotlight
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          setShowCalcWidget((v) => !v);
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-amber-50 text-amber-900 border border-amber-200 rounded flex items-center gap-1.5"
+                      >
+                        <Calculator className="w-3.5 h-3.5" /> Freight Calc
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          setShowSapStrip((v) => !v);
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-sky-50 text-sky-900 border border-sky-200 rounded flex items-center gap-1.5"
+                      >
+                        <ClipboardList className="w-3.5 h-3.5" /> SAP Strip
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          setShowQrScannerModal(true);
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-sky-50 text-sky-900 border border-sky-200 rounded flex items-center gap-1.5"
+                      >
+                        <ScanLine className="w-3.5 h-3.5" /> Scan QR
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          setShowWatchFolderModal(true);
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-emerald-50 text-emerald-900 border border-emerald-200 rounded flex items-center gap-1.5"
+                      >
+                        <FolderSync className="w-3.5 h-3.5" /> Watch Folder
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          setShowBackupModal(true);
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-slate-50 text-slate-900 border border-slate-200 rounded flex items-center gap-1.5"
+                      >
+                        <DatabaseBackup className="w-3.5 h-3.5" /> Backup / Trim
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          setShowBrandStampModal(true);
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-indigo-50 text-indigo-900 border border-indigo-200 rounded flex items-center gap-1.5"
+                      >
+                        <Stamp className="w-3.5 h-3.5" /> Stamp / Brand
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          setShowThemeModal(true);
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-slate-50 text-slate-900 border border-slate-200 rounded flex items-center gap-1.5"
+                      >
+                        <Palette className="w-3.5 h-3.5" /> Theme / Size
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          setShowAdminModal(true);
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-purple-50 text-purple-900 border border-purple-200 rounded flex items-center gap-1.5"
+                      >
+                        <ShieldAlert className="w-3.5 h-3.5" /> Admin
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          toggleSapWorkspaceMode();
+                        }}
+                        className="px-2.5 py-2 text-left font-bold bg-[#ebf3ff] text-[#0057c2] border border-[#0070f2]/45 rounded flex items-center gap-1.5"
+                      >
+                        <Command className="w-3.5 h-3.5 text-[#0070f2]" /> SAP Latest [F8]
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          toggleExcelWorkspaceMode();
+                        }}
+                        className="px-2.5 py-2 text-left font-bold bg-[#eaf4ee] text-[#145331] border border-[#217346]/50 rounded flex items-center gap-1.5"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-[#217346]" /> Excel View
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          setShowUserGuideModal(true);
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-amber-50 text-amber-900 border border-amber-200 rounded flex items-center gap-1.5"
+                      >
+                        <BookOpen className="w-3.5 h-3.5" /> Guide PDF
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+              {!cleanWorkMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowAdminModal(true)}
+                    title="Admin Console, Desk Lock & App Health Check"
+                    className={`gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      isCurrentUserAdmin
+                        ? 'text-purple-900 bg-purple-50 border-purple-300 hover:bg-purple-100'
+                        : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <ShieldAlert className="w-3.5 h-3.5 text-purple-700" />
+                    <span className="hidden md:inline">Admin</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowDeliveryBillingModal(true)}
+                    title="Generate Delivery Challan & Billing Invoice PDF with Stamp & Signature"
+                    className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-blue-700" />
+                    <span className="hidden md:inline">Challan / Bill</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowBrandStampModal(true)}
+                    title="App Name, Firm Profile, Digital Stamp & Signature Setup"
+                    className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Stamp className="w-3.5 h-3.5 text-indigo-700" />
+                    <span className="hidden xl:inline">Stamp / Brand</span>
+                  </button>
+                  <div className="hidden md:inline-flex items-center gap-1.5">
+                    <SoundControlsPopover />
+                    <OfflineIndicator />
+                  </div>
+                </>
+              )}
               {watchNeedsPermissionResume && watchConfig.folderLabel && (
                 <button
                   type="button"
@@ -10849,91 +16170,125 @@ export function App() {
                     void handleResumeBrowserWatchPermission();
                   }}
                   title={`Browser refresh ke baad "${watchConfig.folderLabel}" folder ko 1-click me dobara permission dein`}
-                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-amber-950 bg-amber-100 border border-amber-400 hover:bg-amber-200 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  className="gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-amber-950 bg-amber-100 border border-amber-400 hover:bg-amber-200 rounded-md transition-colors whitespace-nowrap shrink-0"
                 >
                   <FolderSync className="w-3.5 h-3.5 text-amber-800" />
                   <span>Resume Watch</span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setShowWatchFolderModal(true)}
-                title="SAP Fiori PC Watch Folder Auto-Sync"
-                className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  watchActive
-                    ? 'text-emerald-900 bg-emerald-50 border-emerald-300 hover:bg-emerald-100'
-                    : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                <FolderSync
-                  className={`w-3.5 h-3.5 ${
-                    watchActive ? 'text-emerald-700 animate-spin' : 'text-emerald-700'
+              {!cleanWorkMode && (
+                <button
+                  type="button"
+                  onClick={() => setShowWatchFolderModal(true)}
+                  title="SAP Fiori PC Watch Folder Auto-Sync"
+                  className={`gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    watchActive
+                      ? 'text-emerald-900 bg-emerald-50 border-emerald-300 hover:bg-emerald-100'
+                      : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
                   }`}
-                />
-                <span className="hidden sm:inline">
-                  {watchActive ? 'Watching Folder' : 'Watch Folder'}
-                </span>
-              </button>
-              <PWAInstallButton
-                brandName={appBrandTitle}
-                onDownloadOfflineHtml={(includeData) => {
-                  void handleDownloadOfflineHtmlApp(includeData);
-                }}
-                onDownloadWindowsPortableKit={(includeData) => {
-                  void handleDownloadWindowsPortableKit(includeData);
-                }}
-                onDownloadExeBuilderKit={(includeData) => {
-                  void handleDownloadExeBuilderKit(includeData);
-                }}
-              />
-              <button
-                type="button"
-                onClick={() => setShowSkippedOrdersModal(true)}
-                title="Fast Skipped Orders Quick Add Drawer [Ctrl+Alt+S]"
-                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-amber-950 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <ClipboardList className="w-3.5 h-3.5 text-amber-700" />
-                <span className="hidden sm:inline">Skipped</span>
-                <kbd className="hidden xl:inline px-1 py-0.2 text-[9px] font-mono-num bg-white/80 text-amber-900 border border-amber-300 rounded">
-                  Ctrl+Alt+S
-                </kbd>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowQrScannerModal(true)}
-                title="Scan Demand QR via Camera or Image [Alt+Shift+Q]"
-                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <ScanLine className="w-3.5 h-3.5 text-sky-700" />
-                <span className="hidden sm:inline">Scan QR</span>
-                <kbd className="hidden 2xl:inline px-1 py-0.2 text-[9px] font-mono-num bg-white/80 text-sky-900 border border-sky-300 rounded">
-                  Alt+⇧+Q
-                </kbd>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowUserGuideModal(true)}
-                title="Open User Guide & Download Operations Manual PDF [Alt+J]"
-                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <BookOpen className="w-3.5 h-3.5 text-amber-700" />
-                <span className="hidden sm:inline">Guide PDF</span>
-                <kbd className="hidden 2xl:inline px-1 py-0.2 text-[9px] font-mono-num bg-white/80 text-amber-900 border border-amber-300 rounded">
-                  Alt+J
-                </kbd>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowShortcutsModal(true)}
-                title="Keyboard Shortcuts Guide (F1 / Alt+H / ?)"
-                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <Keyboard className="w-3.5 h-3.5 text-blue-700" />
-                <span className="hidden sm:inline">Shortcuts</span>
-                <kbd className="hidden lg:inline px-1 py-0.2 text-[9px] font-mono-num bg-slate-100 text-slate-600 border border-slate-300 rounded">
-                  F1
-                </kbd>
-              </button>
+                >
+                  <FolderSync
+                    className={`w-3.5 h-3.5 ${
+                      watchActive ? 'text-emerald-700 animate-spin' : 'text-emerald-700'
+                    }`}
+                  />
+                  <span className="hidden sm:inline">
+                    {watchActive ? 'Watching Folder' : 'Watch Folder'}
+                  </span>
+                </button>
+              )}
+              {lastSapRecoSnapshot && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    openSapBillingWithTab(
+                      lastSapRecoSnapshot.result.mismatches.length > 0
+                        ? 'mismatches'
+                        : 'date_summary'
+                    )
+                  }
+                  title={`Saved / Background VL06O Match Result (${lastSapRecoSnapshot.parsedPayload.fileName}) — bina Excel re-upload kiye result kholein`}
+                  className={`gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                    lastSapRecoSnapshot.result.mismatches.length > 0
+                      ? 'text-red-950 bg-red-50 border-red-300 hover:bg-red-100'
+                      : 'text-emerald-950 bg-emerald-50 border-emerald-300 hover:bg-emerald-100'
+                  }`}
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">VL06O Result</span>
+                  {lastSapRecoSnapshot.result.mismatches.length > 0 && (
+                    <span className="font-mono-num text-[10px] px-1 rounded bg-red-200 text-red-950">
+                      {lastSapRecoSnapshot.result.mismatches.length}
+                    </span>
+                  )}
+                </button>
+              )}
+              {!cleanWorkMode && (
+                <>
+                  <div className="hidden md:inline-flex">
+                    <PWAInstallButton
+                      brandName={appBrandTitle}
+                      onDownloadOfflineHtml={(includeData) => {
+                        void handleDownloadOfflineHtmlApp(includeData);
+                      }}
+                      onDownloadWindowsPortableKit={(includeData) => {
+                        void handleDownloadWindowsPortableKit(includeData);
+                      }}
+                      onDownloadExeBuilderKit={(includeData) => {
+                        void handleDownloadExeBuilderKit(includeData);
+                      }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowSkippedOrdersModal(true)}
+                    title="Fast Skipped Orders Quick Add Drawer [Ctrl+Alt+S]"
+                    className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-amber-950 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <ClipboardList className="w-3.5 h-3.5 text-amber-700" />
+                    <span className="hidden sm:inline">Skipped</span>
+                    <kbd className="hidden xl:inline px-1 py-0.2 text-[9px] font-mono-num bg-white/80 text-amber-900 border border-amber-300 rounded">
+                      Ctrl+Alt+S
+                    </kbd>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowQrScannerModal(true)}
+                    title="Scan Demand QR via Camera or Image [Alt+Shift+Q]"
+                    className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-sky-900 bg-sky-50 border border-sky-300 hover:bg-sky-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <ScanLine className="w-3.5 h-3.5 text-sky-700" />
+                    <span className="hidden sm:inline">Scan QR</span>
+                    <kbd className="hidden 2xl:inline px-1 py-0.2 text-[9px] font-mono-num bg-white/80 text-sky-900 border border-sky-300 rounded">
+                      Alt+⇧+Q
+                    </kbd>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowUserGuideModal(true)}
+                    title="Open User Guide & Download Operations Manual PDF [Alt+J]"
+                    className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-amber-900 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <BookOpen className="w-3.5 h-3.5 text-amber-700" />
+                    <span className="hidden sm:inline">Guide PDF</span>
+                    <kbd className="hidden 2xl:inline px-1 py-0.2 text-[9px] font-mono-num bg-white/80 text-amber-900 border border-amber-300 rounded">
+                      Alt+J
+                    </kbd>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowShortcutsModal(true)}
+                    title="Keyboard Shortcuts Guide (F1 / Alt+H / ?)"
+                    className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Keyboard className="w-3.5 h-3.5 text-blue-700" />
+                    <span className="hidden sm:inline">Shortcuts</span>
+                    <kbd className="hidden lg:inline px-1 py-0.2 text-[9px] font-mono-num bg-slate-100 text-slate-600 border border-slate-300 rounded">
+                      F1
+                    </kbd>
+                  </button>
+                </>
+              )}
               {undoSnapshots.length > 0 && (
                 <div ref={undoPopoverRef} className="relative shrink-0">
                   <div className="inline-flex items-center">
@@ -10941,7 +16296,7 @@ export function App() {
                       type="button"
                       onClick={() => handleRestoreUndoSnapshot(undoSnapshots[0].id)}
                       title={`1-Click Undo: ${undoSnapshots[0].label} (${undoSnapshots[0].detail})`}
-                      className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-amber-950 bg-amber-100 border border-amber-400 hover:bg-amber-200 rounded-l-md transition-colors whitespace-nowrap"
+                      className="gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-amber-950 bg-amber-100 border border-amber-400 hover:bg-amber-200 rounded-l-md transition-colors whitespace-nowrap"
                     >
                       <Undo2 className="w-3.5 h-3.5 text-amber-800" />
                       <span className="hidden sm:inline">Undo</span>
@@ -10953,14 +16308,14 @@ export function App() {
                       type="button"
                       onClick={() => setShowUndoPopover((v) => !v)}
                       title="Recent 5 Undo History Snapshots"
-                      className="inline-flex items-center px-1.5 py-1.5 text-xs font-semibold text-amber-950 bg-amber-100 border border-l-0 border-amber-400 hover:bg-amber-200 rounded-r-md transition-colors"
+                      className="gd-action-btn inline-flex items-center px-1.5 py-1.5 text-xs font-semibold text-amber-950 bg-amber-100 border border-l-0 border-amber-400 hover:bg-amber-200 rounded-r-md transition-colors"
                     >
                       <History className="w-3.5 h-3.5 text-amber-800" />
                     </button>
                   </div>
 
                   {showUndoPopover && (
-                    <div className="absolute right-0 mt-1.5 w-80 max-w-[92vw] bg-white border border-slate-200 rounded-lg shadow-2xl p-3 z-50 text-xs space-y-2">
+                    <div className="fixed inset-x-2.5 top-14 max-h-[82vh] overflow-y-auto md:inset-x-auto md:right-4 md:top-16 md:w-80 bg-white border border-slate-200 rounded-lg shadow-2xl p-3 z-50 text-xs space-y-2">
                       <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
                         <span className="font-bold text-slate-900 flex items-center gap-1.5">
                           <History className="w-3.5 h-3.5 text-amber-700" />
@@ -11010,7 +16365,7 @@ export function App() {
                   type="button"
                   onClick={() => setShowSizePopover((v) => !v)}
                   title="Software Size Adjust (UI Zoom, Sidebar, Sub-Windows, Page Width & Reset Actual Size 100%) [Ctrl+Alt+0]"
-                  className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  className={`gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${
                     !isActualNativeDisplaySize
                       ? 'text-blue-800 bg-blue-50 border-blue-300 hover:bg-blue-100'
                       : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
@@ -11024,7 +16379,7 @@ export function App() {
                 </button>
 
                 {showSizePopover && (
-                  <div className="absolute right-0 mt-1.5 w-80 max-w-[92vw] bg-white border border-slate-200 rounded-lg shadow-2xl p-3.5 z-50 text-xs space-y-3">
+                  <div className="fixed inset-x-2.5 top-14 max-h-[82vh] overflow-y-auto md:inset-x-auto md:right-4 md:top-16 md:w-96 bg-white border border-slate-200 rounded-lg shadow-2xl p-3.5 z-50 text-xs space-y-3">
                     <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
                       <span className="font-bold text-slate-900 flex items-center gap-1.5">
                         <SlidersHorizontal className="w-3.5 h-3.5 text-blue-700" />
@@ -11211,106 +16566,382 @@ export function App() {
                       </div>
                     </div>
 
-                    {/* Default & Reset Actual Size Footer */}
+                    {/* All Screen Elements & Tab Groups Quick Size Controls */}
+                    <div className="space-y-1.5 pt-1 border-t border-slate-100">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="font-semibold text-slate-700">
+                          Screen &amp; Tab Groups Size
+                        </span>
+                        <span className="font-mono-num text-[10px] text-slate-500">
+                          9 groups · live
+                        </span>
+                      </div>
+                      <DisplayElementCustomizer
+                        displaySize={displaySize}
+                        onChangeDisplaySize={handleChangeDisplaySize}
+                        activeGroup={activeTabGroupTab}
+                        onChangeActiveGroup={setActiveTabGroupTab}
+                        showScopeToggle
+                      />
+                    </div>
+
+                    {/* Default, Apply & Reset Actual Size Footer */}
                     <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-1.5">
-                      <button
-                        type="button"
-                        onClick={handleApplyDefaultDisplaySize}
-                        disabled={isDefaultDisplaySizeMatch}
-                        className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded disabled:opacity-45 whitespace-nowrap"
-                      >
-                        Apply Default
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSaveDefaultDisplaySize(displaySize)}
-                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded whitespace-nowrap"
-                      >
-                        <Star className="w-3 h-3" />
-                        Save Default
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleResetActualSize}
-                        disabled={isActualNativeDisplaySize}
-                        title="Reset to 100% Actual Size [Ctrl+Alt+0]"
-                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded disabled:opacity-45 whitespace-nowrap"
-                      >
-                        <Minimize2 className="w-3 h-3" />
-                        Reset 100%
-                      </button>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleApplyDefaultDisplaySize}
+                          disabled={isDefaultDisplaySizeMatch}
+                          title="Revert all display changes back to your saved default"
+                          className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded disabled:opacity-45 whitespace-nowrap"
+                        >
+                          Restore Default
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleApplyLaptopComfort}
+                          title="Laptop Comfort Fit (1366px / 1440px comfortable table & button spacing) [Ctrl+Alt+7]"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-[#0057c2] bg-[#ebf3ff] border border-[#0070f2]/40 hover:bg-[#dbeafe] rounded whitespace-nowrap"
+                        >
+                          <Monitor className="w-3 h-3" />
+                          Laptop Fit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleResetActualSize}
+                          disabled={isActualNativeDisplaySize}
+                          title="Reset to 100% Actual Size [Ctrl+Alt+0]"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-100 rounded disabled:opacity-45 whitespace-nowrap"
+                        >
+                          <Minimize2 className="w-3 h-3" />
+                          Reset 100%
+                        </button>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => handleSaveDefaultDisplaySize(displaySize)}
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded whitespace-nowrap"
+                        >
+                          <Star className="w-3 h-3" />
+                          Save Default
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleApplyDisplaySizeAndClose}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded whitespace-nowrap"
+                        >
+                          <CheckCircle2 className="w-3 h-3" />
+                          Apply &amp; Close
+                        </button>
+                      </div>
                     </div>
                   </div>
                 )}
               </div>
+              {!focusMode && displaySize.tabBarLayout === 'hidden' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleChangeDisplaySize({ ...displaySize, tabBarLayout: 'scroll' })
+                  }
+                  title="Show Adjustable Top Tab Button Bar"
+                  className="gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  <LayoutGrid className="w-3.5 h-3.5 text-blue-700" />
+                  <span className="hidden sm:inline">Show Tabs</span>
+                </button>
+              )}
+              {!cleanWorkMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSpotlightTCodeHint(true);
+                      setShowSpotlight(true);
+                    }}
+                    title="Universal SAP T-Code, Sheet & Command Search [/ or Ctrl+Space or F9]"
+                    className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Command className="w-3.5 h-3.5 text-indigo-700" />
+                    <span className="hidden sm:inline">T-Code / Search</span>
+                    <kbd className="hidden xl:inline px-1 py-0.2 text-[9px] font-mono-num bg-white/80 text-indigo-900 border border-indigo-200 rounded">
+                      /
+                    </kbd>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowSapStrip((v) => !v)}
+                    title="Mini Floating SAP Quick-Punch Strip (Next SO + VL01N Items + Mark OBD)"
+                    className={`gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      showSapStrip
+                        ? 'text-sky-950 bg-sky-100 border-sky-400'
+                        : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <ClipboardList className="w-3.5 h-3.5 text-sky-700" />
+                    <span className="hidden xl:inline">SAP Strip</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowCalcWidget((v) => !v)}
+                    title="Mini Floating Bags ↔ MT ↔ Freight Calculator"
+                    className={`gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      showCalcWidget
+                        ? 'text-amber-950 bg-amber-100 border-amber-400'
+                        : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Calculator className="w-3.5 h-3.5 text-amber-700" />
+                    <span className="hidden xl:inline">Calc</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFocusMode((v) => !v)}
+                    title="Focus / Clean Workspace Mode (Hide Sidebar & Top Nav)"
+                    className={`gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                      focusMode
+                        ? 'text-white bg-slate-900 border-slate-900'
+                        : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                    }`}
+                  >
+                    <Focus className="w-3.5 h-3.5" />
+                    <span className="hidden xl:inline">Focus</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowThemeModal(true)}
+                    title="Switch Software Theme & Default Display [Alt+Shift+T]"
+                    className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
+                  >
+                    <Palette className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">Theme</span>
+                  </button>
+                </>
+              )}
+              {cleanWorkMode && (
+                <div ref={desktopToolsPopoverRef} className="relative hidden md:inline-flex shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setShowDesktopToolsPopover((v) => !v)}
+                    title="Baaki sabhi Dispatch & System Tools yahan 1 click me kholein (Admin, Challan/Bill, Stamp, Watch Folder, Skipped, QR, Offline App, Spotlight, Calc, Theme)"
+                    className={`gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap ${
+                      showDesktopToolsPopover
+                        ? 'text-slate-900 bg-slate-200 border-slate-400'
+                        : 'text-slate-700 bg-slate-50 border-slate-300 hover:bg-slate-100'
+                    }`}
+                  >
+                    <Wrench className="w-3.5 h-3.5 text-slate-700" />
+                    <span>Tools</span>
+                    <ChevronDown className="w-3 h-3 text-slate-500" />
+                  </button>
+                  {showDesktopToolsPopover && (
+                    <div className="fixed right-4 top-14 w-[410px] max-w-[92vw] max-h-[82vh] overflow-y-auto bg-white border border-slate-200 rounded-lg shadow-2xl p-3 z-50 text-xs space-y-2.5">
+                      <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                        <span className="font-bold text-slate-900">All Workspace &amp; Print Tools</span>
+                        <div className="flex items-center gap-2">
+                          <SoundControlsPopover />
+                          <OfflineIndicator />
+                          <button
+                            type="button"
+                            onClick={() => setShowDesktopToolsPopover(false)}
+                            className="p-0.5 text-slate-400 hover:text-slate-700"
+                          >
+                            <X className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            setShowDeliveryBillingModal(true);
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-blue-50 text-blue-900 border border-blue-200 rounded hover:bg-blue-100 flex items-center gap-1.5"
+                        >
+                          <FileText className="w-3.5 h-3.5" /> Challan / Bill PDF
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            setShowBrandStampModal(true);
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-indigo-50 text-indigo-900 border border-indigo-200 rounded hover:bg-indigo-100 flex items-center gap-1.5"
+                        >
+                          <Stamp className="w-3.5 h-3.5" /> Stamp / Brand
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            setShowSkippedOrdersModal(true);
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-amber-50 text-amber-950 border border-amber-200 rounded hover:bg-amber-100 flex items-center gap-1.5"
+                        >
+                          <ClipboardList className="w-3.5 h-3.5" /> Skipped [Ctrl+Alt+S]
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            setShowWatchFolderModal(true);
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-emerald-50 text-emerald-900 border border-emerald-200 rounded hover:bg-emerald-100 flex items-center gap-1.5"
+                        >
+                          <FolderSync className="w-3.5 h-3.5" /> {watchActive ? 'Watching Folder' : 'Watch Folder'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            setShowSpotlight(true);
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-indigo-50 text-indigo-900 border border-indigo-200 rounded hover:bg-indigo-100 flex items-center gap-1.5"
+                        >
+                          <Command className="w-3.5 h-3.5" /> Spotlight [Ctrl+Space]
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            setShowQrScannerModal(true);
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-sky-50 text-sky-900 border border-sky-200 rounded hover:bg-sky-100 flex items-center gap-1.5"
+                        >
+                          <ScanLine className="w-3.5 h-3.5" /> Scan QR [Alt+⇧+Q]
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            setShowSapStrip((v) => !v);
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-sky-50 text-sky-900 border border-sky-200 rounded hover:bg-sky-100 flex items-center gap-1.5"
+                        >
+                          <ClipboardList className="w-3.5 h-3.5" /> {showSapStrip ? 'Hide SAP Strip' : 'Show SAP Strip'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            setShowCalcWidget((v) => !v);
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-amber-50 text-amber-900 border border-amber-200 rounded hover:bg-amber-100 flex items-center gap-1.5"
+                        >
+                          <Calculator className="w-3.5 h-3.5" /> Freight / MT Calc
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            setShowAdminModal(true);
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-purple-50 text-purple-900 border border-purple-200 rounded hover:bg-purple-100 flex items-center gap-1.5"
+                        >
+                          <ShieldAlert className="w-3.5 h-3.5" /> Admin &amp; Locks
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            setFocusMode((v) => !v);
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-slate-50 text-slate-900 border border-slate-200 rounded hover:bg-slate-100 flex items-center gap-1.5"
+                        >
+                          <Focus className="w-3.5 h-3.5" /> {focusMode ? 'Exit Focus Mode' : 'Focus Mode'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            setShowUserGuideModal(true);
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-amber-50 text-amber-900 border border-amber-200 rounded hover:bg-amber-100 flex items-center gap-1.5"
+                        >
+                          <BookOpen className="w-3.5 h-3.5" /> Guide PDF [Alt+J]
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            setShowShortcutsModal(true);
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-slate-50 text-slate-900 border border-slate-200 rounded hover:bg-slate-100 flex items-center gap-1.5"
+                        >
+                          <Keyboard className="w-3.5 h-3.5" /> Shortcuts [F1]
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            setShowThemeModal(true);
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-slate-50 text-slate-900 border border-slate-200 rounded hover:bg-slate-100 flex items-center gap-1.5"
+                        >
+                          <Palette className="w-3.5 h-3.5" /> Theme / Display
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setShowDesktopToolsPopover(false);
+                            handleToggleCleanWorkMode();
+                          }}
+                          className="px-2.5 py-2 text-left font-semibold bg-slate-900 text-white border border-slate-900 rounded hover:bg-slate-800 flex items-center gap-1.5"
+                        >
+                          <LayoutGrid className="w-3.5 h-3.5" /> Show Full Top Bar
+                        </button>
+                      </div>
+                      <div className="pt-1.5 border-t border-slate-100 flex items-center justify-between gap-2">
+                        <span className="text-[10.5px] font-semibold text-slate-600">
+                          Offline App &amp; Desktop Installer:
+                        </span>
+                        <PWAInstallButton
+                          brandName={appBrandTitle}
+                          onDownloadOfflineHtml={(includeData) => {
+                            setShowDesktopToolsPopover(false);
+                            void handleDownloadOfflineHtmlApp(includeData);
+                          }}
+                          onDownloadWindowsPortableKit={(includeData) => {
+                            setShowDesktopToolsPopover(false);
+                            void handleDownloadWindowsPortableKit(includeData);
+                          }}
+                          onDownloadExeBuilderKit={(includeData) => {
+                            setShowDesktopToolsPopover(false);
+                            void handleDownloadExeBuilderKit(includeData);
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
               <button
                 type="button"
-                onClick={() => setShowSpotlight(true)}
-                title="Spotlight Command Palette (Search Sheets, Demands, Dealers, Actions) [Ctrl+Space]"
-                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <Command className="w-3.5 h-3.5 text-indigo-700" />
-                <span className="hidden sm:inline">Spotlight</span>
-                <kbd className="hidden xl:inline px-1 py-0.2 text-[9px] font-mono-num bg-white/80 text-indigo-900 border border-indigo-200 rounded">
-                  Ctrl+Space
-                </kbd>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowSapStrip((v) => !v)}
-                title="Mini Floating SAP Quick-Punch Strip (Next SO + VL01N Items + Mark OBD)"
-                className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  showSapStrip
-                    ? 'text-sky-950 bg-sky-100 border-sky-400'
-                    : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                onClick={handleToggleCleanWorkMode}
+                title={
+                  cleanWorkMode
+                    ? 'Clean Top Bar ON hai — Sabhi buttons upar inline dekhne ke liye Full Bar dabaiye'
+                    : 'Full Top Bar ON hai — Sirf daily useful buttons rakhne ke liye Clean Bar dabaiye'
+                }
+                className={`gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  cleanWorkMode
+                    ? 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
+                    : 'text-indigo-900 bg-indigo-50 border-indigo-300 hover:bg-indigo-100'
                 }`}
               >
-                <ClipboardList className="w-3.5 h-3.5 text-sky-700" />
-                <span className="hidden xl:inline">SAP Strip</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowCalcWidget((v) => !v)}
-                title="Mini Floating Bags ↔ MT ↔ Freight Calculator"
-                className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  showCalcWidget
-                    ? 'text-amber-950 bg-amber-100 border-amber-400'
-                    : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                <Calculator className="w-3.5 h-3.5 text-amber-700" />
-                <span className="hidden xl:inline">Calc</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setFocusMode((v) => !v)}
-                title="Focus / Clean Workspace Mode (Hide Sidebar & Top Nav)"
-                className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 ${
-                  focusMode
-                    ? 'text-white bg-slate-900 border-slate-900'
-                    : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                <Focus className="w-3.5 h-3.5" />
-                <span className="hidden xl:inline">Focus</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowThemeModal(true)}
-                title="Switch Software Theme & Default Display [Alt+Shift+T]"
-                className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0"
-              >
-                <Palette className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Theme</span>
+                <span>{cleanWorkMode ? 'Full Bar' : 'Clean Bar'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 title="Import Pending Order Excel / CSV [Alt+I]"
-                className="gd-primary-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0"
+                className="gd-action-btn gd-primary-btn inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 <Upload className="w-3.5 h-3.5" />
-                <span>Import Pending File</span>
+                <span className="hidden sm:inline">Import Pending File</span>
+                <span className="sm:hidden">Import</span>
                 <kbd className="hidden lg:inline px-1 py-0.2 text-[9px] font-mono-num bg-blue-900/50 text-white border border-blue-400/50 rounded">
                   Alt+I
                 </kbd>
@@ -11318,23 +16949,122 @@ export function App() {
             </div>
           </div>
 
-          {/* Tier 2: Customizable Quick-Pin Bar (pin/unpin any sheet from Sidebar) */}
-          {!focusMode && (
-            <nav className="hidden md:flex items-center gap-1.5 pt-1.5 border-t border-slate-100 overflow-x-auto max-w-full text-xs font-medium text-slate-600">
-              <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 pr-1 shrink-0">
-                <Pin className="w-3 h-3 text-amber-500" />
-                Pinned
-              </span>
-              {pinnedTabs
-                .map((tabId) => SHEET_NAV_ITEMS.find((item) => item.id === tabId))
-                .filter((item): item is (typeof SHEET_NAV_ITEMS)[number] => Boolean(item))
-                .map((item) => (
+          {(() => {
+            const todayIso = localDateIso();
+            const savedTodayAuto = backups.find((b) => b.id === `autosafe_${todayIso}`);
+            const todayInArchiveCount = getDistinctDemandSummaries(
+              archive.filter((r) => normalizeDateIso(r.dateTime) === todayIso)
+            ).length;
+            const nonTodayArchiveDemands = getDistinctDemandSummaries(
+              archive.filter((r) => {
+                const iso = normalizeDateIso(r.dateTime);
+                return Boolean(iso && iso !== todayIso);
+              })
+            );
+            const activePrimaryDate =
+              quickDemandDate || resolvePrimaryArchiveDateIso(archive) || todayIso;
+            const isHistoricalWorkspaceActive =
+              Boolean(quickDemandDate && quickDemandDate !== todayIso) ||
+              nonTodayArchiveDemands.length > 0 ||
+              Boolean(savedTodayAuto && todayInArchiveCount === 0);
+            if (!isHistoricalWorkspaceActive || focusMode) return null;
+            const shiftDate = (deltaDays: number) => {
+              const dt = new Date(`${activePrimaryDate}T12:00:00`);
+              if (Number.isNaN(dt.getTime())) return;
+              dt.setDate(dt.getDate() + deltaDays);
+              const nextIso = localDateIso(dt);
+              handleLoadDateIntoWorkspace(nextIso);
+            };
+            return (
+              <div className="mt-1.5 rounded-md border border-amber-300 bg-amber-50/90 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                <div className="flex flex-wrap items-center gap-2 text-amber-950">
+                  <span className="px-1.5 py-0.5 rounded bg-amber-200 font-mono-num font-bold uppercase text-[10px]">
+                    {activePrimaryDate < todayIso ? 'BACKDATE EDIT & PLAN' : activePrimaryDate > todayIso ? 'NEXT-DAY PLAN' : 'DATE WORKSPACE'}
+                  </span>
+                  <span className="font-semibold">
+                    Active Date: <strong className="font-mono-num">{formatDisplayDate(activePrimaryDate)}</strong> ({distinctDemandCount} demands)
+                  </span>
+                  {savedTodayAuto && todayInArchiveCount === 0 && (
+                    <span className="text-amber-900">
+                      · Today Safe Snapshot: <strong className="font-mono-num">{savedTodayAuto.demandCount}</strong> demands surakshit hain
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => shiftDate(-1)}
+                    className="px-1.5 py-0.5 rounded border border-amber-300 bg-white hover:bg-amber-100 text-amber-950 font-semibold"
+                  >
+                    &lt; Prev Day
+                  </button>
+                  <input
+                    type="date"
+                    aria-label="Switch active planning date"
+                    value={activePrimaryDate}
+                    onChange={(e) => {
+                      const v = e.target.value.trim();
+                      if (v) handleLoadDateIntoWorkspace(v);
+                    }}
+                    className="px-1.5 py-0.5 rounded border border-amber-300 bg-white text-slate-900 font-mono-num font-semibold text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => shiftDate(1)}
+                    className="px-1.5 py-0.5 rounded border border-amber-300 bg-white hover:bg-amber-100 text-amber-950 font-semibold"
+                  >
+                    Next Day &gt;
+                  </button>
+                  {savedTodayAuto && todayInArchiveCount === 0 && (
+                    <button
+                      type="button"
+                      onClick={handleMergeTodayAndLoadedBackup}
+                      className="px-2 py-0.5 rounded border border-emerald-400 bg-emerald-50 hover:bg-emerald-100 text-emerald-950 font-semibold"
+                    >
+                      Merge Today + This Date
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleSwitchBackToToday}
+                    className="px-2.5 py-0.5 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold"
+                  >
+                    Wapas Today ({savedTodayAuto?.demandCount ?? todayInArchiveCount})
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
+
+          {/* Tier 2: Adjustable Full-Screen Tab Button Bar */}
+          {!focusMode && displaySize.tabBarLayout !== 'hidden' && (
+            <nav
+              aria-label="Adjustable Sheet Tab Bar"
+              className="gd-tab-bar flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 max-w-full text-xs font-medium text-slate-600"
+            >
+              <div
+                className={`flex items-center gap-1.5 min-w-0 flex-1 basis-full md:basis-auto ${
+                  displaySize.tabBarLayout === 'wrap'
+                    ? 'flex-wrap overflow-visible'
+                    : 'flex-nowrap overflow-x-auto'
+                }`}
+              >
+                <span className="inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400 pr-1 shrink-0">
+                  <Pin className="w-3 h-3 text-amber-500" />
+                  {displaySize.tabBarScope === 'all' ? 'All Tabs' : 'Pinned'}
+                </span>
+                {(displaySize.tabBarScope === 'all'
+                  ? visibleOrderedNavItems
+                  : pinnedTabs
+                      .map((tabId) => visibleOrderedNavItems.find((item) => item.id === tabId))
+                      .filter((item): item is (typeof SHEET_NAV_ITEMS)[number] => Boolean(item))
+                ).map((item) => (
                   <button
                     key={item.id}
                     type="button"
-                    title={`${item.label} [${item.shortcut}] (Pin/Unpin in Sidebar)`}
+                    title={`${item.label} [${item.shortcut}] (Customize / Reorder / Hide in Tabs menu)`}
                     onClick={() => setActiveTab(item.id)}
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border whitespace-nowrap shrink-0 transition-colors ${
+                    className={`gd-tab-btn inline-flex items-center gap-1 px-2 py-0.5 rounded border whitespace-nowrap shrink-0 transition-colors ${
                       activeTab === item.id
                         ? 'bg-blue-50 text-blue-900 border-blue-200 font-semibold'
                         : 'bg-transparent text-slate-600 border-transparent hover:bg-slate-100 hover:text-slate-900'
@@ -11345,120 +17075,332 @@ export function App() {
                       style={{ backgroundColor: SHEET_TAB_COLORS[item.id] }}
                     />
                     <span>{item.label}</span>
-                    <kbd className="px-1 text-[9px] font-mono-num bg-white/90 text-slate-500 border border-slate-200 rounded">
-                      {item.shortcut}
-                    </kbd>
+                    {!displaySize.headerCompact && (
+                      <kbd className="px-1 text-[9px] font-mono-num bg-white/90 text-slate-500 border border-slate-200 rounded">
+                        {item.shortcut}
+                      </kbd>
+                    )}
                   </button>
                 ))}
+              </div>
+
+              {/* Inline Adjustable Tab Strip Controls */}
+              <div className="flex flex-wrap items-center gap-1 max-w-full shrink-0 md:pl-2 md:border-l md:border-slate-200">
+                <div ref={customizeTabsPopoverRef} className="relative">
+                  <button
+                    type="button"
+                    onClick={() => setShowCustomizeTabsPopover((v) => !v)}
+                    title="Customize All Screen Elements, Tabs, Buttons, Inputs, KPI & Tables"
+                    className={`gd-chip-btn px-1.5 py-0.5 text-[10px] font-semibold rounded border transition-colors whitespace-nowrap ${
+                      showCustomizeTabsPopover
+                        ? 'bg-indigo-700 text-white border-indigo-700'
+                        : 'bg-white text-indigo-800 border-indigo-300 hover:bg-indigo-50'
+                    }`}
+                  >
+                    Customize UI &amp; Tabs
+                  </button>
+                  {showCustomizeTabsPopover && (
+                    <div className="fixed inset-x-2.5 top-16 max-h-[80vh] overflow-y-auto md:inset-x-auto md:right-4 md:top-20 md:w-[420px] bg-white border border-slate-200 rounded-lg shadow-2xl p-3 z-50 text-xs space-y-2.5">
+                      <div className="flex items-center justify-between border-b border-slate-100 pb-1.5">
+                        <span className="font-bold text-slate-900">
+                          Customize Screen &amp; Tabs ({visibleOrderedNavItems.length}/{orderedNavItems.length})
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleChangeDisplaySize({
+                                ...displaySize,
+                                tabOrder: [],
+                                hiddenTabs: [],
+                                ...SCREEN_ACTUAL_PRESET,
+                                hideAllKbdBadges: false,
+                                showKpiStrip: true,
+                                showQueueStrips: true,
+                                showOptimizerStrips: true,
+                                showVariantFgTable: true,
+                                headerCompact: false,
+                              })
+                            }
+                            className="text-[10.5px] font-semibold text-blue-700 hover:underline"
+                          >
+                            Reset All
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowCustomizeTabsPopover(false)}
+                            className="p-0.5 text-slate-400 hover:text-slate-700 rounded"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <DisplayElementCustomizer
+                        displaySize={displaySize}
+                        onChangeDisplaySize={handleChangeDisplaySize}
+                        activeGroup={activeTabGroupTab}
+                        onChangeActiveGroup={setActiveTabGroupTab}
+                        showScopeToggle
+                      />
+
+                      <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded bg-slate-50/70">
+                        {orderedNavItems.map((item, idx) => {
+                          const isHidden = (displaySize.hiddenTabs || []).includes(item.id);
+                          const isPinned = pinnedTabs.includes(item.id);
+                          return (
+                            <div
+                              key={item.id}
+                              className="px-2 py-1.5 flex items-center justify-between gap-1.5 bg-white"
+                            >
+                              <label className="flex items-center gap-1.5 min-w-0 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={!isHidden}
+                                  disabled={item.id === 'quick_input'}
+                                  onChange={() => handleToggleTabVisibility(item.id)}
+                                  className="rounded border-slate-300 text-blue-600"
+                                />
+                                <span
+                                  className={`truncate text-[11px] font-medium ${
+                                    isHidden ? 'text-slate-400 line-through' : 'text-slate-800'
+                                  }`}
+                                >
+                                  {item.label}
+                                </span>
+                              </label>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleTogglePinTab(item.id)}
+                                  title={isPinned ? 'Unpin' : 'Pin'}
+                                  className={`px-1 py-0.5 rounded border text-[10px] ${
+                                    isPinned
+                                      ? 'bg-amber-100 border-amber-300 text-amber-800'
+                                      : 'bg-white border-slate-200 text-slate-400 hover:text-slate-700'
+                                  }`}
+                                >
+                                  <Pin className="w-2.5 h-2.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === 0}
+                                  onClick={() => handleMoveTabOrder(item.id, -1)}
+                                  title="Move Left / Earlier"
+                                  className="px-1.5 py-0.2 text-[10px] border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-30 font-mono-num"
+                                >
+                                  ←
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={idx === orderedNavItems.length - 1}
+                                  onClick={() => handleMoveTabOrder(item.id, 1)}
+                                  title="Move Right / Later"
+                                  className="px-1.5 py-0.2 text-[10px] border border-slate-200 rounded hover:bg-slate-100 disabled:opacity-30 font-mono-num"
+                                >
+                                  →
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+
+                      <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-1.5">
+                        <button
+                          type="button"
+                          onClick={handleApplyDefaultDisplaySize}
+                          disabled={isDefaultDisplaySizeMatch}
+                          className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded disabled:opacity-45 whitespace-nowrap"
+                        >
+                          Restore Default
+                        </button>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleSaveDefaultDisplaySize(displaySize);
+                              handleApplyDisplaySizeAndClose();
+                            }}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-800 bg-blue-50 border border-blue-200 hover:bg-blue-100 rounded whitespace-nowrap"
+                          >
+                            <Star className="w-3 h-3" />
+                            Save Default
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleApplyDisplaySizeAndClose}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded whitespace-nowrap"
+                          >
+                            <CheckCircle2 className="w-3 h-3" />
+                            Apply &amp; Close
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleChangeDisplaySize({
+                      ...displaySize,
+                      tabBarScope: displaySize.tabBarScope === 'all' ? 'pinned' : 'all',
+                    })
+                  }
+                  title="Switch Top Bar between Pinned Tabs and All Workbook Tabs"
+                  className={`gd-chip-btn px-1.5 py-0.5 text-[10px] font-semibold rounded border transition-colors whitespace-nowrap ${
+                    displaySize.tabBarScope === 'all'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  {displaySize.tabBarScope === 'all' ? 'All Tabs' : 'Pinned'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleChangeDisplaySize({
+                      ...displaySize,
+                      tabBarLayout: displaySize.tabBarLayout === 'wrap' ? 'scroll' : 'wrap',
+                    })
+                  }
+                  title="Toggle 1-Row Scroll vs Multi-Row Wrap across screen"
+                  className={`gd-chip-btn px-1.5 py-0.5 text-[10px] font-semibold rounded border transition-colors whitespace-nowrap ${
+                    displaySize.tabBarLayout === 'wrap'
+                      ? 'bg-blue-700 text-white border-blue-700'
+                      : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  {displaySize.tabBarLayout === 'wrap' ? 'Wrap' : '1-Row'}
+                </button>
+                <div className="inline-flex items-center rounded border border-slate-300 bg-white overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextH = Math.max(28, displaySize.tabBarHeightPx - 4);
+                      handleChangeDisplaySize({
+                        ...displaySize,
+                        tabBarHeightPx: nextH,
+                        tabBarSize: nextH <= 32 ? 'compact' : nextH >= 44 ? 'large' : 'normal',
+                      });
+                    }}
+                    title="Decrease Top Tab Button Area Height & Size"
+                    className="gd-chip-btn px-1.5 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100"
+                  >
+                    −
+                  </button>
+                  <span className="px-1 text-[9.5px] font-mono-num text-slate-500 border-x border-slate-200">
+                    {displaySize.tabBarSize === 'compact'
+                      ? 'S'
+                      : displaySize.tabBarSize === 'large'
+                      ? 'L'
+                      : 'M'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const nextH = Math.min(64, displaySize.tabBarHeightPx + 4);
+                      handleChangeDisplaySize({
+                        ...displaySize,
+                        tabBarHeightPx: nextH,
+                        tabBarSize: nextH <= 32 ? 'compact' : nextH >= 44 ? 'large' : 'normal',
+                      });
+                    }}
+                    title="Increase Top Tab Button Area Height & Size"
+                    className="gd-chip-btn px-1.5 py-0.5 text-[10px] font-bold text-slate-700 hover:bg-slate-100"
+                  >
+                    +
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleChangeDisplaySize({
+                      ...displaySize,
+                      workspaceWidth: displaySize.workspaceWidth === 'full' ? 'standard' : 'full',
+                    })
+                  }
+                  title="Toggle 100% Full-Screen Sheet Width vs Standard 1600px"
+                  className={`gd-chip-btn px-1.5 py-0.5 text-[10px] font-semibold rounded border transition-colors whitespace-nowrap ${
+                    displaySize.workspaceWidth === 'full'
+                      ? 'bg-emerald-700 text-white border-emerald-700'
+                      : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  {displaySize.workspaceWidth === 'full' ? '100% Fit' : 'Full Width'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleChangeDisplaySize({ ...displaySize, tabBarLayout: 'hidden' })
+                  }
+                  title="Hide Top Tab Bar (Restore anytime via Show Tabs button)"
+                  className="gd-chip-btn px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:text-slate-900 hover:bg-slate-100 rounded"
+                >
+                  Hide
+                </button>
+              </div>
             </nav>
           )}
-        </header>
 
-        {/* Active Sheet Viewport */}
-        <main className="flex-1 min-w-0 p-4 lg:p-5 gd-main-viewport w-full mx-auto">
-          <div key={activeTab} className="gd-tab-enter">
-          {activeTab === 'quick_input' && (
-            <QuickInputView
-              vehicleNo={vehicleNo}
-              rawParties={rawParties}
-              routeFilter={routeFilter}
-              planMode={planMode}
-              posCode={quickPosCode}
-              selectedOrderDates={selectedOrderDates}
-              quickFreightMode={quickFreightMode}
-              quickFreightRate={quickFreightRate}
-              defaultQuickFreightMode={defaultQuickFreightMode}
-              recentFreightPresets={recentQuickFreightPresets}
-              lastUnmatchedTokens={lastUnmatchedTokens}
-              onChangeVehicleNo={setVehicleNo}
-              onChangeRawParties={(val) => {
-                setRawParties(val);
-                if (lastUnmatchedTokens.length > 0) setLastUnmatchedTokens([]);
-              }}
-              onChangeRouteFilter={setRouteFilter}
-              onChangePlanMode={setPlanMode}
-              onChangePosCode={setQuickPosCode}
-              onChangeSelectedOrderDates={setSelectedOrderDates}
-              onChangeQuickFreightMode={setQuickFreightMode}
-              onChangeQuickFreightRate={setQuickFreightRate}
-              onChangeDefaultQuickFreightMode={handleChangeDefaultQuickFreightMode}
-              onRemoveRecentFreightPreset={(idx) =>
-                setRecentQuickFreightPresets((prev) => removeRecentQuickFreightPreset(prev, idx))
-              }
-              onOpenManualDemand={(prefillDr) =>
-                setManualModalState({ open: true, mode: 'create', prefillDr })
-              }
-              onOpenManualExcelUpload={() => setShowManualExcelModal(true)}
-              cleanedData={cleanedData}
-              archive={archive}
-              fgStock={effectiveFgStock}
-              openingFgStock={fgStock}
-              productionReceipts={opsConfig.productionReceipts}
-              millPipeline={opsConfig.millPipeline}
-              agencyRules={opsConfig.agencyRules}
-              vehicleDirectory={opsConfig.vehicleDirectory}
-              adjacentRoutePairs={opsConfig.adjacentRoutePairs}
-              skuSubstitutes={opsConfig.skuSubstitutes}
-              materialSlocs={opsConfig.materialSlocs}
-              fgDeductionMode={fgDeductionMode}
-              fgBaselineAt={opsConfig.fgBaselineAt}
-              defaultBagWeightKg={defaultBagWeightKg}
-              currentMatrix={currentMatrix}
-              hasUnsavedEdits={hasUnsavedEdits}
-              onGenerateDemand={handleGenerateDemand}
-              onSaveEditedDemand={handleSaveEditedDemand}
-              onOpenPreviewModal={() => setShowPreviewModal(true)}
-              onExportSapPunch={handleExportSapPunch}
-              onOpenBackupModal={() => setShowBackupModal(true)}
-              onDeductArchived={handleDeductArchived}
-              onOpenDeleteModal={() =>
-                setDeleteDefaultId(
-                  currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : ''
-                )
-              }
-              onOpenDailySummary={() => setActiveTab('daily_summary')}
-              onOpenMarkObdModal={() =>
-                setMarkObdDefaultId(
-                  currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : ''
-                )
-              }
-              onOpenRemainingBalance={() => setActiveTab('remaining_balance')}
-              onTriggerImportFile={() => fileInputRef.current?.click()}
-              onApplyAllAndSync={handleApplyAllAndSync}
-              onClearQuickInput={handleClearQuickInput}
-              onExportWorkbook={handleExportWorkbookSafe}
-              onOpenExcelMacroModal={() => setShowExcelMacroModal(true)}
-              onOpenRoutePlanner={() => setActiveTab('route_planner')}
-              onOpenPipelineHub={() => {
-                setOpsHubInitialSubTab('fg_pipeline');
-                setActiveTab('fg_pipeline');
-              }}
-              onOpenWhatsAppParser={() => setShowWhatsAppParserModal(true)}
-              gateQueue={opsConfig.gateQueue || []}
-              onAssignGateQueueVehicle={handleAssignGateQueueVehicle}
-              partyRouteMaster={opsConfig.partyRouteMaster || []}
-              milkRunTemplates={opsConfig.milkRunTemplates || []}
-              onApplyMilkRunTemplate={(tpl) =>
-                handleLoadQuickInputWithDraft({
-                  tokensText: tpl.partyTokens.join(' '),
-                  vehicleNo: tpl.vehicleNo,
-                  routeFilter: tpl.route === 'ALL' ? '' : tpl.route,
+          {/* Bottom-Edge Drag Resize Grip for Top Tab Button Area */}
+          {!focusMode && displaySize.tabBarLayout !== 'hidden' && (
+            <div
+              onMouseDown={startTabBarResizeDrag}
+              onDoubleClick={() =>
+                handleChangeDisplaySize({
+                  ...displaySize,
+                  tabBarHeightPx: 36,
+                  tabBarSize: 'normal',
                 })
               }
-              onOpenMasterSheet={() => setActiveTab('master_sheet')}
-              onOpenSkippedDrawer={() => setShowSkippedOrdersModal(true)}
-              onOpenPartyHistory={setPartyHistoryTarget}
-              onManualCleanSalesOrders={handleManualCleanSalesOrders}
-              onOpenSapSummary={(tab) => setSapSummaryModalTab(tab)}
-              isDemoData={isDemoData}
-              onRemoveDemoData={handleRemoveDemoOrResetData}
-              shortNameAliases={shortNameAliases}
-              vehicleWarnings={vehicleWarnings}
-              restoredAutoDraftAt={restoredAutoDraftAt}
-              onDismissAutoDraftBanner={() => setRestoredAutoDraftAt(null)}
-              onBatchMultiTruckGenerate={handleBatchMultiTruckGenerate}
-              yesterdayCarryForwardItems={yesterdayCarryForwardItems}
-              onLoadCarryForwardDemand={handleLoadSingleDemand}
+              title="Drag Up/Down to Resize Tab Button Area · Double-click = Reset 36px"
+              className="hidden md:block absolute left-0 right-0 bottom-0 h-1 cursor-row-resize hover:bg-blue-500/40 transition-colors"
+            />
+          )}
+        </header>
+        )}
+
+        {!excelWorkspaceMode && flexToolbarOpen && (
+          <StandardGridFlexToolbar
+            activeTabLabel={activeNavMeta.label}
+            layoutPrefs={excelSheetLayout}
+            onChangeLayoutPrefs={handleChangeExcelSheetLayout}
+            defaultBoxMaxHeightPx={defaultBoxMaxHeightPx}
+            onChangeDefaultBoxMaxHeightPx={setDefaultBoxMaxHeightPx}
+            customCountForTab={
+              Object.entries(excelTableColWidths)
+                .filter(([k]) => k.startsWith(`${activeTab}::`))
+                .reduce((s, [, cols]) => s + Object.keys(cols).length, 0) +
+              Object.keys(tableBoxHeights).filter((k) => k.startsWith(`${activeTab}::`)).length
+            }
+            onResetCurrentTab={handleResetExcelGridSizing}
+            onClose={handleToggleFlexToolbar}
+          />
+        )}
+
+        {/* Active Sheet Viewport */}
+        <main
+          onClickCapture={excelWorkspaceMode || sapWorkspaceMode ? handleInspectExcelCell : undefined}
+          onFocusCapture={excelWorkspaceMode || sapWorkspaceMode ? handleInspectExcelCell : undefined}
+          className={`flex-1 min-w-0 gd-main-viewport w-full mx-auto ${
+            excelWorkspaceMode
+              ? 'p-1.5 sm:p-2'
+              : sapWorkspaceMode
+              ? 'p-0'
+              : displaySize.workspaceWidth === 'full' || displaySize.headerCompact
+              ? 'p-2.5 lg:p-3.5'
+              : 'p-4 lg:p-5'
+          }`}
+        >
+          {(() => {
+            const tabBody = (
+              <div key={activeTab} className="gd-tab-enter">
+          {activeTab === 'quick_input' && !showQuickInputPopup && (
+            <QuickInputView
+              {...quickInputViewProps}
+              onOpenAsPopup={() => openQuickInputPopup('focus-vehicle')}
             />
           )}
 
@@ -11473,7 +17415,7 @@ export function App() {
               fgBaselineAt={opsConfig.fgBaselineAt}
               defaultBagWeightKg={defaultBagWeightKg}
               onSelectRoute={setSelectedPlannerRoute}
-              onChangeFgDeductionMode={setFgDeductionMode}
+              onChangeFgDeductionMode={persistFgDeductionMode}
               onUpdateFgStock={handleUpdateFgStockFromPlanner}
               onImportFgStockFile={(file) => {
                 void handleImportFgStockFile(file);
@@ -11499,9 +17441,12 @@ export function App() {
               openingFgStock={fgStock}
               currentMatrix={currentMatrix}
               fgDeductionMode={fgDeductionMode}
+              onChangeFgDeductionMode={persistFgDeductionMode}
+              onSyncFgBaselineNow={handleSyncFgBaselineNow}
               defaultBagWeightKg={defaultBagWeightKg}
               demandMeta={demandMeta}
               opsConfig={opsConfig}
+              vehicleDirectory={opsConfig.vehicleDirectory}
               pendingDiff={pendingDiff}
               fgDiff={fgDiff}
               initialSubTab={opsHubInitialSubTab}
@@ -11510,6 +17455,7 @@ export function App() {
                 void handleImportFgStockFile(file);
               }}
               onOpenCurrentDemand={() => setActiveTab('demand_view')}
+              onToast={(tone, title, msg) => pushToast(tone, title, msg)}
               onLoadQuickInputWithDraft={handleLoadQuickInputWithDraft}
               onCreateMultiplePackTrucks={handleCreateMultiplePackTrucks}
               onOpenRouteForPlanner={(rt) => {
@@ -11518,7 +17464,7 @@ export function App() {
               }}
               onOpenEodWizard={() => setShowEodWizard(true)}
               onOpenBulkObdModal={() => setShowBulkObdModal(true)}
-              onOpenSapBillingReconciler={() => setShowSapBillingModal(true)}
+              onOpenSapBillingReconciler={() => openSapBillingWithTab()}
             />
           )}
 
@@ -11594,11 +17540,16 @@ export function App() {
                 )
               }
               onGoToQuickInput={() => setActiveTab('quick_input')}
+              onOpenQuickInputPopup={() => openQuickInputPopup('focus-vehicle')}
+              onClearAndOpenQuickPopup={() =>
+                handleClearQuickInput({ reopenPopup: true, focusTarget: 'focus-vehicle' })
+              }
               onExportCurrentSheet={handleExportCurrentSheetSafe}
               onExportWorkbook={handleExportWorkbookSafe}
               onOpenReverseLoading={() => setShowReverseLoadingModal(true)}
               onOpenLoadingSequence={() => setActiveTab('loading_sequence')}
               onOpenA5Challan={() => setShowA5ChallanModal(true)}
+              onOpenDeliverySlips={() => setShowDeliverySlipsModal(true)}
               onOpenBatchChallan={() => setShowBatchChallanModal(true)}
               onOpenThermalSlip={() => setShowThermalModal(true)}
               onOpenBatchThermalSlips={
@@ -11640,6 +17591,9 @@ export function App() {
               onTogglePostponeDemand={handleTogglePostponeDemand}
               onQuickReassignHoldVehicle={handleReassignHoldVehicle}
               onUnlockDayClose={handleUnlockDayClose}
+              onAutoLinkManualSos={handleAutoLinkCurrentDemandManualSos}
+              onSyncReducedVa05Impacts={handleSyncReducedVa05Impacts}
+              onOpenPasteVa05={() => setShowPasteVa05Modal(true)}
             />
           )}
 
@@ -11699,12 +17653,25 @@ export function App() {
                   )}
                   <button
                     type="button"
+                    onClick={handleToggleDemandPrintColour}
+                    title="Demand print aur PDF me Colour OFF (Pure B&W) ya Colour ON rakhein"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap ${
+                      demandBwPrint
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-pink-50 text-pink-900 border-pink-300 hover:bg-pink-100'
+                    }`}
+                  >
+                    <Palette className="w-3.5 h-3.5" />
+                    <span>Print Colour: {demandBwPrint ? 'OFF (B&W)' : 'ON'}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => window.print()}
-                    title="Print B&W [Ctrl+P]"
+                    title={`Print ${demandBwPrint ? 'B&W' : 'Colour'} [Ctrl+P]`}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
                   >
                     <Printer className="w-3.5 h-3.5" />
-                    <span>Print B&amp;W</span>
+                    <span>Print {demandBwPrint ? 'B&W' : 'Colour'}</span>
                     <kbd className="px-1 text-[10px] font-mono-num bg-slate-100 border border-slate-300 rounded">
                       Ctrl+P
                     </kbd>
@@ -11765,6 +17732,7 @@ export function App() {
                     fgStock={effectiveFgStock}
                     fgDeductionMode={fgDeductionMode}
                     fgBaselineAt={opsConfig.fgBaselineAt}
+                    bwPrint={demandBwPrint}
                     onLoadDemand={handleLoadSingleDemand}
                   />
                 </div>
@@ -11878,6 +17846,7 @@ export function App() {
                               demandMeta,
                               defaultBagWeightKg,
                               branding: activeBranding,
+                              bwPrint: demandBwPrint,
                             });
                             pushToast(
                               'success',
@@ -11904,12 +17873,25 @@ export function App() {
                   )}
                   <button
                     type="button"
+                    onClick={handleToggleDemandPrintColour}
+                    title="Demand print aur PDF me Colour OFF (Pure B&W) ya Colour ON rakhein"
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border whitespace-nowrap ${
+                      demandBwPrint
+                        ? 'bg-slate-900 text-white border-slate-900'
+                        : 'bg-pink-50 text-pink-900 border-pink-300 hover:bg-pink-100'
+                    }`}
+                  >
+                    <Palette className="w-3.5 h-3.5" />
+                    <span>Print Colour: {demandBwPrint ? 'OFF (B&W)' : 'ON'}</span>
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => window.print()}
-                    title="Print All B&W [Ctrl+P]"
+                    title={`Print All ${demandBwPrint ? 'B&W' : 'Colour'} [Ctrl+P]`}
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
                   >
                     <Printer className="w-3.5 h-3.5" />
-                    <span>Print All B&amp;W</span>
+                    <span>Print All {demandBwPrint ? 'B&W' : 'Colour'}</span>
                     <kbd className="px-1 text-[10px] font-mono-num bg-slate-100 border border-slate-300 rounded">
                       Ctrl+P
                     </kbd>
@@ -11961,6 +17943,7 @@ export function App() {
                         defaultBagWeightKg={defaultBagWeightKg}
                         compact
                         showUniqueQr={showQrOnDemands}
+                        bwPrint={demandBwPrint}
                         shortNameAliases={shortNameAliases}
                         onLoadDemand={handleLoadSingleDemand}
                         onOpenQrDownload={() => {
@@ -11979,13 +17962,55 @@ export function App() {
             <SapPunchView
               lines={sapPunchLines}
               currentMatrix={currentMatrix}
+              archive={archive}
+              cleanedData={cleanedData}
               materialSlocs={opsConfig.materialSlocs}
               onOpenBulkObdModal={() => setShowBulkObdModal(true)}
-              onOpenSapBillingReconciler={() => setShowSapBillingModal(true)}
+              onOpenSapBillingReconciler={() => openSapBillingWithTab()}
               onExportExcel={() => {
                 void exportSapPunchExcel(sapPunchLines, currentMatrix?.demandId || 'Current');
               }}
               onGoToDemandView={() => setActiveTab('demand_view')}
+            />
+          )}
+
+          {activeTab === 'vl06o_reco' && (
+            <SapBillingReconcilerModal
+              open
+              embedded
+              onClose={() => {
+                setSapBillingInitialTab(undefined);
+                setActiveTab('quick_input');
+              }}
+              archive={combinedRecoWithBackups.combinedArchive}
+              backupDemandIds={combinedRecoWithBackups.backupDemandIds}
+              cleanedData={cleanedData}
+              partyRouteMaster={opsConfig.partyRouteMaster || []}
+              historicalObdNos={historicalObdNos}
+              initialSnapshot={lastSapRecoSnapshot}
+              initialSubTab={sapBillingInitialTab}
+              onPersistSnapshot={(snap) => setLastSapRecoSnapshot(snap)}
+              defaultBagWeightKg={defaultBagWeightKg}
+              onApplyMatchedObds={handleApplyBulkObdMatches}
+              onSyncMismatchPlannedQty={handleSyncSapMismatchQty}
+              onCreateDemandsFromSap={handleCreateDemandsFromSap}
+              onMergeUnmatchedIntoDemand={handleMergeSapRowsIntoDemand}
+              onMarkCarryForwardNextDay={handleMarkUnbilledCarryForward}
+              onFixDemandVehicles={handleFixDemandVehiclesFromVl06o}
+              onSyncSapPlants={handleSyncSapPlantsFromVl06o}
+              onDeleteStaleSapDemands={handleDeleteStaleSapDemands}
+              onLoadDemand={handleLoadSingleDemand}
+              onOpenFullReco360={() => openOpsRadarWithTab('full_reco_360')}
+              watchSyncInfo={{
+                active: watchActive,
+                needsPermissionResume: watchNeedsPermissionResume,
+                folderLabel: watchConfig.folderLabel,
+                scanning: watchScanningNow,
+                onSyncWatchFolder: () => {
+                  void handleSyncWatchVl06o();
+                },
+                onOpenWatchModal: () => setShowWatchFolderModal(true),
+              }}
             />
           )}
 
@@ -12021,6 +18046,9 @@ export function App() {
               archive={archive}
               defaultBagWeightKg={defaultBagWeightKg}
               demandMeta={demandMeta}
+              hasLastSapReco={Boolean(lastSapRecoSnapshot)}
+              lastSapRecoMismatches={lastSapRecoSnapshot?.result.mismatches.length || 0}
+              onOpenLastSapReco={openSapBillingWithTab}
               onPlanRoute={(rt) => {
                 setSelectedPlannerRoute(rt);
                 setActiveTab('route_planner');
@@ -12030,6 +18058,38 @@ export function App() {
                 void exportDispatchRegisterExcel(register, filteredDetails);
               }}
               onExportWorkbook={handleExportWorkbookSafe}
+            />
+          )}
+
+          {activeTab === 'ops_radar' && (
+            <OpsRadarReportsView
+              cleanedData={cleanedData}
+              archive={archive}
+              demandMeta={demandMeta}
+              fgStock={effectiveFgStock}
+              openingFgStock={fgStock}
+              productionReceipts={opsConfig.productionReceipts}
+              millPipeline={opsConfig.millPipeline}
+              vehicleDirectory={opsConfig.vehicleDirectory}
+              adjacentRoutePairs={opsConfig.adjacentRoutePairs}
+              agencyRules={opsConfig.agencyRules}
+              routeRateCards={opsConfig.routeRateCards || []}
+              materialSlocs={opsConfig.materialSlocs}
+              fgDeductionMode={fgDeductionMode}
+              fgBaselineAt={opsConfig.fgBaselineAt || ''}
+              defaultBagWeightKg={defaultBagWeightKg}
+              branding={activeBranding}
+              initialSubTab={opsRadarInitialSubTab}
+              partyRouteMaster={opsConfig.partyRouteMaster || []}
+              sapRecoSnapshot={lastSapRecoSnapshot}
+              onOpenVl06oReco={() => openSapBillingWithTab('detailed_audit')}
+              onOpenMasterSheet={() => setActiveTab('master_sheet')}
+              onOpenRemainingBalance={() => setActiveTab('remaining_balance')}
+              onSyncSapPlants={handleSyncSapPlantsFromVl06o}
+              onLoadDemand={handleLoadSingleDemand}
+              onLoadQuickInputWithDraft={handleLoadQuickInputWithDraft}
+              onGoToQuickInput={() => setActiveTab('quick_input')}
+              onToast={(tone, title, msg) => pushToast(tone, title, msg || '')}
             />
           )}
 
@@ -12068,31 +18128,62 @@ export function App() {
               cleanedData={cleanedData}
               demandMeta={demandMeta}
               vehicleDirectory={opsConfig.vehicleDirectory}
+              routeRateCards={opsConfig.routeRateCards || []}
               defaultBagWeightKg={defaultBagWeightKg}
               onUpdateLogisticsMeta={handleUpdateLogisticsMeta}
               onLoadDemand={handleLoadSingleDemand}
               onGoToQuickInput={() => setActiveTab('quick_input')}
+              onOpenCalculatorForDemand={handleOpenCalculatorForDemand}
             />
           )}
 
           {activeTab === 'demand_archive' && (
             <DemandArchiveView
               archive={archive}
+              backups={backups}
+              inspectBackupId={inspectBackupId}
+              onChangeInspectBackupId={setInspectBackupId}
+              ephemeralPeekBackup={ephemeralPeekBackup}
+              onClearEphemeralPeek={() => setEphemeralPeekBackup(null)}
+              onInspectBackupFileReadOnly={(file) => {
+                void handleInspectBackupFileReadOnly(file);
+              }}
+              onReturnToLivePlanning={() => {
+                setInspectBackupId(null);
+                setEphemeralPeekBackup(null);
+                setActiveTab('quick_input');
+              }}
+              onLoadDateForEditing={(dateIso, records, label) => {
+                handleLoadDateIntoWorkspace(dateIso, records, label);
+              }}
               cleanedData={cleanedData}
               demandMeta={demandMeta}
               branding={activeBranding}
               shortNameAliases={shortNameAliases}
               pendingBatches={pendingBatches}
               defaultBagWeightKg={defaultBagWeightKg}
+              hasLastSapReco={Boolean(lastSapRecoSnapshot)}
+              lastSapRecoMismatches={lastSapRecoSnapshot?.result.mismatches.length || 0}
               onLoadDemand={handleLoadSingleDemand}
               onMarkObdForId={(id) => setMarkObdDefaultId(id)}
               onBulkMarkObd={handleBulkMarkObd}
               onBulkApplyObdPairs={handleBulkApplyObdPairs}
+              onMergeDemands={handleMergeMultipleDemands}
+              latestUndoSnapshot={
+                undoSnapshots[0]
+                  ? {
+                      id: undoSnapshots[0].id,
+                      label: undoSnapshots[0].label,
+                      detail: undoSnapshots[0].detail,
+                    }
+                  : null
+              }
+              onUndoSnapshot={handleRestoreUndoSnapshot}
               onReassignHoldVehicle={handleReassignHoldVehicle}
               onDeleteDemandId={(id) => setDeleteDefaultId(id)}
               onOpenBackupModal={() => setShowBackupModal(true)}
               onOpenBulkObdModal={() => setShowBulkObdModal(true)}
-              onOpenSapBillingReconciler={() => setShowSapBillingModal(true)}
+              onOpenSapBillingReconciler={() => openSapBillingWithTab()}
               onOpenBatchChallan={() => setShowBatchChallanModal(true)}
               onGoToQuickInput={() => setActiveTab('quick_input')}
               onToast={(tone, title, msg) => pushToast(tone, title, msg)}
@@ -12118,6 +18209,7 @@ export function App() {
               onTogglePostponeDemand={handleTogglePostponeDemand}
               onUpdateLogisticsMeta={handleUpdateLogisticsMeta}
               onLoadDemand={handleLoadSingleDemand}
+              onOpenDetailedMis={() => openOpsRadarWithTab('detailed_mis')}
               onClearQuickInputAndGo={() => {
                 handleClearQuickInput();
                 setActiveTab('quick_input');
@@ -12136,10 +18228,14 @@ export function App() {
               demandMeta={demandMeta}
               shortNameAliases={shortNameAliases}
               vehicleWarnings={vehicleWarnings}
+              routeRateCards={opsConfig.routeRateCards || []}
               onSaveShortNameAliases={handleSaveShortNameAliases}
               onAutoGenerateAliases={handleAutoGenerateAliases}
               onDeleteShortNameAlias={handleDeleteShortNameAlias}
               onSaveVehicleWarnings={handleSaveVehicleWarnings}
+              onSaveRouteRateCards={(cards) =>
+                setOpsConfig((prev) => ({ ...prev, routeRateCards: cards }))
+              }
               onSaveVehicleDirectory={(entries) =>
                 setOpsConfig((prev) => ({ ...prev, vehicleDirectory: entries }))
               }
@@ -12198,6 +18294,16 @@ export function App() {
               isDemoData={isDemoData}
               lastFileName={lastPendingImportFileName}
               pendingDiff={pendingDiff}
+              archive={archive}
+              effectiveFgStock={effectiveFgStock}
+              opsConfig={opsConfig}
+              fgDeductionMode={fgDeductionMode}
+              defaultBagWeightKg={defaultBagWeightKg}
+              onJumpToRoutePlanner={(rt) => {
+                setSelectedPlannerRoute(rt);
+                setActiveTab('route_planner');
+              }}
+              onToast={(tone, title, msg) => pushToast(tone, title, msg ?? '')}
               onOpenPendingDiff={() => setShowPendingDiffModal(true)}
               onTriggerImport={() => fileInputRef.current?.click()}
               onDownloadTemplate={() => {
@@ -12215,10 +18321,130 @@ export function App() {
               onDeductArchived={handleDeductArchived}
               onManualCleanSalesOrders={handleManualCleanSalesOrders}
               onOpenSapSummary={(tab) => setSapSummaryModalTab(tab)}
+              onOpenPasteVa05={() => setShowPasteVa05Modal(true)}
             />
           )}
           </div>
+            );
+            const hasCustomFlexInStd =
+              excelSheetLayout.rowHeightPx !== DEFAULT_EXCEL_SHEET_LAYOUT.rowHeightPx ||
+              excelSheetLayout.colPaddingPx !== DEFAULT_EXCEL_SHEET_LAYOUT.colPaddingPx ||
+              Math.abs(excelSheetLayout.colFontPx - DEFAULT_EXCEL_SHEET_LAYOUT.colFontPx) > 0.1;
+
+            return excelWorkspaceMode ? (
+              <ExcelSheetCanvasFrame
+                activeCellRef={excelFocusedCell.ref}
+                activeTab={activeTab}
+                layoutPrefs={excelSheetLayout}
+                onChangeLayoutPrefs={handleChangeExcelSheetLayout}
+                tableColWidths={excelTableColWidths}
+                onUpdateTableColWidths={handleChangeExcelTableColWidths}
+                tableBoxHeights={tableBoxHeights}
+                onUpdateTableBoxHeights={handleChangeTableBoxHeights}
+                defaultBoxMaxHeightPx={defaultBoxMaxHeightPx}
+                onResetAllGridSizing={handleResetExcelGridSizing}
+              >
+                {tabBody}
+              </ExcelSheetCanvasFrame>
+            ) : sapWorkspaceMode ? (
+              <SapSheetCanvasFrame
+                activeTab={activeTab}
+                layoutPrefs={excelSheetLayout}
+                onChangeLayoutPrefs={handleChangeExcelSheetLayout}
+                tableColWidths={excelTableColWidths}
+                onUpdateTableColWidths={handleChangeExcelTableColWidths}
+                tableBoxHeights={tableBoxHeights}
+                onUpdateTableBoxHeights={handleChangeTableBoxHeights}
+                defaultBoxMaxHeightPx={defaultBoxMaxHeightPx}
+              >
+                {tabBody}
+              </SapSheetCanvasFrame>
+            ) : (
+              <UniversalGridFlexSurface
+                activeTab={activeTab}
+                excelMode={false}
+                layoutPrefs={excelSheetLayout}
+                hasCustomRowStyle={hasCustomFlexInStd}
+                onChangeLayoutPrefs={handleChangeExcelSheetLayout}
+                tableColWidths={excelTableColWidths}
+                onUpdateTableColWidths={handleChangeExcelTableColWidths}
+                tableBoxHeights={tableBoxHeights}
+                onUpdateTableBoxHeights={handleChangeTableBoxHeights}
+                defaultBoxMaxHeightPx={defaultBoxMaxHeightPx}
+              >
+                {tabBody}
+              </UniversalGridFlexSurface>
+            );
+          })()}
         </main>
+
+        {excelWorkspaceMode && !focusMode && (
+          <ExcelBottomSheetBar
+            navItems={excelVisibleNavItems}
+            activeTab={activeTab}
+            activeSheetMeta={activeNavMeta}
+            onSelectTab={setActiveTab}
+            getTabCountLabel={(id) => getTabCountLabel(id) || ''}
+            onOpenQuickPopup={() => {
+              if (showQuickInputPopup) setShowQuickInputPopup(false);
+              else openQuickInputPopup('focus-vehicle');
+            }}
+            deskMode={deskMode}
+            distinctDemandCount={distinctDemandCount}
+            pendingRowCount={cleanedData.length}
+            focusedCell={excelFocusedCell}
+            tableDensity={tableDensity}
+            onToggleDensity={() => {
+              const next = tableDensity === 'compact' ? 'comfortable' : 'compact';
+              setTableDensity(next);
+              saveTableDensity(next);
+            }}
+            uiScalePct={displaySize.uiScalePct}
+            onAdjustZoom={(delta) =>
+              handleChangeDisplaySize({
+                ...displaySize,
+                uiScalePct: Math.min(115, Math.max(85, displaySize.uiScalePct + delta)),
+              })
+            }
+            onResetZoom100={handleResetActualSize}
+            onExitExcelMode={toggleExcelWorkspaceMode}
+            onSwitchToSapMode={toggleSapWorkspaceMode}
+          />
+        )}
+
+        {sapWorkspaceMode && !focusMode && (
+          <SapBottomStatusBar
+            navItems={excelVisibleNavItems}
+            activeTab={activeTab}
+            activeSheetMeta={activeNavMeta}
+            onSelectTab={setActiveTab}
+            getTabCountLabel={(id) => getTabCountLabel(id) || ''}
+            onOpenQuickPopup={() => {
+              if (showQuickInputPopup) setShowQuickInputPopup(false);
+              else openQuickInputPopup('focus-vehicle');
+            }}
+            deskMode={deskMode}
+            distinctDemandCount={distinctDemandCount}
+            pendingRowCount={cleanedData.length}
+            tableDensity={tableDensity}
+            onToggleDensity={() => {
+              const next = tableDensity === 'compact' ? 'comfortable' : 'compact';
+              setTableDensity(next);
+              saveTableDensity(next);
+            }}
+            uiScalePct={displaySize.uiScalePct}
+            onAdjustZoom={(delta) =>
+              handleChangeDisplaySize({
+                ...displaySize,
+                uiScalePct: Math.min(115, Math.max(85, displaySize.uiScalePct + delta)),
+              })
+            }
+            onResetZoom100={handleResetActualSize}
+            onApplyLaptopComfort={handleApplyLaptopComfort}
+            onSwitchToExcelMode={toggleExcelWorkspaceMode}
+            onExitSapMode={toggleSapWorkspaceMode}
+          />
+        )}
       </div>
 
       {/* Action Modals */}
@@ -12273,10 +18499,19 @@ export function App() {
             void handleDownloadExeBuilderKit(includeData);
           }}
           onRestoreBackup={handleRestoreBackup}
+          onLoadBackupSafe={handleLoadBackupSafe}
+          onMergeBackup={handleMergeBackup}
+          onInspectBackup={(snap) => {
+            setInspectBackupId(snap.id);
+            setActiveTab('demand_archive');
+          }}
+          onInspectBackupFileReadOnly={() => readonlyPeekFileInputRef.current?.click()}
           onDownloadBackupExcel={(snap) => {
             void exportArchiveBackupExcel(snap.records, snap.name.replace(/^Bkp_/, ''));
           }}
           onStartNewDay={handleStartNewDay}
+          onClearPastDatesOnly={handleClearPastDatesOnly}
+          onMonthEndPruneArchive={handleMonthEndPruneArchive}
           onHardResetAll={handleHardResetEverything}
         />
       )}
@@ -12285,6 +18520,8 @@ export function App() {
         <ExcelMacroExportModal
           onClose={() => setShowExcelMacroModal(false)}
           onExportWorkbook={handleExportWorkbookSafe}
+          onDownloadOfflineExcelSoftwareZip={handleExportOfflineExcelSoftwareZip}
+          onDownloadExactOfflineHtml={() => handleDownloadOfflineHtmlApp(true)}
           onNotify={(type, title, message) => pushToast(type, title, message)}
         />
       )}
@@ -12304,6 +18541,7 @@ export function App() {
           defaultDrCode={manualModalState.prefillDr}
           onClose={() => setManualModalState(null)}
           onSubmit={handleSubmitManualDemand}
+          onOpenPasteVa05={() => setShowPasteVa05Modal(true)}
         />
       )}
 
@@ -12320,6 +18558,20 @@ export function App() {
           onSubmitPlan={handleSubmitManualExcelPlan}
         />
       )}
+
+      <PasteVa05RowsModal
+        open={showPasteVa05Modal}
+        onClose={() => setShowPasteVa05Modal(false)}
+        cleanedData={cleanedData}
+        archive={archive}
+        partyRouteMaster={opsConfig.partyRouteMaster || []}
+        accuracyOptions={{
+          allowedPlants: parseWhitelistCsv(watchConfig.allowedPlantsCsv),
+          excludeBlockedOrders: watchConfig.excludeBlockedPendingOrders,
+          autoConvertMtToBags: watchConfig.autoConvertMtToBags,
+        }}
+        onConfirmMerge={handleConfirmPasteVa05Rows}
+      />
 
       {showCloudModal && (
         <CloudSyncModal
@@ -12388,6 +18640,18 @@ export function App() {
         />
       )}
 
+      {showDeliverySlipsModal && (
+        <DeliveryProofSlipsModal
+          open={showDeliverySlipsModal}
+          onClose={() => setShowDeliverySlipsModal(false)}
+          matrix={currentMatrix}
+          logisticsMeta={currentMatrix ? getDemandMetaEntry(demandMeta, currentMatrix.demandId) : undefined}
+          archive={archive}
+          defaultBagWeightKg={defaultBagWeightKg}
+          branding={activeBranding}
+        />
+      )}
+
       {showBatchChallanModal && (
         <BatchA5ChallanModal
           open={showBatchChallanModal}
@@ -12442,14 +18706,64 @@ export function App() {
         />
       )}
 
+      {showHardCopyScannerModal && (
+        <HardCopyDemandModal
+          open={showHardCopyScannerModal}
+          onClose={() => setShowHardCopyScannerModal(false)}
+          cleanedData={cleanedData}
+          archive={archive}
+          vehicleDirectory={opsConfig.vehicleDirectory}
+          shortNameAliases={shortNameAliases}
+          partyRouteMaster={opsConfig.partyRouteMaster || []}
+          defaultBagWeightKg={defaultBagWeightKg}
+          onApplyDraft={handleLoadQuickInputWithDraft}
+          onBatchMultiTruckGenerate={handleBatchMultiTruckGenerate}
+          onSendToBulkBatchPad={(batchText) => {
+            setPrefillBatchPadRequest({ nonce: Date.now(), text: batchText });
+            setActiveTab('quick_input');
+          }}
+        />
+      )}
+
       {showSapBillingModal && (
         <SapBillingReconcilerModal
           open={showSapBillingModal}
-          onClose={() => setShowSapBillingModal(false)}
-          archive={archive}
+          onClose={() => {
+            setShowSapBillingModal(false);
+            setSapBillingInitialTab(undefined);
+          }}
+          archive={combinedRecoWithBackups.combinedArchive}
+          backupDemandIds={combinedRecoWithBackups.backupDemandIds}
+          cleanedData={cleanedData}
+          partyRouteMaster={opsConfig.partyRouteMaster || []}
+          historicalObdNos={historicalObdNos}
+          initialSnapshot={lastSapRecoSnapshot}
+          initialSubTab={sapBillingInitialTab}
+          onPersistSnapshot={(snap) => setLastSapRecoSnapshot(snap)}
+          defaultBagWeightKg={defaultBagWeightKg}
           onApplyMatchedObds={handleApplyBulkObdMatches}
           onSyncMismatchPlannedQty={handleSyncSapMismatchQty}
+          onCreateDemandsFromSap={handleCreateDemandsFromSap}
+          onMergeUnmatchedIntoDemand={handleMergeSapRowsIntoDemand}
+          onMarkCarryForwardNextDay={handleMarkUnbilledCarryForward}
+          onFixDemandVehicles={handleFixDemandVehiclesFromVl06o}
+          onSyncSapPlants={handleSyncSapPlantsFromVl06o}
+          onDeleteStaleSapDemands={handleDeleteStaleSapDemands}
           onLoadDemand={handleLoadSingleDemand}
+          onOpenFullReco360={() => openOpsRadarWithTab('full_reco_360')}
+          watchSyncInfo={{
+            active: watchActive,
+            needsPermissionResume: watchNeedsPermissionResume,
+            folderLabel: watchConfig.folderLabel,
+            scanning: watchScanningNow,
+            onSyncWatchFolder: () => {
+              void handleSyncWatchVl06o();
+            },
+            onOpenWatchModal: () => {
+              setShowSapBillingModal(false);
+              setShowWatchFolderModal(true);
+            },
+          }}
         />
       )}
 
@@ -12496,7 +18810,8 @@ export function App() {
             setBackups((prev) => [snap, ...prev.slice(0, 14)]);
             pushToast('success', 'EOD Snapshot Saved', `Saved "${name}" (${archive.length} lines).`);
           }}
-          onOpenMarkObd={() => setMarkObdDefaultId('')}
+          onOpenMarkObd={(demandId) => setMarkObdDefaultId(demandId ?? '')}
+          onOpenSapReconciler={() => openSapBillingWithTab()}
         />
       )}
 
@@ -12547,10 +18862,15 @@ export function App() {
                 archiveRef.current,
                 selectedDemandIds
               );
-            cleanedRef.current = updatedCleaned;
-            archiveRef.current = updatedArchive;
-            setCleanedData(updatedCleaned);
-            setArchive(updatedArchive);
+            const linkedAfterSelective = applyManualToRealSoAutoLink(
+              updatedArchive,
+              updatedCleaned,
+              'VA05 Selective Reconcile'
+            );
+            cleanedRef.current = linkedAfterSelective.updatedCleaned;
+            archiveRef.current = linkedAfterSelective.updatedArchive;
+            setCleanedData(linkedAfterSelective.updatedCleaned);
+            setArchive(linkedAfterSelective.updatedArchive);
             if (target.watchPendingSig) {
               const seenMap = loadProcessedWatchSignatures();
               seenMap[target.watchPendingSig] = { ts: Date.now(), kind: 'pending_orders' };
@@ -12587,10 +18907,15 @@ export function App() {
                         : 'DEDUCTED',
                   }
             );
-            cleanedRef.current = target.rows;
-            archiveRef.current = nextArchive;
-            setCleanedData(target.rows);
-            setArchive(nextArchive);
+            const linkedAfterSkip = applyManualToRealSoAutoLink(
+              nextArchive,
+              target.rows,
+              'VA05 Skip Reconcile'
+            );
+            cleanedRef.current = linkedAfterSkip.updatedCleaned;
+            archiveRef.current = linkedAfterSkip.updatedArchive;
+            setCleanedData(linkedAfterSkip.updatedCleaned);
+            setArchive(linkedAfterSkip.updatedArchive);
             if (target.watchPendingSig) {
               const seenMap = loadProcessedWatchSignatures();
               seenMap[target.watchPendingSig] = { ts: Date.now(), kind: 'pending_orders' };
@@ -12732,6 +19057,7 @@ export function App() {
           tableDensity={tableDensity}
           displaySize={displaySize}
           defaultDisplaySize={defaultDisplaySize}
+          navTabs={SHEET_NAV_ITEMS.map((item) => ({ id: item.id, label: item.label }))}
           themeSchedule={themeSchedule}
           onChangeThemeSchedule={handleChangeThemeSchedule}
           onSelectTheme={handleSelectTheme}
@@ -12801,6 +19127,9 @@ export function App() {
         onDownloadExeBuilderKit={(includeData) => {
           void handleDownloadExeBuilderKit(includeData);
         }}
+        onDownloadOfflineExcelSoftwareZip={() => {
+          void handleExportOfflineExcelSoftwareZip();
+        }}
       />
 
       <WatchFolderModal
@@ -12813,6 +19142,8 @@ export function App() {
         lastScanAtIso={watchLastScanIso}
         scanHint={watchScanHint}
         logs={watchLogs}
+        lastSapRecoSnapshot={lastSapRecoSnapshot}
+        onOpenLastSapReco={openSapBillingWithTab}
         onClose={() => setShowWatchFolderModal(false)}
         onUpdateConfig={updateWatchConfigSafe}
         onPickFolder={() => {
@@ -13072,7 +19403,10 @@ export function App() {
       {/* Spotlight Command Palette, 2-Truck Balancer, Party History Drawer, Floating Calculator & 80mm Thermal Slip */}
       <SpotlightCommandModal
         open={showSpotlight}
-        onClose={() => setShowSpotlight(false)}
+        onClose={() => {
+          setShowSpotlight(false);
+          setSpotlightTCodeHint(false);
+        }}
         navTargets={SHEET_NAV_ITEMS.map((item) => ({
           id: item.id,
           label: item.label,
@@ -13081,6 +19415,72 @@ export function App() {
         demandSummaries={getDistinctDemandSummaries(archive)}
         cleanedData={cleanedData}
         archive={archive}
+        tcodeFocusHint={spotlightTCodeHint}
+        tcodeItems={SAP_TCODE_CATALOG.map(
+          (entry): SpotlightTCodeItem => ({
+            tcode: entry.tcode,
+            label: entry.label,
+            module: entry.module,
+            shortcut: entry.shortcut,
+            run: () => {
+              if (entry.tabId) {
+                setActiveTab(entry.tabId);
+                return;
+              }
+              switch (entry.actionId) {
+                case 'import_pending':
+                  fileInputRef.current?.click();
+                  break;
+                case 'export_workbook':
+                  void handleExportWorkbookSafe();
+                  break;
+                case 'quick_popup':
+                  openQuickInputPopup('focus-vehicle');
+                  break;
+                case 'backup_modal':
+                  setShowBackupModal(true);
+                  break;
+                case 'daily_audit':
+                  setShowDailyAuditModal(true);
+                  break;
+                case 'skipped_orders':
+                  setShowSkippedOrdersModal(true);
+                  break;
+                case 'laptop_comfort':
+                  handleApplyLaptopComfort();
+                  break;
+                case 'excel_mode':
+                  setExcelWorkspaceMode(true);
+                  setSapWorkspaceMode(false);
+                  try {
+                    localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '1');
+                    localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '0');
+                  } catch {
+                    // ignore storage error
+                  }
+                  break;
+                case 'standard_mode':
+                  setSapWorkspaceMode(false);
+                  setExcelWorkspaceMode(false);
+                  try {
+                    localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '0');
+                    localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '0');
+                  } catch {
+                    // ignore storage error
+                  }
+                  break;
+                case 'sap_mode':
+                  activateSapWorkspaceMode();
+                  break;
+                case 'shortcuts_help':
+                  setShowShortcutsModal(true);
+                  break;
+                default:
+                  break;
+              }
+            },
+          })
+        )}
         actions={
           [
             {
@@ -13250,19 +19650,24 @@ export function App() {
         archive={archive}
         demandMeta={demandMeta}
         vehicleDirectory={opsConfig.vehicleDirectory}
+        initialRequest={calcLoadRequest}
       />
 
       <FloatingSapPunchStrip
         open={showSapStrip}
         onClose={() => setShowSapStrip(false)}
         matrix={currentMatrix}
+        archive={archive}
+        cleanedData={cleanedData}
         materialSlocs={opsConfig.materialSlocs}
-        onOpenMarkObd={() =>
+        onOpenMarkObd={(targetDemandId) =>
           setMarkObdDefaultId(
-            currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : ''
+            targetDemandId ||
+              (currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : '')
           )
         }
         onOpenDemandView={() => setActiveTab('demand_view')}
+        onLoadDemand={handleLoadSingleDemand}
         onOpenSapPunchSheet={handleExportSapPunch}
       />
 
@@ -13304,6 +19709,197 @@ export function App() {
         onOpenBrandStudio={() => setShowBrandStampModal(true)}
         notify={(tone, title, detail) => pushToast(tone, title, detail || '')}
       />
+
+      <MultiFileSapDropModal
+        open={showMultiSapDropModal}
+        onClose={() => setShowMultiSapDropModal(false)}
+        watchConfig={watchConfig}
+        onSyncFiles={handleSyncMultiSapFiles}
+      />
+
+      <DailyAuditModal
+        open={showDailyAuditModal}
+        onClose={() => setShowDailyAuditModal(false)}
+        issues={dailyAuditIssues}
+        dateLabel={localDateIso()}
+        onJumpToTab={(tabId, targetDemandId) => {
+          setShowDailyAuditModal(false);
+          if (targetDemandId && tabId === 'demand_view') {
+            handleLoadSingleDemand(targetDemandId);
+          } else {
+            setActiveTab(tabId as SheetTabId);
+          }
+        }}
+      />
+
+      {/* Quick Input Popup Window (All Functions · Minimize / Maximize / Restore · Ctrl+Enter = Create & Close) */}
+      {showQuickInputPopup && quickPopupWindowMode === 'minimized' && (
+        <div
+          className="no-print fixed bottom-3 right-3 bg-gradient-to-r from-indigo-900 via-slate-900 to-blue-900 text-white border border-indigo-400/50 rounded-lg shadow-2xl px-3 py-2 flex items-center gap-2.5 max-w-[95vw]"
+          style={{ zIndex: 48 }}
+          role="dialog"
+          aria-label="Quick Input Popup Window (Minimized)"
+        >
+          <button
+            type="button"
+            onClick={() => setQuickPopupWindowMode('normal')}
+            className="inline-flex items-center gap-1.5 text-xs font-bold hover:text-indigo-200 transition-colors"
+            title="Popup wapas Normal size me kholein"
+          >
+            <Layers className="w-3.5 h-3.5 text-indigo-300 shrink-0" />
+            <span>Quick Input Popup</span>
+          </button>
+          {vehicleNo.trim() && (
+            <span className="px-1.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/40 text-[10px] font-mono-num font-bold text-emerald-100">
+              {vehicleNo.trim()}
+            </span>
+          )}
+          <div className="flex items-center gap-1 ml-1">
+            <button
+              type="button"
+              onClick={() => setQuickPopupWindowMode('normal')}
+              title="Restore Window (Normal Size)"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-white text-[11px] font-semibold transition-colors"
+            >
+              <Maximize2 className="w-3 h-3" />
+              <span>Restore</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setQuickPopupWindowMode('maximized')}
+              title="Maximize Fullscreen"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-indigo-600 hover:bg-indigo-500 text-white text-[11px] font-semibold transition-colors"
+            >
+              <Maximize2 className="w-3 h-3" />
+              <span>Max</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowQuickInputPopup(false)}
+              title="Close Popup"
+              aria-label="Close Quick Input Popup"
+              className="p-1 rounded bg-rose-600 hover:bg-rose-700 text-white transition-colors"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {showQuickInputPopup && quickPopupWindowMode !== 'minimized' && (
+        <div
+          className={`no-print fixed inset-0 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center ${
+            quickPopupWindowMode === 'maximized' ? 'p-0' : 'p-2 sm:p-4'
+          }`}
+          style={{ zIndex: 48 }}
+          role="dialog"
+          aria-modal="true"
+          aria-label="Quick Input Popup Window"
+        >
+          <div
+            className={`bg-slate-50 border-slate-300 shadow-2xl w-full flex flex-col overflow-hidden transition-all ${
+              quickPopupWindowMode === 'maximized'
+                ? 'h-full max-w-none max-h-none rounded-none border-0'
+                : 'border rounded-xl max-w-[1440px] max-h-[94vh]'
+            }`}
+          >
+            <div
+              onDoubleClick={() =>
+                setQuickPopupWindowMode((m) => (m === 'maximized' ? 'normal' : 'maximized'))
+              }
+              title="Double-click header to Maximize / Restore"
+              className="px-4 py-2.5 bg-gradient-to-r from-indigo-900 via-slate-900 to-blue-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0 select-none"
+            >
+              <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <span className="inline-flex items-center gap-1.5 text-sm font-bold whitespace-nowrap">
+                  <Layers className="w-4 h-4 text-indigo-300" />
+                  Quick Input Popup Window
+                </span>
+                <span className="px-2 py-0.5 rounded bg-white/15 text-[11px] font-medium text-indigo-100 whitespace-nowrap">
+                  Saare Functions Enabled
+                </span>
+                {vehicleNo.trim() && (
+                  <span className="px-2 py-0.5 rounded bg-emerald-500/25 border border-emerald-400/40 text-[11px] font-mono-num font-bold text-emerald-100 whitespace-nowrap">
+                    {vehicleNo.trim()}
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                <span className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 text-slate-200">
+                  <kbd className="px-1 bg-black/30 rounded font-mono-num">Ctrl+Enter</kbd>
+                  <span>= Create &amp; Close</span>
+                </span>
+                <span className="hidden lg:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 text-slate-200">
+                  <kbd className="px-1 bg-black/30 rounded font-mono-num">Alt+⇧+⌫</kbd>
+                  <span>= Clear &amp; Re-open</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleClearQuickInput({ reopenPopup: true, focusTarget: 'focus-vehicle' })
+                  }
+                  title="Sabhi fields clear karein aur next Gaadi ke liye popup ready rakhein [Alt+Shift+Backspace]"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-white/15 hover:bg-white/25 text-white font-semibold transition-colors whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Clear</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setQuickPopupWindowMode('minimized')}
+                  title="Popup Minimize karein (niche floating bar me chhota ho jayega taaki piche sheet dekh sakein)"
+                  aria-label="Minimize Quick Input Popup"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-white font-semibold transition-colors whitespace-nowrap"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Min</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setQuickPopupWindowMode((m) => (m === 'maximized' ? 'normal' : 'maximized'))
+                  }
+                  title={
+                    quickPopupWindowMode === 'maximized'
+                      ? 'Normal Size me wapas layein (Restore)'
+                      : 'Fullscreen Maximize karein'
+                  }
+                  aria-label={
+                    quickPopupWindowMode === 'maximized'
+                      ? 'Restore Quick Input Popup Size'
+                      : 'Maximize Quick Input Popup'
+                  }
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-white font-semibold transition-colors whitespace-nowrap"
+                >
+                  {quickPopupWindowMode === 'maximized' ? (
+                    <>
+                      <Minimize2 className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Normal</span>
+                    </>
+                  ) : (
+                    <>
+                      <Maximize2 className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Max</span>
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowQuickInputPopup(false)}
+                  title="Popup band karein (Esc) — Clear dabane par phir khulega"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-700 text-white font-semibold transition-colors whitespace-nowrap"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Close</span>
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto p-3 sm:p-4">
+              <QuickInputView {...quickInputViewProps} isPopupMode />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Toast Notification Stack */}
       {toasts.length > 0 && (

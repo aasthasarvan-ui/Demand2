@@ -22,17 +22,22 @@ import {
   PartialMaterialRow,
   PartialMaterialSummary,
   PartyRouteMasterEntry,
+  PersistedSapBillingRecoSnapshot,
   ProductTallyRow,
   RemainingBalanceRow,
   RouteMaterialSummary,
   RouteOverviewSummary,
   RoutePlanLine,
   RowWiseDemandLine,
+  SapBillingDateBucket,
+  SapBillingDateDemandRow,
   SapBillingExcelLine,
+  SapBillingReconcileResult,
   SapPunchLine,
   SheetTabId,
   VehicleDirectoryEntry,
   VehicleSummaryRow,
+  WorkspaceOpsConfig,
 } from '../types/demand';
 import { getDemandColorHexTheme, SHEET_TAB_ARGB } from './colorEngine';
 import { generateDemandDownloadQr } from './demandQr';
@@ -73,19 +78,58 @@ import {
   parseUnitWeightKg,
   summarizeRowPlants,
 } from './demandEngine';
+import {
+  buildMonthlyMisSummary,
+  buildTransporterFreightLedger,
+  computeOrderAgingDays,
+} from './opsEngine';
+import {
+  buildDefaultDetailedMisFilter,
+  buildDetailedMisAndFullReco,
+} from './detailedMisEngine';
+import {
+  buildSyncedPartyMasterEntries,
+  buildSyncedVehicleDirectoryEntries,
+} from './partyVehicleCatalog';
 
 const THIN_BORDER: Partial<ExcelJS.Borders> = {
-  top: { style: 'thin', color: { argb: 'FF475569' } },
-  left: { style: 'thin', color: { argb: 'FF475569' } },
-  bottom: { style: 'thin', color: { argb: 'FF475569' } },
-  right: { style: 'thin', color: { argb: 'FF475569' } },
+  top: { style: 'thin', color: { argb: 'FFD4D4D4' } },
+  left: { style: 'thin', color: { argb: 'FFD4D4D4' } },
+  bottom: { style: 'thin', color: { argb: 'FFD4D4D4' } },
+  right: { style: 'thin', color: { argb: 'FFD4D4D4' } },
 };
 
-const NAVY_HEADER_FILL: ExcelJS.Fill = {
+const EXCEL_EMERALD_FILL: ExcelJS.Fill = {
   type: 'pattern',
   pattern: 'solid',
-  fgColor: { argb: 'FF1F4E78' },
+  fgColor: { argb: 'FF217346' },
 };
+
+const EXCEL_DARK_EMERALD_FILL: ExcelJS.Fill = {
+  type: 'pattern',
+  pattern: 'solid',
+  fgColor: { argb: 'FF145331' },
+};
+
+const EXCEL_MINT_FILL: ExcelJS.Fill = {
+  type: 'pattern',
+  pattern: 'solid',
+  fgColor: { argb: 'FFD9EADF' },
+};
+
+const EXCEL_SOFT_MINT_FILL: ExcelJS.Fill = {
+  type: 'pattern',
+  pattern: 'solid',
+  fgColor: { argb: 'FFEAF4EE' },
+};
+
+const EXCEL_RIBBON_BG_FILL: ExcelJS.Fill = {
+  type: 'pattern',
+  pattern: 'solid',
+  fgColor: { argb: 'FFF3F2F1' },
+};
+
+const NAVY_HEADER_FILL: ExcelJS.Fill = EXCEL_DARK_EMERALD_FILL;
 
 const AMBER_FILL: ExcelJS.Fill = {
   type: 'pattern',
@@ -1138,172 +1182,942 @@ function addQuickInputSheet(
   wb: ExcelJS.Workbook,
   cleanedData: CleanedOrderRow[],
   archive: ArchiveRecord[],
-  quickInput?: { vehicleNo: string; rawParties: string; routeFilter: string }
+  quickInput?: {
+    vehicleNo: string;
+    rawParties: string;
+    routeFilter: string;
+    freightRate?: number;
+    freightMode?: string;
+    transporter?: string;
+    channel?: string;
+    posCode?: string;
+  },
+  extraStats?: {
+    totalReadyFg: number;
+    totalProdGap: number;
+    totalFreightPayable: number;
+    currentMatrix?: DemandMatrixData | null;
+    bagWeightKg?: number;
+  }
 ) {
   const ws = wb.addWorksheet('Quick_Input');
-  const labels = ['Gaadi Number:', 'Parties (Typed Order):', 'Route (Optional):'];
-  const values = [
-    quickInput?.vehicleNo || '',
-    quickInput?.rawParties || '',
-    quickInput?.routeFilter || '',
-  ];
+  const bagKg = extraStats?.bagWeightKg || 50;
 
-  labels.forEach((lbl, idx) => {
-    const row = ws.getRow(idx + 1);
-    const labelCell = row.getCell(1);
-    const valCell = row.getCell(2);
-    labelCell.value = lbl;
-    labelCell.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF0F172A' } };
-    labelCell.fill = solidFill('FFD9E1F2');
-    labelCell.border = THIN_BORDER;
-    labelCell.alignment = { horizontal: 'left', vertical: 'middle' };
-
-    valCell.value = values[idx];
-    valCell.font = { name: 'Calibri', size: 11, color: { argb: 'FF0F172A' } };
-    valCell.fill = solidFill('FFFFFCDC');
-    valCell.border = THIN_BORDER;
-    valCell.alignment = { wrapText: true, vertical: 'middle' };
-    valCell.numFmt = '@';
-  });
-
-  // Live Dashboard KPI Box (A5:B9 — mirrors GaadiDispatch Web App KPI strip)
   const totalSapOpen = cleanedData.reduce((sum, r) => sum + (Number(r.openQuantity) || 0), 0);
   const totalArchivedQty = archive.reduce((sum, r) => sum + (Number(r.qty) || 0), 0);
+  const remainingUnplanned = Math.max(0, totalSapOpen - totalArchivedQty);
 
-  ws.mergeCells('A5:B5');
-  const kpiHdr = ws.getCell('A5');
-  kpiHdr.value = 'LIVE DISPATCH SUMMARY';
-  kpiHdr.fill = NAVY_HEADER_FILL;
-  kpiHdr.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
-  kpiHdr.alignment = { horizontal: 'center', vertical: 'middle' };
-  kpiHdr.border = THIN_BORDER;
-  ws.getCell('B5').border = THIN_BORDER;
+  const CANVAS_BG = solidFill('FFF8FAFC');
+  const SIDEBAR_BG = solidFill('FF0F172A');
+  const SIDEBAR_ITEM_BG = solidFill('FF1E293B');
+  const CARD_BORDER_ARG = 'FFCBD5E1';
 
-  const kpiRows: Array<{ label: string; formula: string; result: number }> = [
+  // Paint workspace canvas (#F8FAFC) + Dark Navy Sidebar (A1:B40) so sheet never looks like a raw grid
+  for (let r = 1; r <= 42; r++) {
+    for (let c = 1; c <= 20; c++) {
+      ws.getCell(r, c).fill = c <= 2 ? SIDEBAR_BG : CANVAS_BG;
+    }
+  }
+
+  // Build preview lines for Right Card (L5:R...) ahead so Row 3 & Row 6 totals match cleanly
+  const previewLines: Array<{
+    drCode: string;
+    partyName: string;
+    route: string;
+    materialCode: string;
+    productDescription: string;
+    qty: number;
+  }> = [];
+
+  if (extraStats?.currentMatrix && extraStats.currentMatrix.rows.length > 0) {
+    extraStats.currentMatrix.rows.forEach((row) => {
+      extraStats.currentMatrix!.products.forEach((prod) => {
+        const q = Number(row.quantities[prod.key]) || 0;
+        if (q > 0) {
+          previewLines.push({
+            drCode: row.drCode,
+            partyName: row.partyName,
+            route: row.route,
+            materialCode: prod.materialCode || prod.key,
+            productDescription: prod.productDescription || prod.key,
+            qty: q,
+          });
+        }
+      });
+    });
+  } else {
+    const rtFilter = (quickInput?.routeFilter || '').trim().toUpperCase();
+    const rawTokens = (quickInput?.rawParties || '')
+      .toUpperCase()
+      .split(/[\s,;/]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    cleanedData
+      .filter((r) => {
+        if ((Number(r.openQuantity) || 0) <= 0) return false;
+        if (rawTokens.length > 0) {
+          const hay = `${r.drCode} ${r.salesOrder} ${r.partyName} ${r.posCode || ''}`.toUpperCase();
+          return rawTokens.some((t) => hay.includes(t));
+        }
+        if (rtFilter && rtFilter !== 'ALL') {
+          return (r.route || '').toUpperCase().includes(rtFilter);
+        }
+        return true;
+      })
+      .slice(0, 40)
+      .forEach((r) => {
+        previewLines.push({
+          drCode: r.drCode,
+          partyName: r.partyName,
+          route: r.route || '-',
+          materialCode: r.productCode,
+          productDescription: r.productDescription || r.productCode,
+          qty: Number(r.openQuantity) || 0,
+        });
+      });
+  }
+
+  // ---------------------------------------------------------------------------
+  // LEFT DARK NAVY SIDEBAR (A1:B30) — Standard App View Navigation Rail
+  // ---------------------------------------------------------------------------
+  ws.mergeCells('A1:B1');
+  const brandCell = ws.getCell('A1');
+  brandCell.value = 'PNPL   |   DISPATCH OS';
+  brandCell.fill = SIDEBAR_BG;
+  brandCell.font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+  brandCell.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+
+  const sidebarItems: Array<{ row: number; label: string; bg?: string; fg?: string }> = [
+    { row: 3, label: 'Quick Search / Run' },
+    { row: 5, label: 'VL06O Reco & Audit', bg: 'FF3B0764', fg: 'FFE9D5FF' },
+    { row: 6, label: 'Apply All & Sync Live', bg: 'FF064E3B', fg: 'FF6EE7B7' },
+    { row: 7, label: 'Archive Backups' },
+    { row: 8, label: 'Pending & Prod Plan' },
+    { row: 9, label: 'Route & FG Plan' },
+    { row: 10, label: 'Freight & MIS Ledger' },
+    { row: 11, label: 'Row-Wise Demand Sheet' },
+    { row: 12, label: 'Demand View Matrix' },
+    { row: 13, label: 'SAP Punch Sheet' },
+    { row: 14, label: 'EOD Daily Summary' },
+    { row: 15, label: 'Excel View Mode', bg: 'FF065F46', fg: 'FFA7F3D0' },
+    { row: 16, label: 'Start New Day', bg: 'FF450A0A', fg: 'FFFCA5A5' },
+  ];
+  sidebarItems.forEach((item) => {
+    ws.mergeCells(item.row, 1, item.row, 2);
+    const cell = ws.getCell(item.row, 1);
+    cell.value = `  ${item.label}`;
+    cell.fill = item.bg ? solidFill(item.bg) : SIDEBAR_ITEM_BG;
+    cell.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: item.fg || 'FFCBD5E1' } };
+    cell.alignment = { horizontal: 'left', vertical: 'middle' };
+  });
+
+  // Hidden View Mode State Cell (A30: "STANDARD" vs "EXCEL")
+  const modeCell = ws.getCell('A30');
+  modeCell.value = 'STANDARD';
+  modeCell.fill = SIDEBAR_BG;
+  modeCell.font = { name: 'Calibri', size: 8, color: { argb: 'FF0F172A' } };
+
+  // ---------------------------------------------------------------------------
+  // ROW 1 & ROW 2 (D1:R2): STANDARD APP HEADER BAR + HORIZONTAL TAB STRIP
+  // (Macro Setup_Demand_System overlays interactive shapes; [Excel View] switches to full 7-tab Emerald Ribbon)
+  // ---------------------------------------------------------------------------
+  ws.getRow(1).height = 25;
+  for (let c = 4; c <= 18; c++) {
+    const cell = ws.getRow(1).getCell(c);
+    cell.fill = solidFill('FFFFFFFF');
+    cell.border = {
+      bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    };
+  }
+  ws.mergeCells('D1:F1');
+  const breadcrumb = ws.getCell('D1');
+  breadcrumb.value = 'Operations  /  Quick Input';
+  breadcrumb.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF0F172A' } };
+  breadcrumb.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+
+  const headerPills: Array<{ col: number; label: string; bg: string; fg: string }> = [
+    { col: 8, label: 'Excel View', bg: 'FFECFDF5', fg: 'FF065F46' },
+    { col: 10, label: 'Table Flex', bg: 'FFF8FAFC', fg: 'FF334155' },
+    { col: 12, label: 'VL06O Audit', bg: 'FFFEF3C7', fg: 'FF92400E' },
+    { col: 14, label: 'Freight & MIS', bg: 'FFEEF2FF', fg: 'FF3730A3' },
+    { col: 16, label: 'Apply & Sync', bg: 'FFECFDF5', fg: 'FF065F46' },
+    { col: 18, label: 'Import Pending', bg: 'FF2563EB', fg: 'FFFFFFFF' },
+  ];
+  headerPills.forEach((p) => {
+    const c = ws.getRow(1).getCell(p.col);
+    c.value = p.label;
+    c.fill = solidFill(p.bg);
+    c.font = { name: 'Calibri', size: 9, bold: true, color: { argb: p.fg } };
+    c.alignment = { horizontal: 'center', vertical: 'middle' };
+  });
+
+  ws.getRow(2).height = 26;
+  for (let c = 4; c <= 18; c++) {
+    const cell = ws.getRow(2).getCell(c);
+    cell.fill = solidFill('FFFFFFFF');
+    cell.border = {
+      bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    };
+  }
+  const appTabs: Array<{ col: number; label: string; active?: boolean }> = [
+    { col: 4, label: 'ALL TABS' },
+    { col: 5, label: 'Quick Input', active: true },
+    { col: 6, label: 'Route Plan' },
+    { col: 7, label: 'FG & Ops' },
+    { col: 8, label: 'Demand View' },
+    { col: 10, label: '360 Reco' },
+    { col: 12, label: 'Row-Wise' },
+    { col: 14, label: 'Prod Plan' },
+    { col: 16, label: 'SAP Punch' },
+    { col: 17, label: 'Freight Ledger' },
+    { col: 18, label: 'Pending Data' },
+  ];
+  appTabs.forEach((t) => {
+    const c = ws.getRow(2).getCell(t.col);
+    c.value = t.label;
+    c.fill = t.active ? solidFill('FFEFF6FF') : solidFill('FFFFFFFF');
+    c.font = {
+      name: 'Calibri',
+      size: 9.5,
+      bold: Boolean(t.active),
+      color: { argb: t.active ? 'FF2563EB' : 'FF475569' },
+    };
+    c.alignment = { horizontal: 'center', vertical: 'middle' };
+  });
+
+  // ---------------------------------------------------------------------------
+  // ROW 3 (D3:R3): LIVE WORKBOOK KPI & VIEW INDICATOR STRIP
+  // ---------------------------------------------------------------------------
+  ws.getRow(3).height = 22;
+  ws.mergeCells('D3:E3');
+  const r3Title = ws.getCell('D3');
+  r3Title.value = 'Quick Input  |  Live Workbook';
+  r3Title.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF3730A3' } };
+  r3Title.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+
+  const ribbonCells: Array<[number, ExcelJS.CellValue, string | null, string]> = [
+    [6, 'SAP Open:', null, 'FF475563'],
+    [
+      7,
+      {
+        formula: 'IFERROR(SUM(INDEX(Cleaned_Data!$A:$CZ,0,MATCH("Open Quantity",Cleaned_Data!$1:$1,0))),0)',
+        result: totalSapOpen,
+      },
+      '#,##0',
+      'FF0F172A',
+    ],
+    [8, 'Planned:', null, 'FF475563'],
+    [9, { formula: 'IFERROR(SUM(Demand_Archive!K:K),0)', result: totalArchivedQty }, '#,##0', 'FF065F46'],
+    [10, { formula: 'MAX(0,G3-I3)', result: remainingUnplanned }, '"Rem: "#,##0', 'FF0F766E'],
+    [12, 'FG:', null, 'FF475563'],
+    [13, { formula: 'IFERROR(SUM(FG_Stock_Master!C2:C500),0)', result: extraStats?.totalReadyFg ?? 0 }, '#,##0', 'FF065F46'],
+    [14, 'Prod Gap:', null, 'FF475563'],
+    [
+      15,
+      {
+        formula:
+          'IFERROR(SUMIFS(Order_Production_Plan!J3:J500,Order_Production_Plan!A3:A500,"<>TOTAL",Order_Production_Plan!C3:C500,"<>TOTAL PRODUCTION PLAN"),0)',
+        result: extraStats?.totalProdGap ?? 0,
+      },
+      '#,##0',
+      'FFB45309',
+    ],
+    [16, 'Freight (Rs):', null, 'FF475563'],
+    [
+      17,
+      {
+        formula:
+          'IFERROR(SUMIF(Freight_Settlement_Ledger!A3:A1000,">0",INDEX(Freight_Settlement_Ledger!A3:AA1000,0,MATCH("Net Payable (Rs)",Freight_Settlement_Ledger!$2:$2,0))),0)',
+        result: extraStats?.totalFreightPayable ?? 0,
+      },
+      '#,##0',
+      'FF3730A3',
+    ],
+    [18, 'Standard App | Ctrl+Shift+E', null, 'FF2563EB'],
+  ];
+
+  for (let c = 4; c <= 18; c++) {
+    const cell = ws.getRow(3).getCell(c);
+    cell.fill = CANVAS_BG;
+    cell.border = {
+      bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    };
+  }
+  ribbonCells.forEach(([colIdx, val, fmt, colorArgb]) => {
+    const c = ws.getRow(3).getCell(colIdx);
+    c.value = val;
+    c.font = {
+      name: 'Calibri',
+      size: 9.5,
+      bold: colIdx === 7 || colIdx === 9 || colIdx === 10 || colIdx === 13 || colIdx === 15 || colIdx === 17 || colIdx === 18,
+      color: { argb: colorArgb },
+    };
+    c.alignment = {
+      horizontal: colIdx === 18 ? 'center' : colIdx === 6 || colIdx === 8 || colIdx === 12 || colIdx === 14 || colIdx === 16 ? 'right' : 'left',
+      vertical: 'middle',
+    };
+    if (fmt) c.numFmt = fmt;
+  });
+
+  // Row 4: Crisp breathing gap
+  ws.getRow(4).height = 8;
+
+  // ---------------------------------------------------------------------------
+  // LEFT WHITE CARD (D5:J24): QUICK INPUT — TYPED SEQUENCE DEMAND
+  // ---------------------------------------------------------------------------
+  ws.mergeCells('D5:J5');
+  const leftBanner = ws.getCell('D5');
+  leftBanner.value = 'Quick Input - Typed Sequence Demand';
+  leftBanner.fill = solidFill('FFFFFFFF');
+  leftBanner.font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FF0F172A' } };
+  leftBanner.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+  for (let c = 4; c <= 10; c++) {
+    ws.getCell(5, c).border = {
+      top: { style: 'thin', color: { argb: CARD_BORDER_ARG } },
+      left: c === 4 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : undefined,
+      right: c === 10 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : undefined,
+    };
+  }
+
+  // Rows 6..10: White Action Deck Area (VBA Setup_Demand_System overlays 25 colorful app-style Shape pills here!)
+  for (let r = 6; r <= 10; r++) {
+    ws.getRow(r).height = 25;
+    for (let c = 4; c <= 10; c++) {
+      const cell = ws.getCell(r, c);
+      cell.fill = solidFill('FFFFFFFF');
+      cell.border = {
+        left: c === 4 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : undefined,
+        right: c === 10 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : undefined,
+      };
+    }
+  }
+  ws.mergeCells('D7:J8');
+  const deckNote = ws.getCell('D7');
+  deckNote.value =
+    'APP ACTION BUTTONS (D6:J10) — .xlsm mein kholne ya LAUNCH_EXCEL_SOFTWARE.bat / Alt+F8 -> Setup_Demand_System chalane par yahan 25 App Buttons + Standard/Excel View Switcher live ho jayenge.';
+  deckNote.fill = solidFill('FFEEF2FF');
+  deckNote.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF3730A3' } };
+  deckNote.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+
+  // Row 11: Live Demand Summary Bar inside card
+  ws.mergeCells('D11:E11');
+  ws.getCell('D11').value = 'Live Demand Total:';
+  ws.getCell('D11').font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF0F172A' } };
+  ws.getCell('D11').alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+
+  ws.mergeCells('F11:G11');
+  ws.getCell('F11').value = { formula: 'IFERROR(SUM(Demand_Archive!K:K),0)', result: totalArchivedQty };
+  ws.getCell('F11').numFmt = '"Planned: "#,##0" Bags"';
+  ws.getCell('F11').font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF0F172A' } };
+  ws.getCell('F11').alignment = { horizontal: 'left', vertical: 'middle' };
+
+  ws.mergeCells('H11:I11');
+  ws.getCell('H11').value = {
+    formula: `IFERROR(ROUND(SUM(Demand_Archive!K:K)*${bagKg}/1000,2),0)`,
+    result: Number(((totalArchivedQty * bagKg) / 1000).toFixed(2)),
+  };
+  ws.getCell('H11').numFmt = '"Load: "0.00" MT"';
+  ws.getCell('H11').font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF0F172A' } };
+  ws.getCell('H11').alignment = { horizontal: 'left', vertical: 'middle' };
+
+  ws.getCell('J11').value = {
+    formula: 'IFERROR(MAX(0,COUNTA(Cleaned_Data!A:A)-1),0)',
+    result: cleanedData.length,
+  };
+  ws.getCell('J11').numFmt = '#,##0" Open"';
+  ws.getCell('J11').font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF059669' } };
+  ws.getCell('J11').alignment = { horizontal: 'right', vertical: 'middle' };
+  for (let c = 4; c <= 10; c++) {
+    const cell = ws.getCell(11, c);
+    cell.fill = CANVAS_BG;
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      bottom: { style: 'thin', color: { argb: 'FFD1D5DB' } },
+      left: c === 4 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : undefined,
+      right: c === 10 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : undefined,
+    };
+  }
+
+  // Row 12: Form Table Header (# | Sheet Field | Active Entry Cell & Smart Helpers | Cell / Key)
+  ws.getCell('D12').value = '#';
+  ws.getCell('E12').value = 'Sheet Field';
+  ws.mergeCells('F12:I12');
+  ws.getCell('F12').value = 'Active Entry Cell & Smart Helpers';
+  ws.getCell('J12').value = 'Cell / Key';
+  for (let c = 4; c <= 10; c++) {
+    const cell = ws.getCell(12, c);
+    cell.fill = solidFill('FFF1F5F9');
+    cell.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF334155' } };
+    cell.alignment = { horizontal: c === 4 || c === 10 ? 'center' : 'left', vertical: 'middle' };
+    cell.border = {
+      top: { style: 'thin', color: { argb: CARD_BORDER_ARG } },
+      bottom: { style: 'thin', color: { argb: CARD_BORDER_ARG } },
+      left: c === 4 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      right: c === 10 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    };
+  }
+
+  // Rows 13..18: Active Entry Grid (F13 = Gaadi No, F14 = Parties/DR Order, F15 = Route Filter)
+  const formRows: Array<{
+    rowIdx: number;
+    sr: number;
+    field: string;
+    value: ExcelJS.CellValue;
+    keyHint: string;
+    height: number;
+    highlight?: boolean;
+    readOnly?: boolean;
+  }> = [
     {
-      label: 'SAP Open Qty (Cleaned_Data):',
-      formula: 'IFERROR(SUM(Cleaned_Data!H:H),0)',
-      result: totalSapOpen,
+      rowIdx: 13,
+      sr: 1,
+      field: 'GAADI NO',
+      value: quickInput?.vehicleNo || '',
+      keyHint: 'F13 · Enter',
+      height: 27,
+      highlight: true,
     },
     {
-      label: 'Archived Planned Qty:',
-      formula: 'IFERROR(SUM(Demand_Archive!K:K),0)',
-      result: totalArchivedQty,
+      rowIdx: 14,
+      sr: 2,
+      field: 'PARTIES / DR ORDER',
+      value: quickInput?.rawParties || '',
+      keyHint: 'F14 · Space/Comma',
+      height: 44,
+      highlight: true,
     },
     {
-      label: 'Archived Material Lines:',
-      formula: 'IFERROR(MAX(0,COUNTA(Demand_Archive!A:A)-1),0)',
-      result: archive.length,
+      rowIdx: 15,
+      sr: 3,
+      field: 'ROUTE FILTER',
+      value: quickInput?.routeFilter || '',
+      keyHint: 'F15 · Optional',
+      height: 23,
     },
     {
-      label: 'Pending Order Lines:',
-      formula: 'IFERROR(MAX(0,COUNTA(Cleaned_Data!A:A)-1),0)',
-      result: cleanedData.length,
+      rowIdx: 16,
+      sr: 4,
+      field: 'DISPATCH CHANNEL',
+      value: quickInput?.channel || 'STANDARD',
+      keyHint: 'F16 · Std/POS/OM',
+      height: 22,
+    },
+    {
+      rowIdx: 17,
+      sr: 5,
+      field: 'POS CODE / FREIGHT',
+      value: quickInput?.posCode || (quickInput?.freightRate ? String(quickInput.freightRate) : ''),
+      keyHint: 'F17 · POS / Rs',
+      height: 22,
+    },
+    {
+      rowIdx: 18,
+      sr: 6,
+      field: 'TRANSPORTER (AUTO)',
+      value: {
+        formula: 'IFERROR(INDEX(Vehicle_Master!C:C,MATCH(F13,Vehicle_Master!B:B,0)),"")',
+        result: quickInput?.transporter || '',
+      },
+      keyHint: 'F18 · Auto',
+      height: 22,
+      readOnly: true,
     },
   ];
 
-  kpiRows.forEach((item, idx) => {
-    const rNum = 6 + idx;
-    const cLabel = ws.getCell(rNum, 1);
-    const cVal = ws.getCell(rNum, 2);
-    cLabel.value = item.label;
-    cLabel.fill = solidFill('FFF1F5F9');
-    cLabel.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
-    cLabel.border = THIN_BORDER;
-    cLabel.alignment = { horizontal: 'left', vertical: 'middle' };
+  formRows.forEach((item) => {
+    const r = item.rowIdx;
+    ws.getRow(r).height = item.height;
 
-    cVal.value = { formula: item.formula, result: item.result };
-    cVal.numFmt = '#,##0';
-    cVal.fill = solidFill('FFFFFFFF');
-    cVal.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FF1D4ED8' } };
-    cVal.border = THIN_BORDER;
-    cVal.alignment = { horizontal: 'right', vertical: 'middle' };
+    const cSr = ws.getCell(r, 4);
+    cSr.value = item.sr;
+    cSr.fill = CANVAS_BG;
+    cSr.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF64748B' } };
+    cSr.alignment = { horizontal: 'center', vertical: 'middle' };
+
+    const cLbl = ws.getCell(r, 5);
+    cLbl.value = item.field;
+    cLbl.fill = item.highlight ? solidFill('FFEEF2FF') : CANVAS_BG;
+    cLbl.font = {
+      name: 'Calibri',
+      size: 10,
+      bold: true,
+      color: { argb: item.highlight ? 'FF3730A3' : 'FF1E293B' },
+    };
+    cLbl.alignment = { horizontal: 'left', vertical: 'middle' };
+
+    ws.mergeCells(r, 6, r, 9);
+    const cInp = ws.getCell(r, 6);
+    cInp.value = item.value;
+    cInp.numFmt = '@';
+    cInp.fill = item.readOnly ? solidFill('FFF1F5F9') : solidFill('FFFFFFFF');
+    cInp.font = {
+      name: 'Calibri',
+      size: 10.5,
+      bold: Boolean(item.highlight),
+      color: { argb: 'FF0F172A' },
+    };
+    cInp.alignment = { horizontal: 'left', vertical: 'middle', wrapText: true };
+
+    const cKey = ws.getCell(r, 10);
+    cKey.value = item.keyHint;
+    cKey.fill = CANVAS_BG;
+    cKey.font = { name: 'Consolas', size: 8.5, color: { argb: 'FF475569' } };
+    cKey.alignment = { horizontal: 'center', vertical: 'middle' };
+
+    for (let c = 4; c <= 10; c++) {
+      const cell = ws.getCell(r, c);
+      const isInpBox = c >= 6 && c <= 9 && item.highlight;
+      cell.border = {
+        top: isInpBox ? { style: 'medium', color: { argb: 'FF6366F1' } } : { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        bottom: isInpBox
+          ? { style: 'medium', color: { argb: 'FF6366F1' } }
+          : r === 18
+          ? { style: 'thin', color: { argb: CARD_BORDER_ARG } }
+          : { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        left:
+          c === 4
+            ? { style: 'thin', color: { argb: CARD_BORDER_ARG } }
+            : isInpBox && c === 6
+            ? { style: 'medium', color: { argb: 'FF6366F1' } }
+            : { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        right:
+          c === 10
+            ? { style: 'thin', color: { argb: CARD_BORDER_ARG } }
+            : isInpBox && c === 9
+            ? { style: 'medium', color: { argb: 'FF6366F1' } }
+            : { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      };
+    }
   });
 
-  // Quick Macro Activation Note (A11:B12)
-  ws.mergeCells('A11:B12');
-  const noteCell = ws.getCell('A11');
-  noteCell.value =
-    'CLICKABLE MACROS SETUP: Open VBA_Macro_Setup tab -> Import the 4 .bas modules (Mod1..Mod4) or Paste Mod 1..4 -> Run Setup_Demand_System (Alt+F8) to activate all 20 clickable buttons in Columns D-E & G-H.';
-  noteCell.fill = solidFill('FFEFF6FF');
-  noteCell.font = { name: 'Calibri', size: 9.5, italic: true, color: { argb: 'FF1E3A8A' } };
-  noteCell.alignment = { wrapText: true, vertical: 'middle', horizontal: 'left' };
-  noteCell.border = THIN_BORDER;
-  ws.getCell('B11').border = THIN_BORDER;
-  ws.getCell('A12').border = THIN_BORDER;
-  ws.getCell('B12').border = THIN_BORDER;
+  // Row 19: Breathing space
+  ws.getRow(19).height = 8;
 
-  // 20 Command Slots (D1:E12 & G1:H8 — exact slots where Setup_Demand_System places buttons)
-  const coreButtons = [
-    ['1. Generate Demand', 'Run_Demand_In_Typed_Sequence'],
-    ['2. Save Edited Demand', 'Save_Current_Demand_Record'],
-    ['3. Preview Saved Demand', 'Preview_Saved_Demand'],
-    ['4. SAP Punch List', 'Export_SAP_Punch_List'],
-    ['5. Backup Archive', 'Backup_Demand_Archive'],
-    ['6. Deduct Archived Qty', 'Deduct_Archived_From_Cleaned'],
-    ['7. Delete Demand & Sync', 'Delete_Demand_And_Sync'],
-    ['8. Daily Summary & Clear', 'Daily_Summary_And_Clear'],
-    ['9. Mark SAP OBD / Punched', 'Mark_SAP_OBD_Punched'],
-    ['10. Remaining Balance', 'Check_Remaining_Open_Balance'],
-    ['11. Import Pending File', 'Import_Pending_Order_File'],
-    ['12. Apply All & Sync Everything', 'Apply_All_Logic_And_Sync_Everything'],
+  // Rows 20..24: Compact 2-Column Live KPI Formula Dashboard Card (D20:J24)
+  ws.mergeCells('D20:J20');
+  const kpiHdr = ws.getCell('D20');
+  kpiHdr.value = 'LIVE DISPATCH & PRODUCTION FORMULA DASHBOARD';
+  kpiHdr.fill = solidFill('FF1E293B');
+  kpiHdr.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+  kpiHdr.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+  ws.getRow(20).height = 22;
+
+  const kpiPairs: Array<{
+    rowIdx: number;
+    leftLbl: string;
+    leftFormula: string;
+    leftRes: number;
+    rightLbl: string;
+    rightFormula: string;
+    rightRes: number;
+  }> = [
+    {
+      rowIdx: 21,
+      leftLbl: 'SAP Open Qty',
+      leftFormula: 'IFERROR(SUM(INDEX(Cleaned_Data!$A:$CZ,0,MATCH("Open Quantity",Cleaned_Data!$1:$1,0))),0)',
+      leftRes: totalSapOpen,
+      rightLbl: 'Ready FG Stock',
+      rightFormula: 'IFERROR(SUM(FG_Stock_Master!C2:C500),0)',
+      rightRes: extraStats?.totalReadyFg ?? 0,
+    },
+    {
+      rowIdx: 22,
+      leftLbl: 'Archived Planned',
+      leftFormula: 'IFERROR(SUM(Demand_Archive!K:K),0)',
+      leftRes: totalArchivedQty,
+      rightLbl: 'Net Prod Gap',
+      rightFormula:
+        'IFERROR(SUMIFS(Order_Production_Plan!J3:J500,Order_Production_Plan!A3:A500,"<>TOTAL",Order_Production_Plan!C3:C500,"<>TOTAL PRODUCTION PLAN"),0)',
+      rightRes: extraStats?.totalProdGap ?? 0,
+    },
+    {
+      rowIdx: 23,
+      leftLbl: 'Unplanned Balance',
+      leftFormula: 'MAX(0,F21-F22)',
+      leftRes: remainingUnplanned,
+      rightLbl: 'Net Freight (Rs)',
+      rightFormula:
+        'IFERROR(SUMIF(Freight_Settlement_Ledger!A3:A1000,">0",INDEX(Freight_Settlement_Ledger!A3:AA1000,0,MATCH("Net Payable (Rs)",Freight_Settlement_Ledger!$2:$2,0))),0)',
+      rightRes: extraStats?.totalFreightPayable ?? 0,
+    },
+    {
+      rowIdx: 24,
+      leftLbl: 'Pending Order Lines',
+      leftFormula: 'IFERROR(MAX(0,COUNTA(Cleaned_Data!A:A)-1),0)',
+      leftRes: cleanedData.length,
+      rightLbl: 'Archived Lines',
+      rightFormula: 'IFERROR(MAX(0,COUNTA(Demand_Archive!A:A)-1),0)',
+      rightRes: archive.length,
+    },
   ];
 
-  coreButtons.forEach(([label, macro], idx) => {
-    const r = idx + 1;
-    const c1 = ws.getCell(r, 4);
-    const c2 = ws.getCell(r, 5);
-    c1.value = label;
-    c2.value = macro;
-    c1.fill = solidFill('FFE2E8F0');
-    c1.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
-    c1.border = THIN_BORDER;
-    c1.alignment = { horizontal: 'left', vertical: 'middle' };
-    c2.fill = solidFill('FFF8FAFC');
-    c2.font = { name: 'Consolas', size: 9, color: { argb: 'FF475569' } };
-    c2.border = THIN_BORDER;
-    c2.alignment = { horizontal: 'left', vertical: 'middle' };
+  kpiPairs.forEach((kp) => {
+    const r = kp.rowIdx;
+    ws.getRow(r).height = 22;
+    ws.mergeCells(r, 4, r, 5);
+    ws.getCell(r, 4).value = kp.leftLbl;
+    ws.getCell(r, 4).fill = solidFill('FFF1F5F9');
+    ws.getCell(r, 4).font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF334155' } };
+    ws.getCell(r, 4).alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+
+    ws.mergeCells(r, 6, r, 7);
+    ws.getCell(r, 6).value = { formula: kp.leftFormula, result: kp.leftRes };
+    ws.getCell(r, 6).fill = solidFill('FFFFFFFF');
+    ws.getCell(r, 6).font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+    ws.getCell(r, 6).numFmt = '#,##0';
+    ws.getCell(r, 6).alignment = { horizontal: 'right', vertical: 'middle' };
+
+    ws.mergeCells(r, 8, r, 9);
+    ws.getCell(r, 8).value = kp.rightLbl;
+    ws.getCell(r, 8).fill = solidFill('FFF1F5F9');
+    ws.getCell(r, 8).font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF334155' } };
+    ws.getCell(r, 8).alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+
+    ws.getCell(r, 10).value = { formula: kp.rightFormula, result: kp.rightRes };
+    ws.getCell(r, 10).fill = solidFill('FFFFFFFF');
+    ws.getCell(r, 10).font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF0F172A' } };
+    ws.getCell(r, 10).numFmt = '#,##0';
+    ws.getCell(r, 10).alignment = { horizontal: 'right', vertical: 'middle' };
+
+    for (let c = 4; c <= 10; c++) {
+      ws.getCell(r, c).border = {
+        top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        bottom: r === 24 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        left: c === 4 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        right: c === 10 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      };
+    }
   });
 
-  const extraButtons = [
-    ['13. Row-Wise Demand Sheet', 'Build_Row_Wise_Demand_Sheet'],
-    ['14. Add Party to Active Truck', 'Add_Party_To_Current_Demand'],
-    ['15. Change Gaadi No & Sync', 'Change_Vehicle_No_Current_Demand'],
-    ['16. Delete Selected Row / Col', 'Delete_Selected_Row_Or_Column_And_Sync'],
-    ['17. Split Selected Rows to Truck', 'Split_Selected_Rows_To_New_Truck'],
-    ['18. Start New Day (Backup & Clear)', 'Start_New_Day_With_Auto_Backup'],
-    ['19. Manual / POS / Open Market Add', 'Add_Manual_Demand_Line'],
-    ['20. Route-Wise FG Plan & Sheets', 'Build_Route_Wise_FG_Plans'],
+  // ---------------------------------------------------------------------------
+  // RIGHT WHITE CARD (L5:R...): PRE-DEMAND AGENCY & SKU TABLE
+  // ---------------------------------------------------------------------------
+  ws.mergeCells('L5:R5');
+  const preHdr = ws.getCell('L5');
+  preHdr.value = 'Pre-Demand Agency & SKU Table — Live Workbook Preview';
+  preHdr.fill = solidFill('FFFFFFFF');
+  preHdr.font = { name: 'Calibri', size: 11.5, bold: true, color: { argb: 'FF0F172A' } };
+  preHdr.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+  for (let c = 12; c <= 18; c++) {
+    ws.getCell(5, c).border = {
+      top: { style: 'thin', color: { argb: CARD_BORDER_ARG } },
+      left: c === 12 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : undefined,
+      right: c === 18 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : undefined,
+    };
+  }
+
+  const lastPreRow = Math.max(8, 7 + previewLines.length);
+  const r6 = ws.getRow(6);
+  r6.getCell(12).value = 'Gaadi:';
+  r6.getCell(13).value = { formula: 'IF(F13="","UNASSIGNED",F13)', result: quickInput?.vehicleNo || 'UNASSIGNED' };
+  r6.getCell(14).value = 'Preview Bags:';
+  r6.getCell(15).value = {
+    formula: `IFERROR(SUM(R8:R${lastPreRow}),0)`,
+    result: previewLines.reduce((s, x) => s + x.qty, 0),
+  };
+  r6.getCell(16).value = 'Load MT:';
+  r6.getCell(17).value = {
+    formula: `IFERROR(ROUND(O6*${bagKg}/1000,2),0)`,
+    result: Number(((previewLines.reduce((s, x) => s + x.qty, 0) * bagKg) / 1000).toFixed(2)),
+  };
+  r6.getCell(18).value = `${previewLines.length} lines`;
+  for (let c = 12; c <= 18; c++) {
+    const cell = r6.getCell(c);
+    cell.fill = CANVAS_BG;
+    cell.font = {
+      name: 'Calibri',
+      size: 9.5,
+      bold: c === 13 || c === 15 || c === 17 || c === 18,
+      color: { argb: c % 2 === 1 ? 'FF0F172A' : 'FF475569' },
+    };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      left: c === 12 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      right: c === 18 ? { style: 'thin', color: { argb: CARD_BORDER_ARG } } : { style: 'thin', color: { argb: 'FFE2E8F0' } },
+    };
+    if (c === 15) cell.numFmt = '#,##0';
+    if (c === 17) cell.numFmt = '0.00';
+  }
+
+  ['SR', 'DR Code', 'Party Name', 'Route', 'Material Code', 'Product Description', 'Qty (Bags)'].forEach(
+    (h, idx) => {
+      const c = ws.getRow(7).getCell(12 + idx);
+      c.value = h;
+      c.fill = solidFill('FFF1F5F9');
+      c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF1E293B' } };
+      c.border = THIN_BORDER;
+      c.alignment = { horizontal: idx === 0 || idx === 6 ? 'right' : 'left', vertical: 'middle' };
+    }
+  );
+
+  const DR_EXCEL_PALETTE = [
+    { fill: 'FFEFF6FF', header: 'FFDBEAFE', text: 'FF1E3A8A' }, // #1 Blue
+    { fill: 'FFECFDF5', header: 'FFD1FAE5', text: 'FF065F46' }, // #2 Emerald
+    { fill: 'FFEEF2FF', header: 'FFE0E7FF', text: 'FF3730A3' }, // #3 Indigo
+    { fill: 'FFFFFBEB', header: 'FFFEF3C7', text: 'FF92400E' }, // #4 Amber
+    { fill: 'FFFFF1F2', header: 'FFFFE4E6', text: 'FF9F1239' }, // #5 Rose
+    { fill: 'FFF0FDFA', header: 'FFCCFBF1', text: 'FF115E59' }, // #6 Teal
+    { fill: 'FFFFF7ED', header: 'FFFFEDD5', text: 'FF9A3412' }, // #7 Orange
+    { fill: 'FFF1F5F9', header: 'FFE2E8F0', text: 'FF1E293B' }, // #8 Slate
   ];
-
-  extraButtons.forEach(([label, macro], idx) => {
-    const r = idx + 1;
-    const c1 = ws.getCell(r, 7);
-    const c2 = ws.getCell(r, 8);
-    c1.value = label;
-    c2.value = macro;
-    c1.fill = solidFill(idx === 7 ? 'FFE0F2FE' : 'FFCCFBF1');
-    c1.font = { name: 'Calibri', size: 10, bold: true, color: { argb: idx === 7 ? 'FF0369A1' : 'FF115E59' } };
-    c1.border = THIN_BORDER;
-    c1.alignment = { horizontal: 'left', vertical: 'middle' };
-    c2.fill = solidFill(idx === 7 ? 'FFF0F9FF' : 'FFF0FDFA');
-    c2.font = { name: 'Consolas', size: 9, color: { argb: idx === 7 ? 'FF0284C7' : 'FF0F766E' } };
-    c2.border = THIN_BORDER;
-    c2.alignment = { horizontal: 'left', vertical: 'middle' };
+  const drGroupSeqMap = new Map<string, number>();
+  const drGroupMeta: Array<{ seqIdx: number; drCode: string; partyName: string }> = [];
+  previewLines.forEach((ln) => {
+    const k = (ln.drCode || ln.partyName || 'PARTY').trim().toUpperCase();
+    if (!drGroupSeqMap.has(k)) {
+      const seqIdx = drGroupMeta.length + 1;
+      drGroupSeqMap.set(k, seqIdx);
+      drGroupMeta.push({ seqIdx, drCode: ln.drCode, partyName: ln.partyName });
+    }
   });
 
-  applySheetLayoutAndPrint(ws, 'quick_input', 0, 22);
-  ws.getColumn(1).width = 30;
-  ws.getColumn(2).width = 48;
-  ws.getColumn(3).width = 4;
-  ws.getColumn(4).width = 32;
-  ws.getColumn(5).width = 38;
-  ws.getColumn(6).width = 4;
-  ws.getColumn(7).width = 36;
-  ws.getColumn(8).width = 42;
-  ws.getRow(2).height = 42;
-  ws.getRow(11).height = 24;
-  ws.getRow(12).height = 24;
+  previewLines.forEach((ln, idx) => {
+    const r = 8 + idx;
+    const row = ws.getRow(r);
+    if (row.height < 21) row.height = 21;
+    const grpKey = (ln.drCode || ln.partyName || 'PARTY').trim().toUpperCase();
+    const seqIdx = drGroupSeqMap.get(grpKey) || 1;
+    const pal = DR_EXCEL_PALETTE[(seqIdx - 1) % DR_EXCEL_PALETTE.length];
+    const drDisplay = `#${seqIdx} ${ln.drCode}`;
+    [idx + 1, drDisplay, ln.partyName, ln.route, ln.materialCode, ln.productDescription, ln.qty].forEach(
+      (v, ci) => {
+        const cell = row.getCell(12 + ci);
+        cell.value = v;
+        cell.fill = solidFill(ci === 1 ? pal.header : pal.fill);
+        cell.font = {
+          name: 'Calibri',
+          size: 9.5,
+          bold: ci === 1 || ci === 6,
+          color: { argb: ci === 1 ? pal.text : 'FF0F172A' },
+        };
+        cell.border = THIN_BORDER;
+        cell.alignment = { horizontal: ci === 0 || ci === 6 ? 'right' : 'left', vertical: 'middle' };
+        if (ci === 6) cell.numFmt = '#,##0';
+      }
+    );
+  });
+
+  if (previewLines.length > 0) {
+    const totR = 8 + previewLines.length;
+    const totRow = ws.getRow(totR);
+    totRow.height = 23;
+    totRow.getCell(12).value = '';
+    totRow.getCell(14).value = 'PREVIEW TOTAL';
+    totRow.getCell(18).value = {
+      formula: `SUM(R8:R${totR - 1})`,
+      result: previewLines.reduce((s, x) => s + x.qty, 0),
+    };
+    totRow.getCell(18).numFmt = '#,##0';
+    for (let c = 12; c <= 18; c++) {
+      const cell = totRow.getCell(c);
+      cell.fill = solidFill('FFEEF2FF');
+      cell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF3730A3' } };
+      cell.border = THIN_BORDER;
+      if (c === 18) cell.alignment = { horizontal: 'right', vertical: 'middle' };
+    }
+
+    // Color-coded Agency x SKU Matrix Preview directly below PREVIEW TOTAL
+    if (drGroupMeta.length > 0) {
+      const skuMap = new Map<
+        string,
+        { label: string; byGrp: Map<string, number> }
+      >();
+      previewLines.forEach((ln) => {
+        const skuKey = (ln.materialCode || ln.productDescription || 'SKU').trim().toUpperCase();
+        const grpKey = (ln.drCode || ln.partyName || 'PARTY').trim().toUpperCase();
+        if (!skuMap.has(skuKey)) {
+          skuMap.set(skuKey, {
+            label: ln.productDescription || ln.materialCode,
+            byGrp: new Map<string, number>(),
+          });
+        }
+        const entry = skuMap.get(skuKey)!;
+        entry.byGrp.set(grpKey, (entry.byGrp.get(grpKey) || 0) + ln.qty);
+      });
+
+      const matrixTitleRow = totR + 2;
+      const matrixEndCol = 12 + drGroupMeta.length + 1;
+      ws.mergeCells(matrixTitleRow, 12, matrixTitleRow, matrixEndCol);
+      const mtxBanner = ws.getCell(matrixTitleRow, 12);
+      mtxBanner.value = `Pre-Demand Agency x SKU Matrix (${skuMap.size} SKUs x ${drGroupMeta.length} Agencies)`;
+      mtxBanner.fill = solidFill('FF0F172A');
+      mtxBanner.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      mtxBanner.alignment = { horizontal: 'left', vertical: 'middle', indent: 1 };
+      ws.getRow(matrixTitleRow).height = 22;
+
+      const mtxHdrRow = matrixTitleRow + 1;
+      ws.getRow(mtxHdrRow).height = 24;
+      const skuHdrCell = ws.getCell(mtxHdrRow, 12);
+      skuHdrCell.value = 'SKU / Product';
+      skuHdrCell.fill = solidFill('FFF1F5F9');
+      skuHdrCell.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF0F172A' } };
+      skuHdrCell.border = THIN_BORDER;
+      skuHdrCell.alignment = { horizontal: 'left', vertical: 'middle' };
+
+      drGroupMeta.forEach((grp, gi) => {
+        const pal = DR_EXCEL_PALETTE[(grp.seqIdx - 1) % DR_EXCEL_PALETTE.length];
+        const cell = ws.getCell(mtxHdrRow, 13 + gi);
+        cell.value = `#${grp.seqIdx} ${grp.drCode}`;
+        cell.fill = solidFill(pal.header);
+        cell.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: pal.text } };
+        cell.border = THIN_BORDER;
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        if (13 + gi > 18) {
+          ws.getColumn(13 + gi).width = 13.5;
+        }
+      });
+
+      const totHdrCell = ws.getCell(mtxHdrRow, matrixEndCol);
+      totHdrCell.value = 'SKU Total';
+      totHdrCell.fill = solidFill('FFF1F5F9');
+      totHdrCell.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF1E3A8A' } };
+      totHdrCell.border = THIN_BORDER;
+      totHdrCell.alignment = { horizontal: 'right', vertical: 'middle' };
+      if (matrixEndCol > 18) {
+        ws.getColumn(matrixEndCol).width = 12.5;
+      }
+
+      const firstDataRow = mtxHdrRow + 1;
+      let curRowIdx = firstDataRow;
+      skuMap.forEach((sku) => {
+        const r = ws.getRow(curRowIdx);
+        r.height = 20;
+        const lblCell = r.getCell(12);
+        lblCell.value = sku.label;
+        lblCell.fill = solidFill('FFFFFFFF');
+        lblCell.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF0F172A' } };
+        lblCell.border = THIN_BORDER;
+        lblCell.alignment = { horizontal: 'left', vertical: 'middle' };
+
+        let rowSum = 0;
+        drGroupMeta.forEach((grp, gi) => {
+          const grpKey = (grp.drCode || grp.partyName || 'PARTY').trim().toUpperCase();
+          const val = sku.byGrp.get(grpKey) || 0;
+          rowSum += val;
+          const pal = DR_EXCEL_PALETTE[(grp.seqIdx - 1) % DR_EXCEL_PALETTE.length];
+          const c = r.getCell(13 + gi);
+          c.value = val > 0 ? val : 0;
+          c.fill = solidFill(val > 0 ? pal.fill : 'FFFFFFFF');
+          c.font = {
+            name: 'Calibri',
+            size: 9.5,
+            bold: val > 0,
+            color: { argb: val > 0 ? 'FF0F172A' : 'FF94A3B8' },
+          };
+          c.border = THIN_BORDER;
+          c.alignment = { horizontal: 'right', vertical: 'middle' };
+          c.numFmt = '#,##0';
+        });
+
+        const firstColLetter = ws.getColumn(13).letter;
+        const lastAgLetter = ws.getColumn(12 + drGroupMeta.length).letter;
+        const rowTotCell = r.getCell(matrixEndCol);
+        rowTotCell.value = {
+          formula: `SUM(${firstColLetter}${curRowIdx}:${lastAgLetter}${curRowIdx})`,
+          result: rowSum,
+        };
+        rowTotCell.fill = solidFill('FFF8FAFC');
+        rowTotCell.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF1E3A8A' } };
+        rowTotCell.border = THIN_BORDER;
+        rowTotCell.alignment = { horizontal: 'right', vertical: 'middle' };
+        rowTotCell.numFmt = '#,##0';
+        curRowIdx += 1;
+      });
+
+      const lastDataRow = curRowIdx - 1;
+      const mtxFootRow = ws.getRow(curRowIdx);
+      mtxFootRow.height = 22;
+      const footLbl = mtxFootRow.getCell(12);
+      footLbl.value = 'Agency Total';
+      footLbl.fill = solidFill('FFF1F5F9');
+      footLbl.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF0F172A' } };
+      footLbl.border = THIN_BORDER;
+
+      let grandSum = 0;
+      drGroupMeta.forEach((grp, gi) => {
+        const grpKey = (grp.drCode || grp.partyName || 'PARTY').trim().toUpperCase();
+        let colSum = 0;
+        skuMap.forEach((s) => {
+          colSum += s.byGrp.get(grpKey) || 0;
+        });
+        grandSum += colSum;
+        const colLetter = ws.getColumn(13 + gi).letter;
+        const c = mtxFootRow.getCell(13 + gi);
+        c.value = {
+          formula: `SUM(${colLetter}${firstDataRow}:${colLetter}${lastDataRow})`,
+          result: colSum,
+        };
+        c.fill = solidFill('FFF1F5F9');
+        c.font = { name: 'Calibri', size: 9.5, bold: true, color: { argb: 'FF0F172A' } };
+        c.border = THIN_BORDER;
+        c.alignment = { horizontal: 'right', vertical: 'middle' };
+        c.numFmt = '#,##0';
+      });
+      const grandLetter = ws.getColumn(matrixEndCol).letter;
+      const grandCell = mtxFootRow.getCell(matrixEndCol);
+      grandCell.value = {
+        formula: `SUM(${grandLetter}${firstDataRow}:${grandLetter}${lastDataRow})`,
+        result: grandSum,
+      };
+      grandCell.fill = solidFill('FFEEF2FF');
+      grandCell.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FF3730A3' } };
+      grandCell.border = THIN_BORDER;
+      grandCell.alignment = { horizontal: 'right', vertical: 'middle' };
+      grandCell.numFmt = '#,##0';
+    }
+  } else {
+    ws.mergeCells('L8:R10');
+    const emptyPre = ws.getCell('L8');
+    emptyPre.value =
+      'Left side me Gaadi No (F13) aur DR Code / Agency No (F14) dalen — ya Demand Generate (Button 1) chalayein.';
+    emptyPre.fill = solidFill('FFFFFFFF');
+    emptyPre.font = { name: 'Calibri', size: 10, italic: true, color: { argb: 'FF64748B' } };
+    emptyPre.alignment = { horizontal: 'center', vertical: 'middle', wrapText: true };
+    emptyPre.border = THIN_BORDER;
+  }
+
+  applySheetLayoutAndPrint(ws, 'quick_input', 5, 21);
+  ws.properties.tabColor = { argb: 'FF0F172A' };
+  // Default open looks like Standard Web App (gridlines OFF, headings hidden in XLSM Standard Mode)
+  ws.views = [{ state: 'frozen', ySplit: 2, showGridLines: false, zoomScale: 90 }];
+
+  // Exact 18-column widths: A:B Dark Navy Sidebar | C Spacer | D:J Left Card | K Gutter | L:R Right Card
+  ws.getColumn(1).width = 3.2;
+  ws.getColumn(2).width = 23.5;
+  ws.getColumn(3).width = 1.8;
+  ws.getColumn(4).width = 5.5;
+  ws.getColumn(5).width = 21.5;
+  ws.getColumn(6).width = 14.5;
+  ws.getColumn(7).width = 14.5;
+  ws.getColumn(8).width = 14.5;
+  ws.getColumn(9).width = 14.5;
+  ws.getColumn(10).width = 16;
+  ws.getColumn(11).width = 2.2;
+  ws.getColumn(12).width = 22;
+  ws.getColumn(13).width = 12.5;
+  ws.getColumn(14).width = 24;
+  ws.getColumn(15).width = 12.5;
+  ws.getColumn(16).width = 12.5;
+  ws.getColumn(17).width = 26;
+  ws.getColumn(18).width = 12.5;
+
+  ws.getRow(1).height = 25;
+  ws.getRow(2).height = 26;
+  ws.getRow(3).height = 22;
+  ws.getRow(4).height = 8;
+  ws.getRow(5).height = 28;
+  for (let r = 6; r <= 10; r++) ws.getRow(r).height = 25;
+  ws.getRow(11).height = 22;
+  ws.getRow(12).height = 22;
+  ws.getRow(13).height = 27;
+  ws.getRow(14).height = 44;
+  ws.getRow(15).height = 23;
+  ws.getRow(16).height = 22;
+  ws.getRow(17).height = 22;
+  ws.getRow(18).height = 22;
+  ws.getRow(19).height = 8;
+  ws.getRow(20).height = 22;
 }
 
 function addVbaSetupGuideSheet(wb: ExcelJS.Workbook) {
@@ -1312,7 +2126,7 @@ function addVbaSetupGuideSheet(wb: ExcelJS.Workbook) {
 
   ws.mergeCells('A1:D1');
   const title = ws.getCell('A1');
-  title.value = 'GAADIDISPATCH V17 — EXCEL CLICKABLE MACRO SETUP GUIDE (20 WORKING MACROS)';
+  title.value = 'GAADIDISPATCH V18 — DUAL-VIEW OFFLINE APP (STANDARD VIEW + EXCEL VIEW + 25 MACROS)';
   title.fill = NAVY_HEADER_FILL;
   title.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
   title.alignment = { horizontal: 'left', vertical: 'middle' };
@@ -1321,23 +2135,23 @@ function addVbaSetupGuideSheet(wb: ExcelJS.Workbook) {
   const steps: Array<[string, string, string]> = [
     [
       'STEP 1',
-      'Open this Workbook in Desktop Excel',
-      'Is downloaded .xlsx file ko Microsoft Excel (Windows/Mac) mein kholein.',
+      '1-Click Offline App (.xlsm) Launch',
+      'ZIP extract karke LAUNCH_EXCEL_SOFTWARE.bat double-click karein — bina Excel jaisa dikhe seedha Standard App View (Dark Sidebar + Clean Top Tabs + Hidden Excel Chrome) mein open hoga!',
     ],
     [
       'STEP 2',
-      'Import 4 .bas Files OR Paste Mod 1..4',
-      'Alt + F11 dabayein -> File -> Import File se 4 .bas files (Mod1 Core, Mod2 Ops, Mod3 Render, Mod4 Engine) import karein YA Insert -> Module 4 baar karke Copy Mod 1..4 paste karein.',
+      '1-Click Standard View <-> Excel View Toggle',
+      'App header ya Sidebar mein [Excel View] button (ya Ctrl+Shift+E) dabane par 1 click mein poori 7-Tab Excel Ribbon + Gridlines + Formula Bar aa jayegi; [Standard View] se wapas pure App look mein!',
     ],
     [
       'STEP 3',
-      'Create All 20 Clickable Buttons',
-      'Excel mein Alt + F8 dabayein -> "Setup_Demand_System" select karke Run dabayein. Quick_Input par saare 20 clickable macro buttons aur live formulas ban jayenge!',
+      'Manual Alt+F11 Option (8 .bas + ThisWorkbook)',
+      'Agar manually banani ho: Alt+F11 -> 8 .bas files (Mod1..Mod8) import karein, ThisWorkbook mein ThisWorkbook_AppMode_Event.txt aur Demand_View mein Demand_View_AutoSave_Event.txt paste karein, phir Alt+F8 -> Setup_Demand_System chalayein.',
     ],
     [
       'STEP 4',
       'Save As Macro-Enabled (.xlsm)',
-      'File -> Save As -> File Type: "Excel Macro-Enabled Workbook (*.xlsm)" choose karke save kar lein. Ab roz sirf buttons click karke kaam karein!',
+      'File -> Save As -> "Excel Macro-Enabled Workbook (*.xlsm)" save karein. Har close/switch par Excel Ribbon safely restore rehti hai; Ctrl+Q se turant Quick_Input App Screen par laut sakte hain.',
     ],
   ];
 
@@ -1364,7 +2178,7 @@ function addVbaSetupGuideSheet(wb: ExcelJS.Workbook) {
     for (let c = 1; c <= 4; c++) {
       row.getCell(c).border = THIN_BORDER;
     }
-    row.height = 34;
+    row.height = 36;
   });
 
   const hdrRow = ws.getRow(9);
@@ -1392,7 +2206,7 @@ function addVbaSetupGuideSheet(wb: ExcelJS.Workbook) {
     [9, '9. Mark SAP OBD / Punched', 'Mark_SAP_OBD_Punched', 'Records SAP OBD / Billing No and updates status to SAP Punched'],
     [10, '10. Remaining Balance', 'Check_Remaining_Open_Balance', 'Compares SAP Open Qty vs Planned Qty with over-plan alerts'],
     [11, '11. Import Pending File', 'Import_Pending_Order_File', 'Imports fresh .xlsx/.xls/.csv pending SAP orders'],
-    [12, '12. Apply All & Sync Everything', 'Apply_All_Logic_And_Sync_Everything', 'Normalizes unique Colour Codes & syncs all 10 sheets + B&W print'],
+    [12, '12. Apply All & Sync Everything', 'Apply_All_Logic_And_Sync_Everything', 'Normalizes unique Colour Codes & syncs all sheets + B&W print'],
     [13, '13. Row-Wise Demand Sheet', 'Build_Row_Wise_Demand_Sheet', 'Builds colour-coded Demand_Row_Wise sheet with live =SUM()'],
     [14, '14. Add Party to Active Truck', 'Add_Party_To_Current_Demand', 'Appends unplanned party/agency directly into active Demand_View'],
     [15, '15. Change Gaadi No & Sync', 'Change_Vehicle_No_Current_Demand', 'Renames Vehicle No across Demand_View, Archive & all sheets'],
@@ -1401,6 +2215,11 @@ function addVbaSetupGuideSheet(wb: ExcelJS.Workbook) {
     [18, '18. Start New Day (Backup & Clear)', 'Start_New_Day_With_Auto_Backup', 'Auto-backs up today Archive first, then clears for next day dispatch'],
     [19, '19. Manual / POS / Open Market Add', 'Add_Manual_Demand_Line', 'Adds manual order (DR Code, AG, SO, Product Code auto-desc from Cleaned_Data, Qty, POS/Open Market) to active or new demand'],
     [20, '20. Route-Wise FG Plan & Sheets', 'Build_Route_Wise_FG_Plans', 'Builds Route_Summary & creates a dedicated Route_<Route> sheet per route based on FG_Stock_Master'],
+    [21, '21. Pending Summary & Prod Plan', 'Build_Pending_Summary_And_Prod_Plan', 'Rebuilds Pending_Plant_Summary, Pending_Route_Summary & Order_Production_Plan with live =SUMIF() formulas'],
+    [22, '22. Freight Ledger & MIS Report', 'Build_Freight_And_MIS_Report', 'Rebuilds Freight_Settlement_Ledger + MIS_Executive_Summary offline using Vehicle_Master rates & Archive'],
+    [23, '23. SAP VL06O 0-Error Reco', 'Run_SAP_VL06O_Reconciliation', 'Imports SAP VL06O/Billing report, flags Plant/Vehicle/Qty gaps, and builds 360_Full_Reconciliation'],
+    [24, '24. Grid Auto-Fit & Row Flex', 'Quick_Grid_AutoFit_And_Flex', 'Adjusts Row Height & Auto-Fits all columns with breathing room on the active sheet'],
+    [25, '25. Sync Master Lookup -> Pending', 'Sync_Master_Lookup_To_Cleaned', 'Enriches Cleaned_Data Route, Salesman, Sales Manager & Credit Alert from DR_Agency_Route_Master'],
   ];
 
   macroIndex.forEach(([num, label, macro, desc], idx) => {
@@ -1411,7 +2230,7 @@ function addVbaSetupGuideSheet(wb: ExcelJS.Workbook) {
     row.getCell(3).value = macro;
     row.getCell(4).value = desc;
 
-    const bg = num >= 13 ? 'FFF0FDFA' : idx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
+    const bg = num >= 21 ? 'FFECFDF5' : num >= 13 ? 'FFF0FDFA' : idx % 2 === 0 ? 'FFFFFFFF' : 'FFF8FAFC';
     for (let c = 1; c <= 4; c++) {
       const cell = row.getCell(c);
       cell.fill = solidFill(bg);
@@ -1689,7 +2508,21 @@ export type SapColumnMapField =
   | 'distChanDesc'
   | 'orderDate'
   | 'plant'
-  | 'lineItemNo';
+  | 'lineItemNo'
+  | 'billingObd'
+  | 'billingSo'
+  | 'billingDr'
+  | 'billingParty'
+  | 'billingMat'
+  | 'billingQty'
+  | 'billingVeh'
+  | 'billingDate'
+  | 'billingRoute'
+  | 'billingAg'
+  | 'billingPos'
+  | 'billingPlant'
+  | 'salesman'
+  | 'salesManager';
 
 export type SapColumnMappingProfile = Partial<Record<SapColumnMapField, string>>;
 
@@ -2076,6 +2909,43 @@ export interface PendingImportAccuracyOptions {
   autoConvertMtToBags?: boolean;
 }
 
+export const LAST_VA05_HEADERS_STORAGE_KEY = 'gaadidispatch_last_va05_headers_v1';
+
+export interface SavedSapHeadersSnapshot {
+  headers: string[];
+  fileName: string;
+  updatedAt: string;
+}
+
+export function loadLastImportedSapHeaders(): SavedSapHeadersSnapshot | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(LAST_VA05_HEADERS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as SavedSapHeadersSnapshot;
+    if (!parsed || !Array.isArray(parsed.headers) || parsed.headers.length < 3) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function saveLastImportedSapHeaders(headers: string[], fileName: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const clean = headers.map((h) => String(h ?? '').trim());
+    if (clean.filter(Boolean).length < 3) return;
+    const payload: SavedSapHeadersSnapshot = {
+      headers: clean,
+      fileName,
+      updatedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(LAST_VA05_HEADERS_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export async function parsePendingOrderFile(
   file: File,
   options?: PendingImportAccuracyOptions
@@ -2201,7 +3071,94 @@ export async function parsePendingOrderFile(
     }
     if (foundPendingHeader) break;
   }
-  void matchedSheetName;
+
+  const parsed = parsePendingGridToRows(rawGrid, file.name, headerRowIdx, matchedSheetName, options);
+  const rawHeaderRow = (rawGrid[headerRowIdx] as unknown[] | undefined) || [];
+  saveLastImportedSapHeaders(
+    rawHeaderRow.map((h) => String(h ?? '').trim()),
+    file.name
+  );
+  return parsed;
+}
+
+export function parsePendingGridToRows(
+  rawGrid: unknown[][],
+  fileName: string,
+  headerRowIdx: number,
+  sourceSheetName: string,
+  options?: PendingImportAccuracyOptions
+): {
+  rows: CleanedOrderRow[];
+  fileName: string;
+  detectedColumns: string[];
+  posRowCount: number;
+  cleanStats: PendingCleanStats;
+} {
+  const colMap = loadSapColumnMapping();
+  const dedupePartialEnabled = loadDedupePartialSoEnabled();
+
+  const drCandidates = [
+    ...(colMap.drCode ? [colMap.drCode] : []),
+    'Sold-to Party',
+    'Sold to Party',
+    'Sold-to Pt',
+    'Sold to Pt',
+    'Sold-To',
+    'DR Code',
+    'Sold-to',
+    'Sold to',
+    'Party Code',
+    'Party ID',
+    'Customer Code',
+    'Customer ID',
+    'Customer No',
+    'Customer Number',
+    'Customer',
+    'Dealer Code',
+    'Dealer',
+    'Distributor Code',
+    'Distributor',
+    'Receiving Plant',
+    'Ship-to Party',
+    'Ship to Party',
+    'POS Code',
+    'DR No',
+    'DR',
+    'KUNAG',
+    'KUNNR',
+  ];
+  const qtyCandidates = [
+    ...(colMap.openQuantity ? [colMap.openQuantity] : []),
+    'Open Quantity',
+    'Open Qty',
+    'Open Delivery Qty',
+    'Open Deliv. Qty',
+    'Pending Qty',
+    'Pending Quantity',
+    'Pending Order Qty',
+    'Pending Order Quantity',
+    'Still to be delivered (qty)',
+    'Still to be delivered qty',
+    'Balance Qty',
+    'Balance Quantity',
+    'Bal Qty',
+    'Bal. Qty',
+    'Order Quantity',
+    'Order Qty',
+    'Open Order Qty',
+    'Confirmed Qty',
+    'Confirmed Quantity',
+    'Remaining Qty',
+    'Remaining Quantity',
+    'Open Bags',
+    'Pending Bags',
+    'Total Bags',
+    'Bags',
+    'OMENG',
+    'KWMENG',
+    'Quantity',
+    'Qty',
+  ];
 
   const headers = (rawGrid[headerRowIdx] as unknown[]).map((h) => String(h || '').trim());
   const sampleRowArr = (rawGrid[headerRowIdx + 1] as unknown[] | undefined) || [];
@@ -2552,15 +3509,53 @@ export async function parsePendingOrderFile(
   );
   const colRejectionReason = findHeaderIndex(
     headers,
-    [
-      'Reason for Rejection',
-      'Rejection Reason',
-      'Reason for Rej.',
-      'Rejection',
-      'Rej. Reason',
-      'ABGRU',
-    ],
+    ['Reason for Rejection', 'Rejection Reason', 'Reason for Rej.', 'Rejection', 'Rej. Reason', 'ABGRU'],
     9999
+  );
+  const colSalesman = findHeaderIndex(
+    headers,
+    [
+      'Salesman',
+      'Salesman Name',
+      'Sale Man',
+      'Sales Man',
+      'Sales Person',
+      'Salesperson',
+      'Sales Employee',
+      'Sales Emp',
+      'Sales Rep',
+      'Sales Representative',
+      'Sales Executive',
+      'Territory Officer',
+      'Field Officer',
+      'SO Name',
+      'TSE',
+      'TSO',
+      'ASM',
+      'BEZEI',
+      'VKBUR',
+    ],
+    9999,
+    colMap.salesman
+  );
+  const colSalesManager = findHeaderIndex(
+    headers,
+    [
+      'Sales Manager',
+      'Sale Manager',
+      'Sales Manager Name',
+      'RSM',
+      'ZSM',
+      'Regional Manager',
+      'Area Manager',
+      'State Head',
+      'Sales Head',
+      'Reporting Manager',
+      'Manager Name',
+      'Manager',
+    ],
+    9999,
+    colMap.salesManager
   );
 
   if (colDR === -1 || colOpenQty === -1) {
@@ -2896,6 +3891,11 @@ export async function parsePendingOrderFile(
         ? 'MT'
         : 'BAG';
 
+    const parsedSalesman =
+      colSalesman >= 0 ? cleanImportTokenCell(line[colSalesman]) : '';
+    const parsedSalesManager =
+      colSalesManager >= 0 ? cleanImportTokenCell(line[colSalesManager]) : '';
+
     rows.push({
       id: rowId,
       salesOrder,
@@ -2921,6 +3921,8 @@ export async function parsePendingOrderFile(
       rateUnit: parsedUnitRate > 0 ? resolvedRateUnit : undefined,
       overdueDays: parsedOverdueDays > 0 ? parsedOverdueDays : undefined,
       overdueAmount: parsedOverdueAmt > 0 ? parsedOverdueAmt : undefined,
+      salesman: parsedSalesman || undefined,
+      salesManager: parsedSalesManager || undefined,
     });
 
     // Deduplicate partial-dispatch SAP join rows (same SO + DR + explicit SAP Line Item + SKU):
@@ -2999,12 +4001,12 @@ export async function parsePendingOrderFile(
 
   return {
     rows: normalizedRows,
-    fileName: file.name,
+    fileName,
     detectedColumns,
     posRowCount,
     cleanStats: {
       vbaCleaningApplied: applyVbaRawCleaning,
-      sourceSheetName: firstSheetName,
+      sourceSheetName,
       rawRowCount,
       deletedRowCount,
       rejectedRowCount,
@@ -3021,6 +4023,506 @@ export async function parsePendingOrderFile(
       rawHeaders: headers.filter(Boolean),
       rawSampleRow: sampleRowStrings,
     },
+  };
+}
+
+export type SapPasteParseMode = 'HEADER_MATCHED' | 'SAVED_SAP_LAYOUT' | 'SMART_CONTENT_DETECT';
+
+export type SmartPasteColRole =
+  | 'ignore'
+  | 'salesOrder'
+  | 'lineItemNo'
+  | 'orderDate'
+  | 'plantCode'
+  | 'distributionChannel'
+  | 'drCode'
+  | 'partyName'
+  | 'route'
+  | 'agency'
+  | 'productCode'
+  | 'productDescription'
+  | 'uom'
+  | 'openQuantity'
+  | 'unitRate'
+  | 'salesman'
+  | 'salesManager';
+
+export const SMART_PASTE_ROLE_LABELS: Record<SmartPasteColRole, string> = {
+  ignore: 'Ignore / Skip',
+  salesOrder: 'Sales Order',
+  lineItemNo: 'Item No (SAP)',
+  orderDate: 'Order Date',
+  plantCode: 'Plant Code',
+  distributionChannel: 'Dist. Channel',
+  drCode: 'DR / Sold-to Party',
+  partyName: 'Party / Shop Name',
+  route: 'Route',
+  agency: 'Agency (AG No)',
+  productCode: 'Material / SKU Code',
+  productDescription: 'Product Description',
+  uom: 'UoM (BAG/MT/EA)',
+  openQuantity: 'Open Quantity',
+  unitRate: 'Rate / Price',
+  salesman: 'Salesman',
+  salesManager: 'Sales Manager',
+};
+
+const SMART_ROLE_TO_SAP_HEADER: Record<SmartPasteColRole, string> = {
+  ignore: '',
+  salesOrder: 'Sales Order',
+  lineItemNo: 'Item No',
+  orderDate: 'Order Date',
+  plantCode: 'Plant',
+  distributionChannel: 'Distribution Channel',
+  drCode: 'Sold-to Party',
+  partyName: 'Sold-to Party Name',
+  route: 'Route',
+  agency: 'Agency',
+  productCode: 'Product',
+  productDescription: 'Product Description',
+  uom: 'Base Unit of Measure',
+  openQuantity: 'Open Quantity',
+  unitRate: 'Rate',
+  salesman: 'Salesman',
+  salesManager: 'Sales Manager',
+};
+
+export interface PastedSapVa05ColumnInfo {
+  colIndex: number;
+  sample: string;
+  role: SmartPasteColRole;
+  headerLabel: string;
+}
+
+export interface PastedSapVa05ParseResult {
+  rows: CleanedOrderRow[];
+  mode: SapPasteParseMode;
+  modeLabel: string;
+  detectedColumns: string[];
+  colAssignments: PastedSapVa05ColumnInfo[];
+  rawRowCount: number;
+  skippedCount: number;
+  rawGrid: string[][];
+}
+
+function splitDelimitedClipboardLine(line: string, delimiter: 'tab' | 'csv' | 'semi' | 'spaces'): string[] {
+  if (delimiter === 'tab') {
+    return line.split('\t').map((c) => c.trim());
+  }
+  if (delimiter === 'spaces') {
+    return line.trim().split(/\s{2,}/).map((c) => c.trim());
+  }
+  const sep = delimiter === 'semi' ? ';' : ',';
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i += 1;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === sep && !inQuotes) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+export function parseRawClipboardGrid(rawText: string): string[][] {
+  const lines = String(rawText || '')
+    .split(/\r?\n/)
+    .map((l) => l.replace(/\u00a0/g, ' '))
+    .filter((l) => l.trim().length > 0);
+  if (lines.length === 0) return [];
+
+  const hasTabs = lines.some((l) => l.includes('\t'));
+  const hasSemi = !hasTabs && lines.filter((l) => l.includes(';')).length >= Math.ceil(lines.length * 0.5);
+  const hasComma =
+    !hasTabs &&
+    !hasSemi &&
+    lines.filter((l) => l.split(',').length >= 3).length >= Math.ceil(lines.length * 0.5);
+  const delimiter: 'tab' | 'csv' | 'semi' | 'spaces' = hasTabs
+    ? 'tab'
+    : hasSemi
+    ? 'semi'
+    : hasComma
+    ? 'csv'
+    : 'spaces';
+
+  // Skip SAP ALV horizontal separator bars (e.g. "---------")
+  const parsed = lines
+    .filter((l) => !/^[-=+|_\s]+$/.test(l.trim()))
+    .map((l) => splitDelimitedClipboardLine(l, delimiter))
+    .filter((cells) => cells.some((c) => c.trim() !== ''));
+  const maxCols = parsed.reduce((m, r) => Math.max(m, r.length), 0);
+  return parsed.map((r) => {
+    const padded = r.slice();
+    while (padded.length < maxCols) padded.push('');
+    return padded;
+  });
+}
+
+function inferColumnRolesFromSamples(
+  dataRows: string[][],
+  params?: {
+    knownDrCodes?: Set<string>;
+    knownProductCodes?: Set<string>;
+  }
+): SmartPasteColRole[] {
+  const colCount = dataRows[0]?.length || 0;
+  if (colCount === 0) return [];
+  const roles: SmartPasteColRole[] = new Array(colCount).fill('ignore');
+  const knownDr = params?.knownDrCodes;
+  const knownProd = params?.knownProductCodes;
+
+  const scores = Array.from({ length: colCount }, (_, c) => {
+    const vals = dataRows.map((r) => String(r[c] ?? '').trim()).filter(Boolean);
+    const n = vals.length || 1;
+    let soHits = 0;
+    let dateHits = 0;
+    let uomHits = 0;
+    let drHits = 0;
+    let prodHits = 0;
+    let descHits = 0;
+    let routeHits = 0;
+    let plantHits = 0;
+    let distHits = 0;
+    let lineItemHits = 0;
+    let qtyHits = 0;
+    let partyHits = 0;
+    let rateHits = 0;
+
+    for (const v of vals) {
+      const up = v.toUpperCase();
+      const numVal = Number(v.replace(/,/g, ''));
+      const isNum = !Number.isNaN(numVal) && /^-?\d[\d,]*(?:\.\d+)?$/.test(v);
+
+      if (/^\d{8,12}$/.test(v) && !/^0{8,}$/.test(v)) soHits += 1;
+      if (
+        /^\d{1,2}[./-]\d{1,2}[./-]\d{2,4}$/.test(v) ||
+        /^\d{4}-\d{2}-\d{2}$/.test(v) ||
+        /^\d{1,2}-[A-Z]{3}-\d{2,4}$/i.test(v)
+      ) {
+        dateHits += 1;
+      }
+      if (/^(BAG|BAGS|EA|PCS|PC|MT|TO|TON|TONS|QTL|KG|KGS)$/i.test(v)) {
+        uomHits += 1;
+      }
+      if (knownDr?.has(up) || /^(DR|POS)[-\s_]?\d+/i.test(up)) {
+        drHits += 2;
+      } else if (/^\d{5,8}$/.test(v) && !/^1\d{7,}$/.test(v)) {
+        drHits += 0.6;
+      }
+      if (knownProd?.has(up) || /^(FG|MAT|SKU|PRD)[A-Z0-9_-]{3,}$/i.test(up)) {
+        prodHits += 2;
+      } else if (/^[A-Z0-9_-]{6,14}$/i.test(up) && /[A-Z]/.test(up) && /\d/.test(up)) {
+        prodHits += 0.8;
+      }
+      if (
+        /\b\d{1,3}\s*KG\b|\b(MASH|PELLET|CRUMB|FEED|STARTER|FINISHER|GROWER|PRE[\s-]?STARTER|BROILER|LAYER|CATTLE|BUFFALO|NESTLE|DAP|UREA|BAG)\b/i.test(
+          up
+        )
+      ) {
+        descHits += 2;
+      }
+      if (/^(R[-\s]?\d{1,3}|OPEN\s*MARKET|OPENMARKET|MIX|ALL|#)$/i.test(up)) {
+        routeHits += 1.5;
+      }
+      if (/^[1-9]\d{3}$/.test(v)) {
+        plantHits += 1;
+      }
+      if (/^(0?3|10|16|20|30)$/.test(v)) {
+        distHits += 1;
+      }
+      if (/^0{0,4}(10|20|30|40|50|60|70|80|90|100)$/.test(v)) {
+        lineItemHits += 1;
+      }
+      if (isNum && numVal > 0 && numVal <= 50000 && !/^\d{8,12}$/.test(v) && !/^[1-9]\d{3}$/.test(v)) {
+        qtyHits += numVal <= 5000 ? 1.2 : 0.7;
+      }
+      if (isNum && numVal >= 150 && numVal <= 5000 && /\.\d{2}$/.test(v)) {
+        rateHits += 1;
+      }
+      if (
+        /[A-Z]{3,}/.test(up) &&
+        /\s/.test(v) &&
+        !/\b\d{1,3}\s*KG\b|\b(MASH|PELLET|CRUMB|STARTER|FINISHER|GROWER)\b/i.test(up)
+      ) {
+        partyHits += 1.2;
+      }
+    }
+
+    return {
+      colIndex: c,
+      hasData: vals.length > 0,
+      soScore: soHits / n,
+      dateScore: dateHits / n,
+      uomScore: uomHits / n,
+      drScore: drHits / n,
+      prodScore: prodHits / n,
+      descScore: descHits / n,
+      routeScore: routeHits / n,
+      plantScore: plantHits / n,
+      distScore: distHits / n,
+      lineItemScore: lineItemHits / n,
+      qtyScore: qtyHits / n,
+      partyScore: partyHits / n,
+      rateScore: rateHits / n,
+    };
+  });
+
+  const claimed = new Set<number>();
+  const assignBest = (
+    role: SmartPasteColRole,
+    key: keyof Omit<(typeof scores)[number], 'colIndex' | 'hasData'>,
+    minScore: number
+  ) => {
+    let bestIdx = -1;
+    let bestScore = minScore;
+    for (const sc of scores) {
+      if (!sc.hasData || claimed.has(sc.colIndex)) continue;
+      const val = sc[key] as number;
+      if (val >= bestScore) {
+        bestScore = val;
+        bestIdx = sc.colIndex;
+      }
+    }
+    if (bestIdx >= 0) {
+      roles[bestIdx] = role;
+      claimed.add(bestIdx);
+    }
+  };
+
+  assignBest('salesOrder', 'soScore', 0.5);
+  assignBest('orderDate', 'dateScore', 0.5);
+  assignBest('uom', 'uomScore', 0.5);
+  assignBest('productDescription', 'descScore', 0.6);
+  assignBest('productCode', 'prodScore', 0.6);
+  assignBest('drCode', 'drScore', 0.55);
+  assignBest('route', 'routeScore', 0.6);
+  assignBest('partyName', 'partyScore', 0.5);
+  assignBest('openQuantity', 'qtyScore', 0.5);
+  assignBest('plantCode', 'plantScore', 0.6);
+  assignBest('distributionChannel', 'distScore', 0.6);
+  assignBest('lineItemNo', 'lineItemScore', 0.7);
+  assignBest('unitRate', 'rateScore', 0.7);
+
+  // If Open Quantity still missing, pick rightmost numeric column not assigned to SO/Date/Plant
+  if (!roles.includes('openQuantity')) {
+    for (let c = colCount - 1; c >= 0; c -= 1) {
+      if (claimed.has(c)) continue;
+      const vals = dataRows.map((r) => String(r[c] ?? '').trim()).filter(Boolean);
+      if (vals.length === 0) continue;
+      const allNumeric = vals.every((v) => {
+        const n = Number(v.replace(/,/g, ''));
+        return !Number.isNaN(n) && n > 0 && n <= 100000 && !/^\d{8,12}$/.test(v);
+      });
+      if (allNumeric) {
+        roles[c] = 'openQuantity';
+        claimed.add(c);
+        break;
+      }
+    }
+  }
+
+  return roles;
+}
+
+export function parsePastedSapVa05Text(
+  rawText: string,
+  params?: {
+    fallbackHeaders?: string[];
+    columnRoleOverrides?: Record<number, SmartPasteColRole>;
+    knownDrCodes?: Set<string>;
+    knownProductCodes?: Set<string>;
+    partyByDr?: Map<string, { partyName?: string; route?: string; agency?: string; posCode?: string }>;
+    descByProductCode?: Map<string, string>;
+    options?: PendingImportAccuracyOptions;
+  }
+): PastedSapVa05ParseResult {
+  const rawGrid = parseRawClipboardGrid(rawText);
+  if (rawGrid.length === 0) {
+    throw new Error('Koi valid row paste nahi hui. SAP VA05 ya Excel se rows copy karke paste karein.');
+  }
+
+  const colMap = loadSapColumnMapping();
+  const drCandidates = [
+    ...(colMap.drCode ? [colMap.drCode] : []),
+    'Sold-to Party',
+    'Sold to Party',
+    'Sold-to Pt',
+    'DR Code',
+    'Sold-to',
+    'Customer Code',
+    'Customer',
+    'Ship-to Party',
+    'POS Code',
+    'KUNAG',
+    'KUNNR',
+  ];
+  const qtyCandidates = [
+    ...(colMap.openQuantity ? [colMap.openQuantity] : []),
+    'Open Quantity',
+    'Open Qty',
+    'Open Delivery Qty',
+    'Pending Qty',
+    'Pending Quantity',
+    'Order Quantity',
+    'Order Qty',
+    'OMENG',
+    'KWMENG',
+    'Quantity',
+    'Qty',
+  ];
+
+  // Step 1: Check if pasted grid includes an SAP / Excel header row
+  let headerRowIdx = -1;
+  if (!params?.columnRoleOverrides || Object.keys(params.columnRoleOverrides).length === 0) {
+    for (let r = 0; r < Math.min(5, rawGrid.length - 1); r += 1) {
+      const rowHdrs = rawGrid[r].map((h) => String(h || '').trim());
+      const hasDr = findHeaderIndex(rowHdrs, drCandidates, 9999, colMap.drCode) !== -1;
+      const hasQty = findQuantityHeaderIndex(rowHdrs, qtyCandidates, 9999, colMap.openQuantity) !== -1;
+      if (hasDr && hasQty) {
+        headerRowIdx = r;
+        break;
+      }
+    }
+  }
+
+  const savedSnapshot = params?.fallbackHeaders?.length
+    ? { headers: params.fallbackHeaders, fileName: 'Saved Layout', updatedAt: '' }
+    : loadLastImportedSapHeaders();
+
+  let workingGrid: unknown[][] = rawGrid;
+  let effectiveHeaderIdx = headerRowIdx;
+  let mode: SapPasteParseMode = 'HEADER_MATCHED';
+  let modeLabel = 'Auto-Matched SAP Headers';
+  let colAssignments: PastedSapVa05ColumnInfo[] = [];
+
+  if (headerRowIdx >= 0) {
+    mode = 'HEADER_MATCHED';
+    modeLabel = 'Pasted Header Row Auto-Matched (Any SAP Variant)';
+    const hdrs = rawGrid[headerRowIdx];
+    const sample = rawGrid[headerRowIdx + 1] || [];
+    colAssignments = hdrs.map((h, i) => ({
+      colIndex: i,
+      sample: sample[i] || '',
+      role: 'ignore' as SmartPasteColRole,
+      headerLabel: h || `Col ${i + 1}`,
+    }));
+  } else if (
+    savedSnapshot &&
+    (!params?.columnRoleOverrides || Object.keys(params.columnRoleOverrides).length === 0) &&
+    rawGrid[0].length >= Math.max(4, savedSnapshot.headers.length - 2) &&
+    rawGrid[0].length <= savedSnapshot.headers.length + 2
+  ) {
+    // Step 2: Headerless paste with column count matching last imported SAP VA05 layout!
+    const paddedHeaders = savedSnapshot.headers.slice(0, rawGrid[0].length);
+    while (paddedHeaders.length < rawGrid[0].length) {
+      paddedHeaders.push(`Col ${paddedHeaders.length + 1}`);
+    }
+    workingGrid = [paddedHeaders, ...rawGrid];
+    effectiveHeaderIdx = 0;
+    mode = 'SAVED_SAP_LAYOUT';
+    modeLabel = `Matched Last VA05 Layout (${savedSnapshot.headers.length} cols${savedSnapshot.fileName ? ` · ${savedSnapshot.fileName}` : ''})`;
+    colAssignments = paddedHeaders.map((h, i) => ({
+      colIndex: i,
+      sample: rawGrid[0][i] || '',
+      role: 'ignore' as SmartPasteColRole,
+      headerLabel: h || `Col ${i + 1}`,
+    }));
+  } else {
+    // Step 3: Headerless custom SAP subset paste -> Smart Content Auto-Detect + optional user overrides
+    mode = 'SMART_CONTENT_DETECT';
+    modeLabel = 'Headerless Smart Column Auto-Detect';
+    const inferred = inferColumnRolesFromSamples(rawGrid, {
+      knownDrCodes: params?.knownDrCodes,
+      knownProductCodes: params?.knownProductCodes,
+    });
+    const effectiveRoles: SmartPasteColRole[] = inferred.map((r, idx) =>
+      params?.columnRoleOverrides && params.columnRoleOverrides[idx] !== undefined
+        ? params.columnRoleOverrides[idx]
+        : r
+    );
+    const synthHeaders = effectiveRoles.map((role, i) =>
+      role === 'ignore' ? `Extra_${i + 1}` : SMART_ROLE_TO_SAP_HEADER[role]
+    );
+    workingGrid = [synthHeaders, ...rawGrid];
+    effectiveHeaderIdx = 0;
+    colAssignments = effectiveRoles.map((role, i) => ({
+      colIndex: i,
+      sample: rawGrid[0][i] || '',
+      role,
+      headerLabel: SMART_PASTE_ROLE_LABELS[role],
+    }));
+  }
+
+  let parsedRes: ReturnType<typeof parsePendingGridToRows>;
+  try {
+    parsedRes = parsePendingGridToRows(
+      workingGrid,
+      'VA05_Quick_Paste',
+      effectiveHeaderIdx,
+      'Clipboard_Paste',
+      {
+        ...params?.options,
+        // For short quick pastes without an explicit UOM/Dist column, never fail silently; let cleaning run safely
+      }
+    );
+  } catch (err) {
+    if (err instanceof SapHeaderMappingError) {
+      throw new Error(
+        'Paste ke columns auto-detect nahi ho paye (kam se kam Sold-to/DR Code aur Open Qty zaroori hai). Column dropdown se fields select karein ya VA05 Header row bhi saath me copy karke paste karein.'
+      );
+    }
+    throw err;
+  }
+
+  // Enrich Party Name / Route / Agency / Description from existing Master/Archive/Cleaned if pasted subset omitted them
+  const enrichedRows = parsedRes.rows.map((row) => {
+    let next = row;
+    const drKey = (row.drCode || '').trim().toUpperCase();
+    const partyHit = drKey && params?.partyByDr ? params.partyByDr.get(drKey) : undefined;
+    if (partyHit) {
+      next = {
+        ...next,
+        partyName: next.partyName || partyHit.partyName || drKey,
+        route: next.route || partyHit.route || '',
+        agency: next.agency || partyHit.agency || '',
+        posCode: next.posCode || partyHit.posCode || undefined,
+      };
+    }
+    const prodKey = (row.productCode || '').trim().toUpperCase();
+    if (
+      prodKey &&
+      (!next.productDescription || next.productDescription.trim().toUpperCase() === prodKey) &&
+      params?.descByProductCode?.get(prodKey)
+    ) {
+      next = {
+        ...next,
+        productDescription: params.descByProductCode.get(prodKey) || next.productDescription,
+      };
+    }
+    return next;
+  });
+
+  return {
+    rows: enrichedRows,
+    mode,
+    modeLabel,
+    detectedColumns: parsedRes.detectedColumns,
+    colAssignments,
+    rawRowCount: parsedRes.cleanStats.rawRowCount,
+    skippedCount: parsedRes.cleanStats.deletedRowCount,
+    rawGrid,
   };
 }
 
@@ -3396,26 +4898,862 @@ export async function exportSingleMatrixExcel(
   await triggerWorkbookDownload(wb, `${sheetName}_${safeId}.xlsx`);
 }
 
-export async function exportFullWorkbookExcel(params: {
+function addPendingExecutiveSummarySheets(
+  wb: ExcelJS.Workbook,
+  cleanedData: CleanedOrderRow[],
+  archive: ArchiveRecord[],
+  fgStock: FgStockItem[],
+  opsConfig: WorkspaceOpsConfig | undefined,
+  bagWeightKg: number
+): { totalProdGap: number } {
+  const plannedMap = buildPlannedQtyMap(archive);
+
+  const pipeBySku = new Map<string, number>();
+  if (opsConfig?.millPipeline) {
+    opsConfig.millPipeline.forEach((b) => {
+      if (b.status === 'CANCELLED') return;
+      const remQty = Math.max(0, (Number(b.expectedQty) || 0) - (Number(b.receivedQty) || 0));
+      if (remQty <= 0) return;
+      const key = normalizeSkuKey(b.materialCode || b.productDescription);
+      if (!key) return;
+      pipeBySku.set(key, (pipeBySku.get(key) || 0) + remQty);
+    });
+  }
+
+  const fgBySku = new Map<string, { qty: number; desc: string; code: string }>();
+  fgStock.forEach((item) => {
+    const key = normalizeSkuKey(item.materialCode || item.productDescription);
+    if (!key) return;
+    const prev = fgBySku.get(key) || {
+      qty: 0,
+      desc: item.productDescription || item.materialCode,
+      code: item.materialCode,
+    };
+    prev.qty += Math.max(0, Number(item.stockQty) || 0);
+    fgBySku.set(key, prev);
+  });
+
+  interface PlantAcc {
+    plant: string;
+    channels: Set<string>;
+    routes: Set<string>;
+    parties: Set<string>;
+    orders: Set<string>;
+    skus: Set<string>;
+    openBags: number;
+    openMt: number;
+    plannedBags: number;
+    unplannedBags: number;
+    overdue3dBags: number;
+  }
+  interface RouteAcc {
+    route: string;
+    channelKind: string;
+    plants: Set<string>;
+    parties: Set<string>;
+    orders: Set<string>;
+    skus: Set<string>;
+    openBags: number;
+    openMt: number;
+    plannedBags: number;
+    unplannedBags: number;
+    maxAge: number;
+  }
+  interface VariantAcc {
+    sku: string;
+    desc: string;
+    plants: Set<string>;
+    orders: number;
+    openBags: number;
+    plannedBags: number;
+    unplannedBags: number;
+    overdue3dBags: number;
+    unitKg: number;
+  }
+
+  const plantMap = new Map<string, PlantAcc>();
+  const routeMap = new Map<string, RouteAcc>();
+  const variantMap = new Map<string, VariantAcc>();
+  const chPlantMap = new Map<string, { channel: string; plant: string; sos: Set<string>; parties: Set<string>; openBags: number; plannedBags: number; openMt: number }>();
+  const ageBuckets = [
+    { label: '0 - 1 Day (Fresh)', min: 0, max: 1, sos: new Set<string>(), parties: new Set<string>(), openBags: 0, unplannedBags: 0 },
+    { label: '2 Days', min: 2, max: 2, sos: new Set<string>(), parties: new Set<string>(), openBags: 0, unplannedBags: 0 },
+    { label: '3 - 6 Days (Overdue)', min: 3, max: 6, sos: new Set<string>(), parties: new Set<string>(), openBags: 0, unplannedBags: 0 },
+    { label: '7+ Days (Critical)', min: 7, max: 99999, sos: new Set<string>(), parties: new Set<string>(), openBags: 0, unplannedBags: 0 },
+  ];
+
+  cleanedData.forEach((r) => {
+    const open = Math.max(0, Number(r.openQuantity) || 0);
+    if (open <= 0) return;
+    const key = buildOrderPlanKey(r.drCode, r.salesOrder, r.productCode, r.lineItemNo);
+    const planned = Math.min(open, plannedMap.get(key) || 0);
+    const unplanned = Math.max(0, open - planned);
+    const kg = parseUnitWeightKg(r.productDescription || r.productCode, bagWeightKg).kg;
+    const mt = (open * kg) / 1000;
+    const age = computeOrderAgingDays(r.orderDate) ?? 0;
+    const plant = normalizePlantCode(r.plantCode) || 'UNASSIGNED';
+    const route = (r.route || 'UNASSIGNED').trim();
+    const chLabel = r.distributionChannel || r.channel || 'STANDARD';
+    const skuKey = normalizeSkuKey(r.productCode || r.productDescription);
+
+    // Plant
+    let pa = plantMap.get(plant);
+    if (!pa) {
+      pa = {
+        plant,
+        channels: new Set(),
+        routes: new Set(),
+        parties: new Set(),
+        orders: new Set(),
+        skus: new Set(),
+        openBags: 0,
+        openMt: 0,
+        plannedBags: 0,
+        unplannedBags: 0,
+        overdue3dBags: 0,
+      };
+      plantMap.set(plant, pa);
+    }
+    pa.channels.add(chLabel);
+    if (route) pa.routes.add(route);
+    if (r.drCode) pa.parties.add(r.drCode);
+    if (r.salesOrder) pa.orders.add(r.salesOrder);
+    if (skuKey) pa.skus.add(skuKey);
+    pa.openBags += open;
+    pa.openMt += mt;
+    pa.plannedBags += planned;
+    pa.unplannedBags += unplanned;
+    if (age >= 3) pa.overdue3dBags += open;
+
+    // Route
+    let ra = routeMap.get(route);
+    if (!ra) {
+      ra = {
+        route,
+        channelKind: chLabel,
+        plants: new Set(),
+        parties: new Set(),
+        orders: new Set(),
+        skus: new Set(),
+        openBags: 0,
+        openMt: 0,
+        plannedBags: 0,
+        unplannedBags: 0,
+        maxAge: 0,
+      };
+      routeMap.set(route, ra);
+    }
+    ra.plants.add(plant);
+    if (r.drCode) ra.parties.add(r.drCode);
+    if (r.salesOrder) ra.orders.add(r.salesOrder);
+    if (skuKey) ra.skus.add(skuKey);
+    ra.openBags += open;
+    ra.openMt += mt;
+    ra.plannedBags += planned;
+    ra.unplannedBags += unplanned;
+    if (age > ra.maxAge) ra.maxAge = age;
+
+    // Variant
+    let va = variantMap.get(skuKey);
+    if (!va) {
+      va = {
+        sku: r.productCode,
+        desc: r.productDescription || r.productCode,
+        plants: new Set(),
+        orders: 0,
+        openBags: 0,
+        plannedBags: 0,
+        unplannedBags: 0,
+        overdue3dBags: 0,
+        unitKg: kg,
+      };
+      variantMap.set(skuKey, va);
+    }
+    va.plants.add(plant);
+    va.orders += 1;
+    va.openBags += open;
+    va.plannedBags += planned;
+    va.unplannedBags += unplanned;
+    if (age >= 3) va.overdue3dBags += open;
+
+    // Channel x Plant
+    const cpKey = `${chLabel}__${plant}`;
+    let cp = chPlantMap.get(cpKey);
+    if (!cp) {
+      cp = {
+        channel: chLabel,
+        plant,
+        sos: new Set(),
+        parties: new Set(),
+        openBags: 0,
+        plannedBags: 0,
+        openMt: 0,
+      };
+      chPlantMap.set(cpKey, cp);
+    }
+    if (r.salesOrder) cp.sos.add(r.salesOrder);
+    if (r.drCode) cp.parties.add(r.drCode);
+    cp.openBags += open;
+    cp.plannedBags += planned;
+    cp.openMt += mt;
+
+    // Ageing
+    const ab = ageBuckets.find((b) => age >= b.min && age <= b.max) || ageBuckets[0];
+    if (r.salesOrder) ab.sos.add(r.salesOrder);
+    if (r.drCode) ab.parties.add(r.drCode);
+    ab.openBags += open;
+    ab.unplannedBags += unplanned;
+  });
+
+  const cleanEndRow = Math.max(2, cleanedData.length + 1);
+  const archEndRow = Math.max(2, archive.length + 1);
+  const fgEndRow = Math.max(2, fgStock.length + 1);
+
+  // Sheet A: Pending_Plant_Summary (with Live SUMIF Formulas & Emerald Excel Theme)
+  const wsPlant = wb.addWorksheet('Pending_Plant_Summary');
+  wsPlant.mergeCells('A1:L1');
+  wsPlant.getCell('A1').value = `PLANT-WISE PENDING ORDERS SUMMARY (${plantMap.size} PLANTS · LIVE FORMULAS)`;
+  wsPlant.getCell('A1').fill = EXCEL_EMERALD_FILL;
+  wsPlant.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+  wsPlant.getRow(1).height = 24;
+  const pCols = ['Plant Code', 'Channels', 'Routes', 'Parties', 'SOs', 'SKUs', 'SAP Open Bags', 'Open MT', 'Planned Bags', 'Unplanned Bags', 'Overdue 3d+', 'Est Trucks'];
+  pCols.forEach((h, i) => {
+    const c = wsPlant.getRow(2).getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.border = THIN_BORDER;
+    c.alignment = { horizontal: i >= 2 ? 'right' : 'left', vertical: 'middle' };
+  });
+  const plantList = Array.from(plantMap.values()).sort((a, b) => b.openBags - a.openBags);
+  plantList.forEach((p, idx) => {
+    const r = idx + 3;
+    const row = wsPlant.getRow(r);
+    row.getCell(1).value = p.plant;
+    row.getCell(2).value = Array.from(p.channels).join(', ') || '-';
+    row.getCell(3).value = p.routes.size;
+    row.getCell(4).value = p.parties.size;
+    row.getCell(5).value = p.orders.size;
+    row.getCell(6).value = p.skus.size;
+    row.getCell(7).value =
+      p.plant === 'UNASSIGNED'
+        ? p.openBags
+        : {
+            formula: `IFERROR(SUMIF(Cleaned_Data!$Q$2:$Q$${cleanEndRow},A${r},Cleaned_Data!$H$2:$H$${cleanEndRow}),0)`,
+            result: p.openBags,
+          };
+    row.getCell(8).value = {
+      formula: `ROUND(G${r}*${bagWeightKg}/1000,2)`,
+      result: Number(p.openMt.toFixed(2)),
+    };
+    row.getCell(9).value = p.plannedBags;
+    row.getCell(10).value = { formula: `MAX(0,G${r}-I${r})`, result: p.unplannedBags };
+    row.getCell(11).value = p.overdue3dBags;
+    row.getCell(12).value = { formula: `ROUNDUP(J${r}/360,0)`, result: Math.ceil(p.unplannedBags / 360) };
+    for (let c = 1; c <= 12; c++) {
+      const cell = row.getCell(c);
+      cell.border = THIN_BORDER;
+      cell.font = { name: 'Calibri', size: 10, bold: c === 1 || c === 10 };
+      if (c === 8) cell.numFmt = '0.00';
+      else if (c >= 3) cell.numFmt = '#,##0';
+    }
+  });
+  if (plantList.length > 0) {
+    const tr = plantList.length + 3;
+    const totRow = wsPlant.getRow(tr);
+    totRow.getCell(1).value = 'GRAND TOTAL';
+    for (let c = 3; c <= 12; c++) {
+      const colL = colIndexToLetter(c);
+      totRow.getCell(c).value = { formula: `SUM(${colL}3:${colL}${tr - 1})` };
+      totRow.getCell(c).numFmt = c === 8 ? '0.00' : '#,##0';
+    }
+    for (let c = 1; c <= 12; c++) {
+      totRow.getCell(c).fill = solidFill('FFE2E8F0');
+      totRow.getCell(c).font = { name: 'Calibri', size: 10.5, bold: true };
+      totRow.getCell(c).border = THIN_BORDER;
+    }
+  }
+  applySheetLayoutAndPrint(wsPlant, 'cleaned_data', 2, 18);
+
+  // Sheet B: Pending_Route_Summary
+  const wsRt = wb.addWorksheet('Pending_Route_Summary');
+  wsRt.mergeCells('A1:L1');
+  wsRt.getCell('A1').value = `ROUTE-WISE PENDING ORDERS SUMMARY (${routeMap.size} ROUTES · LIVE FORMULAS)`;
+  wsRt.getCell('A1').fill = EXCEL_EMERALD_FILL;
+  wsRt.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+  wsRt.getRow(1).height = 24;
+  ['Route', 'Channel Kind', 'Plants', 'Parties', 'SOs', 'SKUs', 'SAP Open Bags', 'Open MT', 'Planned Bags', 'Unplanned Bags', 'Max Age (d)', 'Est Trucks'].forEach((h, i) => {
+    const c = wsRt.getRow(2).getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.border = THIN_BORDER;
+  });
+  const rtList = Array.from(routeMap.values()).sort((a, b) => b.unplannedBags - a.unplannedBags);
+  rtList.forEach((rt, idx) => {
+    const r = idx + 3;
+    const row = wsRt.getRow(r);
+    row.getCell(1).value = rt.route;
+    row.getCell(2).value = rt.channelKind;
+    row.getCell(3).value = Array.from(rt.plants).join(', ') || '-';
+    row.getCell(4).value = rt.parties.size;
+    row.getCell(5).value = rt.orders.size;
+    row.getCell(6).value = rt.skus.size;
+    row.getCell(7).value = {
+      formula: `IFERROR(SUMIF(Cleaned_Data!$D$2:$D$${cleanEndRow},A${r},Cleaned_Data!$H$2:$H$${cleanEndRow}),0)`,
+      result: rt.openBags,
+    };
+    row.getCell(8).value = { formula: `ROUND(G${r}*${bagWeightKg}/1000,2)`, result: Number(rt.openMt.toFixed(2)) };
+    row.getCell(9).value = {
+      formula: `IFERROR(SUMIF(Demand_Archive!$D$2:$D$${archEndRow},A${r},Demand_Archive!$K$2:$K$${archEndRow}),0)`,
+      result: rt.plannedBags,
+    };
+    row.getCell(10).value = { formula: `MAX(0,G${r}-I${r})`, result: rt.unplannedBags };
+    row.getCell(11).value = rt.maxAge;
+    row.getCell(12).value = { formula: `ROUNDUP(J${r}/360,0)`, result: Math.ceil(rt.unplannedBags / 360) };
+    for (let c = 1; c <= 12; c++) {
+      row.getCell(c).border = THIN_BORDER;
+      row.getCell(c).font = { name: 'Calibri', size: 10, bold: c === 1 || c === 10 };
+      if (c === 8) row.getCell(c).numFmt = '0.00';
+      else if (c >= 4) row.getCell(c).numFmt = '#,##0';
+    }
+  });
+  if (rtList.length > 0) {
+    const tr = rtList.length + 3;
+    const totRow = wsRt.getRow(tr);
+    totRow.getCell(1).value = 'GRAND TOTAL';
+    for (let c = 4; c <= 12; c++) {
+      if (c === 11) continue;
+      const colL = colIndexToLetter(c);
+      totRow.getCell(c).value = { formula: `SUM(${colL}3:${colL}${tr - 1})` };
+      totRow.getCell(c).numFmt = c === 8 ? '0.00' : '#,##0';
+    }
+    for (let c = 1; c <= 12; c++) {
+      totRow.getCell(c).fill = solidFill('FFE2E8F0');
+      totRow.getCell(c).font = { name: 'Calibri', size: 10.5, bold: true };
+      totRow.getCell(c).border = THIN_BORDER;
+    }
+  }
+  applySheetLayoutAndPrint(wsRt, 'route_planner', 2, 18);
+
+  // Sheet C: Order_Production_Plan (Live FG + Pipeline vs Open Orders!)
+  const wsProd = wb.addWorksheet('Order_Production_Plan');
+  wsProd.mergeCells('A1:M1');
+  wsProd.getCell('A1').value = 'VARIANT-WISE FG BALANCE & MILL ORDER PRODUCTION PLAN (LIVE FORMULAS)';
+  wsProd.getCell('A1').fill = EXCEL_EMERALD_FILL;
+  wsProd.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+  wsProd.getRow(1).height = 24;
+  [
+    'Priority',
+    'Material Code',
+    'Product Description',
+    'Plants',
+    'SAP Open Bags',
+    'Planned Bags',
+    'Ready FG Stock',
+    'Mill Pipeline',
+    'Total Supply (FG+Pipe)',
+    'Net To Produce (Bags)',
+    'Net Produce MT',
+    'Overdue 3d+ Bags',
+    'Status',
+  ].forEach((h, i) => {
+    const c = wsProd.getRow(2).getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.border = THIN_BORDER;
+  });
+
+  let totalProdGap = 0;
+  const prodRows = Array.from(variantMap.entries())
+    .map(([skuKey, v]) => {
+      const ready = fgBySku.get(skuKey)?.qty || 0;
+      const pipe = pipeBySku.get(skuKey) || 0;
+      const totalSupply = ready + pipe;
+      const netProd = Math.max(0, v.openBags - totalSupply);
+      totalProdGap += netProd;
+      return { ...v, ready, pipe, totalSupply, netProd };
+    })
+    .sort((a, b) => b.netProd - a.netProd || b.openBags - a.openBags);
+
+  prodRows.forEach((v, idx) => {
+    const r = idx + 3;
+    const row = wsProd.getRow(r);
+    row.getCell(1).value = {
+      formula: `IF(J${r}<=0,"4. COVERED",IF(L${r}>0,"1. CRITICAL",IF(G${r}<=0,"2. HIGH (0 FG)","3. PRODUCE")))`,
+      result:
+        v.netProd <= 0
+          ? '4. COVERED'
+          : v.overdue3dBags > 0
+          ? '1. CRITICAL'
+          : v.ready <= 0
+          ? '2. HIGH (0 FG)'
+          : '3. PRODUCE',
+    };
+    row.getCell(2).value = v.sku;
+    row.getCell(3).value = v.desc;
+    row.getCell(4).value = Array.from(v.plants).join(', ') || '-';
+    row.getCell(5).value = {
+      formula: `IFERROR(SUMIF(Cleaned_Data!$F$2:$F$${cleanEndRow},B${r},Cleaned_Data!$H$2:$H$${cleanEndRow}),0)`,
+      result: v.openBags,
+    };
+    row.getCell(6).value = {
+      formula: `IFERROR(SUMIF(Demand_Archive!$I$2:$I$${archEndRow},B${r},Demand_Archive!$K$2:$K$${archEndRow}),0)`,
+      result: v.plannedBags,
+    };
+    row.getCell(7).value = {
+      formula: `IFERROR(SUMIF(FG_Stock_Master!$A$2:$A$${fgEndRow},B${r},FG_Stock_Master!$C$2:$C$${fgEndRow}),0)`,
+      result: v.ready,
+    };
+    row.getCell(8).value = v.pipe;
+    row.getCell(9).value = { formula: `G${r}+H${r}`, result: v.totalSupply };
+    row.getCell(10).value = { formula: `MAX(0,E${r}-I${r})`, result: v.netProd };
+    row.getCell(11).value = {
+      formula: `ROUND(J${r}*${v.unitKg}/1000,2)`,
+      result: Number(((v.netProd * v.unitKg) / 1000).toFixed(2)),
+    };
+    row.getCell(12).value = v.overdue3dBags;
+    row.getCell(13).value = {
+      formula: `IF(J${r}<=0,"OK COVERED",IF(I${r}>=E${r},"PIPE COVERS","SHORT - PRODUCE"))`,
+      result: v.netProd <= 0 ? 'OK COVERED' : 'SHORT - PRODUCE',
+    };
+
+    const rowBg = v.netProd > 0 && v.overdue3dBags > 0 ? 'FFFFF1F2' : v.netProd > 0 ? 'FFFFFBEB' : 'FFECFDF5';
+    for (let c = 1; c <= 13; c++) {
+      const cell = row.getCell(c);
+      cell.fill = solidFill(rowBg);
+      cell.border = THIN_BORDER;
+      cell.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: c === 1 || c === 10 || c === 13,
+        color: { argb: c === 10 && v.netProd > 0 ? 'FFB91C1C' : 'FF0F172A' },
+      };
+      if (c === 11) cell.numFmt = '0.00';
+      else if (c >= 5 && c <= 12) cell.numFmt = '#,##0';
+    }
+  });
+  if (prodRows.length > 0) {
+    const tr = prodRows.length + 3;
+    const totRow = wsProd.getRow(tr);
+    totRow.getCell(1).value = 'TOTAL';
+    for (let c = 5; c <= 12; c++) {
+      const colL = colIndexToLetter(c);
+      totRow.getCell(c).value = { formula: `SUM(${colL}3:${colL}${tr - 1})` };
+      totRow.getCell(c).numFmt = c === 11 ? '0.00' : '#,##0';
+    }
+    for (let c = 1; c <= 13; c++) {
+      totRow.getCell(c).fill = solidFill('FFE2E8F0');
+      totRow.getCell(c).font = { name: 'Calibri', size: 10.5, bold: true };
+      totRow.getCell(c).border = THIN_BORDER;
+    }
+  }
+  applySheetLayoutAndPrint(wsProd, 'route_planner', 2, 18);
+
+  // Sheet D: Pending_Ageing_Channel
+  const wsAge = wb.addWorksheet('Pending_Ageing_Channel');
+  wsAge.mergeCells('A1:G1');
+  wsAge.getCell('A1').value = 'DISTRIBUTION CHANNEL x PLANT & ORDER AGEING MATRIX';
+  wsAge.getCell('A1').fill = EXCEL_EMERALD_FILL;
+  wsAge.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+  wsAge.getRow(1).height = 24;
+  ['Channel', 'Plant', 'SOs', 'Parties', 'SAP Open Bags', 'Open MT', 'Planned Bags'].forEach((h, i) => {
+    const c = wsAge.getRow(2).getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.border = THIN_BORDER;
+  });
+  const cpRows = Array.from(chPlantMap.values()).sort((a, b) => b.openBags - a.openBags);
+  cpRows.forEach((cp, idx) => {
+    const r = idx + 3;
+    const row = wsAge.getRow(r);
+    [cp.channel, cp.plant, cp.sos.size, cp.parties.size, cp.openBags, Number(cp.openMt.toFixed(2)), cp.plannedBags].forEach((v, ci) => {
+      const cell = row.getCell(ci + 1);
+      cell.value = v;
+      cell.border = THIN_BORDER;
+      if (ci === 5) cell.numFmt = '0.00';
+      else if (ci >= 2) cell.numFmt = '#,##0';
+    });
+  });
+
+  const ageStartRow = cpRows.length + 5;
+  wsAge.mergeCells(`A${ageStartRow}:E${ageStartRow}`);
+  wsAge.getCell(`A${ageStartRow}`).value = 'ORDER AGEING BREAKDOWN (0-1d / 2d / 3-6d / 7+d)';
+  wsAge.getCell(`A${ageStartRow}`).fill = solidFill('FF1E293B');
+  wsAge.getCell(`A${ageStartRow}`).font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+  ['Ageing Bucket', 'Orders (SO)', 'Parties', 'SAP Open Bags', 'Unplanned Bags'].forEach((h, i) => {
+    const c = wsAge.getRow(ageStartRow + 1).getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.border = THIN_BORDER;
+  });
+  ageBuckets.forEach((b, idx) => {
+    const row = wsAge.getRow(ageStartRow + 2 + idx);
+    [b.label, b.sos.size, b.parties.size, b.openBags, b.unplannedBags].forEach((v, ci) => {
+      const cell = row.getCell(ci + 1);
+      cell.value = v;
+      cell.border = THIN_BORDER;
+      if (ci >= 1) cell.numFmt = '#,##0';
+    });
+  });
+  applySheetLayoutAndPrint(wsAge, 'cleaned_data', 2, 18);
+
+  return { totalProdGap };
+}
+
+function addFreightAndMasterAndMisSheets(
+  wb: ExcelJS.Workbook,
+  params: {
+    cleanedData: CleanedOrderRow[];
+    archive: ArchiveRecord[];
+    demandMeta?: Record<string, DemandLogisticsMeta>;
+    opsConfig?: WorkspaceOpsConfig;
+    bagWeightKg: number;
+    lastSapRecoSnapshot?: PersistedSapBillingRecoSnapshot | null;
+  }
+): { totalFreightPayable: number } {
+  const { cleanedData, archive, demandMeta, opsConfig, bagWeightKg, lastSapRecoSnapshot } = params;
+
+  // 1. Freight_Settlement_Ledger (with Live Net Payable Formulas)
+  const freightRows = buildTransporterFreightLedger({
+    archive,
+    demandMeta: demandMeta || {},
+    vehicleDirectory: opsConfig?.vehicleDirectory || [],
+    defaultBagWeightKg: bagWeightKg,
+  });
+  const wsFr = wb.addWorksheet('Freight_Settlement_Ledger');
+  wsFr.mergeCells('A1:AA1');
+  wsFr.getCell('A1').value = `TRANSPORTER FREIGHT & KANTA SETTLEMENT LEDGER (${freightRows.length} TRIPS · LIVE FORMULAS)`;
+  wsFr.getCell('A1').fill = EXCEL_EMERALD_FILL;
+  wsFr.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+  wsFr.getRow(1).height = 24;
+  const frHeaders = [
+    'SR', 'Date / Time', 'Demand ID', 'Colour', 'Vehicle No', 'Route', 'Transporter', 'Driver',
+    'LR / Gate Pass', 'Kanta Slip', 'SAP OBD', 'Bags', 'Planned MT', 'Kanta Net MT', 'Variance Kg',
+    'Base Freight (Rs)', 'Detention (Rs)', 'Extra / Adj (Rs)', 'Net Payable (Rs)', 'TDS %',
+    'TDS Amt (Rs)', 'After TDS (Rs)', 'POD Status', 'POD Short Bags', 'UTR / Pay Ref', 'Status', 'Bill No',
+  ];
+  frHeaders.forEach((h, i) => {
+    const c = wsFr.getRow(2).getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.border = THIN_BORDER;
+  });
+  let totalFreightPayable = 0;
+  freightRows.forEach((r, idx) => {
+    const rx = idx + 3;
+    totalFreightPayable += r.netPayable;
+    const row = wsFr.getRow(rx);
+    const vals = [
+      idx + 1, formatDisplayDateTime(r.dateTime), r.demandId, r.colorCode, r.vehicleNo, r.route || 'ALL',
+      r.transporterName || '-', r.driverName || '-', r.lrChallanNo || '-', r.kantaSlipNo || '-',
+      r.sapObdNo || '-', r.totalBags, r.plannedMt, r.kantaNetMt || 0, r.kantaNetMt > 0 ? r.varianceKg : 0,
+      r.baseFreight, r.detentionCharge, r.freightAdjustment,
+      { formula: `P${rx}+Q${rx}+R${rx}`, result: r.netPayable },
+      r.tdsPct || 0,
+      { formula: `ROUND(S${rx}*T${rx}/100,0)`, result: r.tdsAmount || 0 },
+      { formula: `S${rx}-U${rx}`, result: r.payableAfterTds ?? r.netPayable },
+      r.podStatus || 'PENDING', r.podShortageBags || 0, r.paymentUtrNo || '-', r.settlementStatus, r.freightBillNo || '-',
+    ];
+    vals.forEach((v, ci) => {
+      const cell = row.getCell(ci + 1);
+      cell.value = v as ExcelJS.CellValue;
+      cell.border = THIN_BORDER;
+      if (ci === 12 || ci === 13) cell.numFmt = '0.00';
+      else if (ci === 11 || (ci >= 14 && ci <= 21) || ci === 23) cell.numFmt = '#,##0';
+    });
+  });
+  if (freightRows.length > 0) {
+    const tr = freightRows.length + 3;
+    const tot = wsFr.getRow(tr);
+    tot.getCell(11).value = 'GRAND TOTAL';
+    [12, 13, 14, 16, 17, 18, 19, 21, 22].forEach((cIdx) => {
+      const L = colIndexToLetter(cIdx);
+      tot.getCell(cIdx).value = { formula: `SUM(${L}3:${L}${tr - 1})` };
+      tot.getCell(cIdx).numFmt = cIdx === 13 || cIdx === 14 ? '0.00' : '#,##0';
+    });
+    for (let c = 1; c <= 27; c++) {
+      tot.getCell(c).fill = solidFill('FFE2E8F0');
+      tot.getCell(c).font = { name: 'Calibri', size: 10.5, bold: true };
+      tot.getCell(c).border = THIN_BORDER;
+    }
+  }
+  applySheetLayoutAndPrint(wsFr, 'freight_ledger', 2, 18);
+
+  // 2. MIS_Executive_Summary + Transporter_Ledger
+  const misReport = buildMonthlyMisSummary({
+    archive,
+    cleanedData,
+    demandMeta: demandMeta || {},
+    vehicleDirectory: opsConfig?.vehicleDirectory || [],
+    monthKey: 'ALL',
+    defaultBagWeightKg: bagWeightKg,
+  });
+  const wsMis = wb.addWorksheet('MIS_Executive_Summary');
+  wsMis.mergeCells('A1:D1');
+  wsMis.getCell('A1').value = `DISPATCH & FREIGHT MIS EXECUTIVE SUMMARY (${misReport.monthLabel})`;
+  wsMis.getCell('A1').fill = EXCEL_EMERALD_FILL;
+  wsMis.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+  wsMis.getRow(1).height = 24;
+  ['Metric', 'Value', 'Unit', 'Notes'].forEach((h, i) => {
+    const c = wsMis.getRow(2).getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.border = THIN_BORDER;
+  });
+  const misKpis: Array<[string, number | { formula: string; result: number }, string, string]> = [
+    ['Total Vehicle Demands', { formula: 'IFERROR(MAX(0,COUNTA(Freight_Settlement_Ledger!C3:C2000)),0)', result: misReport.totalDemands }, 'Trips', `${misReport.sapPunchedCount} SAP Punched`],
+    ['Unique Vehicles Deployed', misReport.totalVehicles, 'Trucks', `${misReport.totalParties} Active Dealers`],
+    ['Total Dispatched Bags', { formula: 'IFERROR(SUM(Demand_Archive!K:K),0)', result: misReport.totalBags }, 'Bags', 'Live from Demand_Archive'],
+    ['Total Planned Weight', { formula: 'IFERROR(SUM(Freight_Settlement_Ledger!M3:M2000),0)', result: misReport.totalPlannedMt }, 'MT', 'Live MT sum'],
+    ['Total Base Freight', { formula: 'IFERROR(SUM(Freight_Settlement_Ledger!P3:P2000),0)', result: misReport.totalBaseFreight }, 'INR', 'Master rate + manual'],
+    ['Total Detention Charges', { formula: 'IFERROR(SUM(Freight_Settlement_Ledger!Q3:Q2000),0)', result: misReport.totalDetention }, 'INR', 'Gate wait charges'],
+    ['Net Freight Payable', { formula: 'IFERROR(SUM(Freight_Settlement_Ledger!S3:S2000),0)', result: misReport.totalNetPayable }, 'INR', 'Base + Detention + Adj'],
+    ['Freight Settled (Paid)', misReport.settledAmount, 'INR', 'Settled trips'],
+    ['Freight Pending Balance', misReport.pendingAmount, 'INR', 'Unsettled trips'],
+  ];
+  misKpis.forEach(([m, v, u, n], i) => {
+    const row = wsMis.getRow(i + 3);
+    row.getCell(1).value = m;
+    row.getCell(2).value = v as ExcelJS.CellValue;
+    row.getCell(3).value = u;
+    row.getCell(4).value = n;
+    row.getCell(2).numFmt = u === 'MT' ? '0.00' : '#,##0';
+    for (let c = 1; c <= 4; c++) row.getCell(c).border = THIN_BORDER;
+  });
+  wsMis.getColumn(1).width = 30;
+  wsMis.getColumn(2).width = 18;
+  wsMis.getColumn(3).width = 12;
+  wsMis.getColumn(4).width = 36;
+
+  // 3. Detailed 360 Reco & Date/Party/Salesman/Manager MIS
+  const detailedBundle = buildDetailedMisAndFullReco({
+    cleanedData,
+    archive,
+    demandMeta: demandMeta || {},
+    partyRouteMaster: opsConfig?.partyRouteMaster || [],
+    sapRecoSnapshot: lastSapRecoSnapshot || null,
+    vehicleDirectory: opsConfig?.vehicleDirectory || [],
+    filters: buildDefaultDetailedMisFilter(),
+    defaultBagWeightKg: bagWeightKg,
+  });
+
+  const ws360 = wb.addWorksheet('360_Full_Reconciliation');
+  ws360.mergeCells('A1:U1');
+  ws360.getCell('A1').value = `360 FULL RECONCILIATION & ACTION SUGGESTIONS (${detailedBundle.full360Reco.discrepancyCount} GAPS)`;
+  ws360.getCell('A1').fill = solidFill(detailedBundle.full360Reco.isZeroError ? 'FF065F46' : 'FF991B1B');
+  ws360.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+  [
+    'SR', 'Bucket', 'Error Flag', 'Date', 'Demand ID', 'Gaadi', 'SAP Gaadi', 'SAP OBD', 'Sales Order',
+    'DR Code', 'Party Name', 'Route', 'Plant', 'Channel', 'Salesman', 'Sales Mgr', 'SKU',
+    'Open Qty', 'Planned Qty', 'SAP Billed Qty', 'Action Suggestion',
+  ].forEach((h, i) => {
+    const c = ws360.getRow(2).getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.border = THIN_BORDER;
+  });
+  detailedBundle.full360Reco.items.slice(0, 2500).forEach((it, idx) => {
+    const row = ws360.getRow(idx + 3);
+    [
+      idx + 1, it.category, it.isDiscrepancy ? 'ACTION NEEDED' : 'OK',
+      it.dateIso ? formatDisplayDate(it.dateIso) : '-', it.demandId || '-',
+      it.vehicleNo || '-', it.sapVehicleNo || '-', it.obdNo || '-', it.salesOrder || '-',
+      it.drCode || '-', it.partyName || '-', it.route || '-', it.plantCode || '-',
+      it.distributionChannelLabel || '-', it.salesman || '-', it.salesManager || '-',
+      it.materialCode || '-', it.sapOpenQty, it.plannedQty, it.actualBilledQty, it.suggestedAction || it.diagnosis,
+    ].forEach((v, ci) => {
+      const cell = row.getCell(ci + 1);
+      cell.value = v;
+      cell.border = THIN_BORDER;
+      if (it.isDiscrepancy) cell.fill = solidFill('FFFFF1F2');
+      if (ci >= 17 && ci <= 19) cell.numFmt = '#,##0';
+    });
+  });
+  applySheetLayoutAndPrint(ws360, 'ops_radar', 2, 18);
+
+  const wsSmMis = wb.addWorksheet('Salesman_Manager_MIS');
+  wsSmMis.mergeCells('A1:I1');
+  wsSmMis.getCell('A1').value = 'DAILY PARTY / SALESMAN / SALES MANAGER / ROUTE MIS';
+  wsSmMis.getCell('A1').fill = EXCEL_EMERALD_FILL;
+  wsSmMis.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+  ['Salesman', 'Sales Manager', 'Parties', 'Trucks', 'Routes', 'Open Bags', 'Planned Bags', 'Billed Bags', 'Pending Bal'].forEach((h, i) => {
+    const c = wsSmMis.getRow(2).getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.border = THIN_BORDER;
+  });
+  detailedBundle.salesmanWise.forEach((sm, idx) => {
+    const row = wsSmMis.getRow(idx + 3);
+    [
+      sm.salesman, sm.salesManagers.join(', '), sm.partiesCount, sm.vehiclesCount, sm.routesCount,
+      sm.openPendingPoolBags, sm.plannedBags, sm.billedBags, sm.remainingOpenBags,
+    ].forEach((v, ci) => {
+      const cell = row.getCell(ci + 1);
+      cell.value = v;
+      cell.border = THIN_BORDER;
+      if (ci >= 2) cell.numFmt = '#,##0';
+    });
+  });
+  applySheetLayoutAndPrint(wsSmMis, 'ops_radar', 2, 18);
+
+  // 4. Master Directories (DR_Agency_Route_Master & Vehicle_Master) for Offline VLOOKUP/VBA
+  const syncedParties = buildSyncedPartyMasterEntries(
+    opsConfig?.partyRouteMaster || [],
+    cleanedData,
+    archive,
+    opsConfig?.agencyRules || {}
+  ).entries;
+  const syncedVehicles = buildSyncedVehicleDirectoryEntries(
+    opsConfig?.vehicleDirectory || [],
+    archive,
+    demandMeta || {}
+  ).entries;
+
+  const wsParties = wb.addWorksheet('DR_Agency_Route_Master');
+  wsParties.mergeCells('A1:K1');
+  wsParties.getCell('A1').value = `DR CODE / AGENCY / ROUTE MASTER DIRECTORY (${syncedParties.length})`;
+  wsParties.getCell('A1').fill = EXCEL_EMERALD_FILL;
+  wsParties.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+  ['SR', 'DR Code', 'AG No', 'Party Name', 'Route', 'Default Channel', 'POS Code', 'Default Vehicle No', 'Salesman', 'Sales Manager', 'Status / Credit Note'].forEach((h, i) => {
+    const c = wsParties.getRow(2).getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.border = THIN_BORDER;
+  });
+  syncedParties.forEach((p, idx) => {
+    const row = wsParties.getRow(idx + 3);
+    [
+      idx + 1, p.drCode, p.agNo, p.partyName, p.route, p.defaultChannel, p.posCode,
+      p.defaultVehicleNo, p.salesman || '', p.salesManager || '', p.creditNote || p.status,
+    ].forEach((v, ci) => {
+      const c = row.getCell(ci + 1);
+      c.value = v;
+      c.border = THIN_BORDER;
+    });
+  });
+  applySheetLayoutAndPrint(wsParties, 'master_sheet', 2, 18);
+
+  const wsVeh = wb.addWorksheet('Vehicle_Master');
+  wsVeh.mergeCells('A1:I1');
+  wsVeh.getCell('A1').value = `VEHICLE & TRANSPORTER MASTER (${syncedVehicles.length})`;
+  wsVeh.getCell('A1').fill = EXCEL_EMERALD_FILL;
+  wsVeh.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
+  ['SR', 'Vehicle No', 'Transporter Name', 'Driver Name', 'Driver Mobile', 'Capacity (MT)', 'Max Bags', 'Freight Mode', 'Freight Rate (Rs)'].forEach((h, i) => {
+    const c = wsVeh.getRow(2).getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.border = THIN_BORDER;
+  });
+  syncedVehicles.forEach((v, idx) => {
+    const row = wsVeh.getRow(idx + 3);
+    [
+      idx + 1, v.vehicleNo, v.transporterName, v.driverName, v.driverMobile,
+      v.defaultCapacityMt || 0, v.maxBags || 0, v.freightMode, v.freightRate || 0,
+    ].forEach((val, ci) => {
+      const c = row.getCell(ci + 1);
+      c.value = val;
+      c.border = THIN_BORDER;
+    });
+  });
+  applySheetLayoutAndPrint(wsVeh, 'master_sheet', 2, 18);
+
+  return { totalFreightPayable };
+}
+
+export interface FullWorkbookExportParams {
   cleanedData: CleanedOrderRow[];
   archive: ArchiveRecord[];
   currentMatrix: DemandMatrixData | null;
-  quickInput?: { vehicleNo: string; rawParties: string; routeFilter: string };
+  quickInput?: {
+    vehicleNo: string;
+    rawParties: string;
+    routeFilter: string;
+    freightRate?: number;
+    freightMode?: string;
+    transporter?: string;
+    channel?: string;
+    posCode?: string;
+  };
   demandMeta?: Record<string, DemandLogisticsMeta>;
   defaultBagWeightKg?: number;
   fgStock?: FgStockItem[];
   fgDeductionMode?: FgDeductionMode;
   fgBaselineAt?: string;
-}): Promise<void> {
+  opsConfig?: WorkspaceOpsConfig;
+  lastSapRecoSnapshot?: PersistedSapBillingRecoSnapshot | null;
+}
+
+export async function buildFullWorkbookExcelObject(
+  params: FullWorkbookExportParams
+): Promise<ExcelJS.Workbook> {
   const wb = new ExcelJS.Workbook();
   wb.creator = 'GaadiDispatch';
   wb.created = new Date();
   const bagWeightKg = params.defaultBagWeightKg || 50;
+  const fgList = params.fgStock || [];
+  const fgMode: FgDeductionMode = params.fgDeductionMode || 'UNPUNCHED';
 
-  // 1. Quick_Input (Blue tab — includes Live KPI Formulas + 20-Macro Launcher Layout)
-  addQuickInputSheet(wb, params.cleanedData, params.archive, params.quickInput);
+  // Compute Quick Input KPI totals ahead of rendering Quick_Input so cached values match live formulas
+  const totalReadyFg = fgList.reduce((s, item) => s + Math.max(0, Number(item.stockQty) || 0), 0);
 
-  // 2. Demand_View (Green tab) + 3. OBD_Punch_Sheet (Orange tab)
+  // Add Pending Executive Summaries + Production Plan FIRST to obtain live totals, or add in logical workbook order!
+  // We'll create Quick_Input first so it's Tab #1 in Excel, passing computed totals!
+  const preProdPlanned = buildPlannedQtyMap(params.archive);
+  const prePipe = new Map<string, number>();
+  (params.opsConfig?.millPipeline || []).forEach((b) => {
+    if (b.status === 'CANCELLED') return;
+    const remQty = Math.max(0, (Number(b.expectedQty) || 0) - (Number(b.receivedQty) || 0));
+    const k = normalizeSkuKey(b.materialCode || b.productDescription);
+    if (k && remQty > 0) prePipe.set(k, (prePipe.get(k) || 0) + remQty);
+  });
+  const preFg = new Map<string, number>();
+  fgList.forEach((it) => {
+    const k = normalizeSkuKey(it.materialCode || it.productDescription);
+    if (k) preFg.set(k, (preFg.get(k) || 0) + Math.max(0, Number(it.stockQty) || 0));
+  });
+  const preReq = new Map<string, number>();
+  params.cleanedData.forEach((r) => {
+    const o = Math.max(0, Number(r.openQuantity) || 0);
+    if (o <= 0) return;
+    const pk = buildOrderPlanKey(r.drCode, r.salesOrder, r.productCode, r.lineItemNo);
+    void pk;
+    void preProdPlanned;
+    const k = normalizeSkuKey(r.productCode || r.productDescription);
+    if (k) preReq.set(k, (preReq.get(k) || 0) + o);
+  });
+  let totalProdGap = 0;
+  preReq.forEach((reqQty, sku) => {
+    const avail = (preFg.get(sku) || 0) + (prePipe.get(sku) || 0);
+    totalProdGap += Math.max(0, reqQty - avail);
+  });
+  const preFreight = buildTransporterFreightLedger({
+    archive: params.archive,
+    demandMeta: params.demandMeta || {},
+    vehicleDirectory: params.opsConfig?.vehicleDirectory || [],
+    defaultBagWeightKg: bagWeightKg,
+  });
+  const totalFreightPayable = preFreight.reduce((s, r) => s + r.netPayable, 0);
+
+  // 1. Quick_Input (Emerald Excel Look — Full Entry Box + Live KPI Dashboard + 25 Macro Slots + J:P Pre-Demand Table)
+  addQuickInputSheet(wb, params.cleanedData, params.archive, params.quickInput, {
+    totalReadyFg,
+    totalProdGap,
+    totalFreightPayable,
+    currentMatrix: params.currentMatrix,
+    bagWeightKg,
+  });
+
+  // 2. Demand_View + 3. OBD_Punch_Sheet
   if (params.currentMatrix) {
     const wsView = wb.addWorksheet('Demand_View');
     const curMeta = getDemandMetaEntry(params.demandMeta, params.currentMatrix.demandId);
@@ -3441,21 +5779,21 @@ export async function exportFullWorkbookExcel(params: {
     addSapPunchSheet(wb, []);
   }
 
-  // 4. Demand_Row_Wise (Deep Emerald-Teal tab)
+  // 4. Demand_Row_Wise
   const rowWiseLines =
     params.archive.length > 0
       ? buildRowWiseLinesFromArchive(params.archive)
       : buildRowWiseLinesFromMatrix(params.currentMatrix, params.archive);
   addRowWiseSheet(wb, rowWiseLines);
 
-  // 5. Product_Tally (Rose-Magenta tab — Godown Loading Tally)
+  // 5. Product_Tally
   const productTallyRows = buildProductTally(params.archive, bagWeightKg);
   addProductTallySheet(wb, productTallyRows);
 
-  // 6. Demand_Archive (Purple tab)
+  // 6. Demand_Archive
   addArchiveSheet(wb, params.archive);
 
-  // 7. All_Demands_Merged (Teal tab)
+  // 7. All_Demands_Merged
   const merged = buildAllMergedMatrix(params.archive);
   if (merged) {
     const wsMerged = wb.addWorksheet('All_Demands_Merged');
@@ -3475,7 +5813,7 @@ export async function exportFullWorkbookExcel(params: {
     applySheetLayoutAndPrint(wsMergedEmpty, 'all_merged', 2, 20);
   }
 
-  // 8. All_Demands_Individual (Gold tab)
+  // 8. All_Demands_Individual
   const indivBlocks = buildAllIndividualMatrices(params.archive);
   if (indivBlocks.length > 0) {
     const wsIndiv = wb.addWorksheet('All_Demands_Individual');
@@ -3504,26 +5842,34 @@ export async function exportFullWorkbookExcel(params: {
     applySheetLayoutAndPrint(wsIndivEmpty, 'all_individual', 2, 18);
   }
 
-  // 9. Daily_Vehicle_Summary (Dark Navy tab)
+  // 9. Daily_Vehicle_Summary
   const summary = buildDailyVehicleSummary(params.archive, bagWeightKg);
   addDailySummarySheet(wb, summary);
 
-  // 10. Remaining_Open_Balance (Crimson tab)
+  // 10. Remaining_Open_Balance
   const balance = buildRemainingOpenBalance(params.cleanedData, params.archive);
   addRemainingBalanceSheet(wb, balance);
 
-  // 10B. Partial_Reduced_Materials (Amber tab — Material reductions & FG shortfalls during demand planning)
+  // 10B. Partial_Reduced_Materials
   const partialData = buildPartialReducedMaterialRows(params.cleanedData, params.archive);
   addPartialMaterialsSheet(wb, partialData.rows, partialData.materialSummaries);
 
-  // 10C. Daily Dispatch Register Summary & Details (Teal tab)
+  // 10C. Daily Dispatch Register Summary & Details
   const register = buildDailyDispatchRegister(params.cleanedData, params.archive, bagWeightKg);
   addDispatchRegisterSummarySheet(wb, register);
   addDispatchRegisterDetailsSheet(wb, register.details);
 
+  // 10D. NEW: Pending Plant/Route/Production Plan/Ageing Executive Summary Sheets (Live SUMIF Formulas!)
+  addPendingExecutiveSummarySheets(
+    wb,
+    params.cleanedData,
+    params.archive,
+    fgList,
+    params.opsConfig,
+    bagWeightKg
+  );
+
   // 11. Route_Summary + FG_Stock_Master + Dedicated Separate Sheet per Route
-  const fgList = params.fgStock || [];
-  const fgMode: FgDeductionMode = params.fgDeductionMode || 'UNPUNCHED';
   const routeOverviews =
     params.cleanedData.length > 0
       ? computeAllRoutesOverview({
@@ -3550,18 +5896,41 @@ export async function exportFullWorkbookExcel(params: {
     addRoutePlanSheet(wb, `Route_${ov.route}`, ov.route, rtPlan);
   }
 
-  // 12. Cleaned_Data (Steel Blue tab)
+  // 11B. NEW: Freight Settlement, MIS Executive Summary, Salesman/Manager MIS, 360 Reco & Master Directories
+  addFreightAndMasterAndMisSheets(wb, {
+    cleanedData: params.cleanedData,
+    archive: params.archive,
+    demandMeta: params.demandMeta,
+    opsConfig: params.opsConfig,
+    bagWeightKg,
+    lastSapRecoSnapshot: params.lastSapRecoSnapshot,
+  });
+
+  // 12. Cleaned_Data
   addCleanedDataSheet(wb, params.cleanedData);
 
-  // 13. VBA_Macro_Setup (Slate tab — 4-step .xlsm setup & 20-macro index)
+  // 13. VBA_Macro_Setup (25 Macros Index)
   addVbaSetupGuideSheet(wb);
 
+  return wb;
+}
+
+export async function buildFullWorkbookExcelBuffer(
+  params: FullWorkbookExportParams
+): Promise<Uint8Array> {
+  const wb = await buildFullWorkbookExcelObject(params);
+  const rawBuf = await wb.xlsx.writeBuffer();
+  return new Uint8Array(rawBuf);
+}
+
+export async function exportFullWorkbookExcel(params: FullWorkbookExportParams): Promise<void> {
+  const wb = await buildFullWorkbookExcelObject(params);
   const now = new Date();
   const pad = (n: number) => String(n).padStart(2, '0');
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(
     now.getHours()
   )}${pad(now.getMinutes())}`;
-  await triggerWorkbookDownload(wb, `Dispatch_Demand_Workbook_V17_${stamp}.xlsx`);
+  await triggerWorkbookDownload(wb, `Dispatch_Demand_Workbook_V18_${stamp}.xlsx`);
 }
 
 /* =========================================================
@@ -5811,6 +8180,10 @@ function findSapBillingQtyHeaderIndex(headers: string[]): number {
     'dispatch quantity',
     'dispatched qty',
     'dispatched quantity',
+    'despatch qty',
+    'despatch quantity',
+    'despatched qty',
+    'despatched quantity',
     'issued qty',
     'issued quantity',
     'delivery quantity',
@@ -5851,6 +8224,8 @@ function findSapBillingQtyHeaderIndex(headers: string[]): number {
     'picking qty',
     'dispatch qty',
     'dispatched qty',
+    'despatch qty',
+    'despatched qty',
     'delivery qty',
     'delivery quantity',
     'deliv qty',
@@ -5867,16 +8242,26 @@ function findSapBillingQtyHeaderIndex(headers: string[]): number {
     if (idx !== -1) return idx;
   }
 
-  // Tier 3: Generic "quantity" / "qty" ONLY if NOT an Order/Target/Open/Pending/Weight/Value column
-  for (const cand of ['quantity', 'qty']) {
+  // Tier 3: Generic "quantity" / "qty" / "bags" / "wt" ONLY if NOT an Order/Target/Open/Pending/Value column
+  for (const cand of ['quantity', 'qty', 'bags', 'despatch', 'dispatch', 'billed', 'invoiced']) {
     const idx = norms.findIndex(
       (h) => (h === cand || h.includes(cand)) && !isExcludedSapOrderQtyHeader(h)
     );
     if (idx !== -1) return idx;
   }
 
+  // Tier 4: Net weight / weight MT fallback (if no bag/qty col exists)
+  const wtIdx = norms.findIndex(
+    (h) =>
+      (h.includes('net wt') || h.includes('net weight') || h.includes('desp wt') || h.includes('dispatch wt') || h.includes('mt')) &&
+      !h.includes('amount') &&
+      !h.includes('value') &&
+      !h.includes('rate')
+  );
+  if (wtIdx !== -1) return wtIdx;
+
   // Last fallback: any column with qty/quantity
-  return findHeaderIndex(headers, ['Quantity', 'Qty'], 9999);
+  return findHeaderIndex(headers, ['Quantity', 'Qty', 'Bags'], 9999);
 }
 
 function parseSapNumericCell(val: unknown): number {
@@ -5900,7 +8285,7 @@ function isSapSubtotalOrJunkRow(
   rawRow?: unknown[]
 ): boolean {
   const joined = `${obdNo} ${salesOrder} ${materialCode}`.trim().toUpperCase();
-  if (!joined) return true;
+  if (!joined && !rawRow?.some((c) => String(c ?? '').trim())) return true;
   if (
     obdNo.startsWith('*') ||
     salesOrder.startsWith('*') ||
@@ -5931,7 +8316,29 @@ function isSapSubtotalOrJunkRow(
   return false;
 }
 
-export async function parseSapBillingReportFile(file: File): Promise<{
+export interface SapBillingColumnOverrides {
+  billingObd?: string;
+  billingSo?: string;
+  billingDr?: string;
+  billingParty?: string;
+  billingMat?: string;
+  billingQty?: string;
+  billingVeh?: string;
+  billingDate?: string;
+  billingRoute?: string;
+  billingAg?: string;
+  billingPos?: string;
+  billingPlant?: string;
+}
+
+export async function parseSapBillingReportFile(
+  file: File,
+  opts?: {
+    overrides?: SapBillingColumnOverrides;
+    defaultBagWeightKg?: number;
+    autoConvertMtToBags?: boolean;
+  }
+): Promise<{
   lines: SapBillingExcelLine[];
   fileName: string;
   detectedQtyColIndex: number;
@@ -5939,58 +8346,206 @@ export async function parseSapBillingReportFile(file: File): Promise<{
   detectedSoHeader: string;
   detectedObdHeader: string;
   detectedMatHeader: string;
+  detectedDrHeader: string;
+  detectedVehHeader: string;
+  detectedPartyHeader: string;
+  detectedDateHeader: string;
+  detectedRouteHeader: string;
+  detectedAgHeader: string;
+  detectedPosHeader: string;
+  detectedPlantHeader: string;
+  detectedHeaders: string[];
   qtyColumnOptions: Array<{ colIndex: number; header: string; sampleTotal: number }>;
 }> {
   const buffer = await file.arrayBuffer();
   const workbook = XLSX.read(buffer, { type: 'array', cellDates: true });
-  const firstSheet = workbook.SheetNames[0];
-  if (!firstSheet) {
+  if (workbook.SheetNames.length === 0) {
     throw new Error('Selected SAP file has no worksheets.');
   }
-  const sheet = workbook.Sheets[firstSheet];
-  const rawGrid = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '' });
-  if (rawGrid.length < 2) {
-    throw new Error('No SAP OBD / Billing rows found in the uploaded file.');
-  }
 
-  let headerRowIdx = 0;
-  for (let i = 0; i < Math.min(30, rawGrid.length); i++) {
-    const rowHdrs = (rawGrid[i] as unknown[]).map((c) => normalizeExcelHeaderText(String(c || '')));
-    if (rowHdrs.filter(Boolean).length < 2) continue;
-    const hasObdCell = rowHdrs.some(
-      (h) =>
-        h === 'delivery' ||
-        h === 'obd' ||
-        h === 'outbound delivery' ||
-        h === 'delivery document' ||
-        h === 'deliv.' ||
-        h.includes('sap obd') ||
-        h.includes('obd no') ||
-        h.includes('billing doc') ||
-        h.includes('invoice no') ||
-        h.includes('invoice number') ||
-        h === 'vbeln'
-    );
-    const hasRefCell = rowHdrs.some(
-      (h) =>
-        h.includes('sales order') ||
-        h.includes('sales document') ||
-        h.includes('reference doc') ||
-        h.includes('ref. doc') ||
-        h.includes('preceding doc') ||
-        h.includes('originating doc') ||
-        h.includes('material') ||
-        h.includes('vgbel')
-    );
-    if (hasObdCell && hasRefCell) {
-      headerRowIdx = i;
-      break;
+  const savedProfile = loadSapColumnMapping();
+  const customMap: SapBillingColumnOverrides = {
+    billingObd: opts?.overrides?.billingObd ?? savedProfile.billingObd,
+    billingSo: opts?.overrides?.billingSo ?? savedProfile.billingSo,
+    billingDr: opts?.overrides?.billingDr ?? savedProfile.billingDr,
+    billingParty: opts?.overrides?.billingParty ?? savedProfile.billingParty,
+    billingMat: opts?.overrides?.billingMat ?? savedProfile.billingMat,
+    billingQty: opts?.overrides?.billingQty ?? savedProfile.billingQty,
+    billingVeh: opts?.overrides?.billingVeh ?? savedProfile.billingVeh,
+    billingDate: opts?.overrides?.billingDate ?? savedProfile.billingDate,
+    billingRoute: opts?.overrides?.billingRoute ?? savedProfile.billingRoute,
+    billingAg: opts?.overrides?.billingAg ?? savedProfile.billingAg,
+    billingPos: opts?.overrides?.billingPos ?? savedProfile.billingPos,
+    billingPlant: opts?.overrides?.billingPlant ?? savedProfile.billingPlant,
+  };
+
+  const scoreBillingHeaderRow = (rowHdrs: string[]): number => {
+    const nonEmpty = rowHdrs.filter(Boolean).length;
+    if (nonEmpty < 2) return 0;
+    let score = 0;
+    const mappedNames = Object.values(customMap)
+      .map((v) => normalizeExcelHeaderText(v || ''))
+      .filter(Boolean);
+    for (const m of mappedNames) {
+      if (rowHdrs.some((h) => h === m || (m.length >= 3 && h.includes(m)))) score += 4;
     }
+    if (
+      rowHdrs.some((h) =>
+        [
+          'delivery',
+          'obd',
+          'outbound delivery',
+          'delivery document',
+          'sap obd',
+          'obd no',
+          'billing doc',
+          'billing no',
+          'bill no',
+          'bill doc',
+          'invoice',
+          'inv no',
+          'inv. no',
+          'dispatch doc',
+          'despatch doc',
+          'dispatch no',
+          'despatch no',
+          'challan',
+          'lr no',
+          'do no',
+          'waybill',
+          'slip no',
+          'voucher no',
+          'vbeln',
+        ].some((k) => h === k || (k.length >= 4 && h.includes(k)))
+      )
+    ) {
+      score += 3;
+    }
+    if (
+      rowHdrs.some((h) =>
+        [
+          'sales order',
+          'sales doc',
+          'sale order',
+          'reference doc',
+          'ref. doc',
+          'preceding doc',
+          'originating doc',
+          'order ref',
+          'so ref',
+          'so no',
+          'order no',
+          'vgbel',
+        ].some((k) => h === k || h.includes(k))
+      )
+    ) {
+      score += 2;
+    }
+    if (
+      rowHdrs.some((h) =>
+        ['sold-to', 'sold to', 'ship-to', 'dr code', 'party', 'customer', 'dealer', 'consignee', 'buyer', 'kunag', 'kunnr'].some(
+          (k) => h.includes(k)
+        )
+      )
+    ) {
+      score += 2;
+    }
+    if (
+      rowHdrs.some((h) =>
+        ['material', 'matnr', 'product', 'sku', 'item code', 'grade', 'variety', 'brand', 'fg code'].some((k) =>
+          h.includes(k)
+        )
+      )
+    ) {
+      score += 2;
+    }
+    if (
+      rowHdrs.some((h) =>
+        ['qty', 'quantity', 'bags', 'billed', 'despatch', 'dispatch', 'invoiced', 'actual gi', 'lfimg', 'fkimg', 'net wt', 'weight'].some(
+          (k) => h.includes(k)
+        )
+      )
+    ) {
+      score += 2;
+    }
+    if (
+      rowHdrs.some((h) =>
+        ['vehicle', 'vechicle', 'truck', 'lorry', 'gaadi', 'reg no', 'transport'].some((k) => h.includes(k))
+      )
+    ) {
+      score += 2;
+    }
+    return score;
+  };
+
+  let rawGrid: unknown[][] = [];
+  let headerRowIdx = 0;
+  let bestScore = -1;
+  for (const sName of workbook.SheetNames.slice(0, 10)) {
+    const sh = workbook.Sheets[sName];
+    if (!sh) continue;
+    const grid = XLSX.utils.sheet_to_json<unknown[]>(sh, { header: 1, defval: '' });
+    if (grid.length < 2) continue;
+    for (let i = 0; i < Math.min(35, grid.length); i++) {
+      const rowHdrs = (grid[i] as unknown[]).map((c) => normalizeExcelHeaderText(String(c || '')));
+      const sc = scoreBillingHeaderRow(rowHdrs);
+      if (sc > bestScore) {
+        bestScore = sc;
+        rawGrid = grid;
+        headerRowIdx = i;
+      }
+    }
+  }
+  if (rawGrid.length === 0) {
+    const firstSheet = workbook.SheetNames[0];
+    rawGrid = XLSX.utils.sheet_to_json<unknown[]>(workbook.Sheets[firstSheet], { header: 1, defval: '' });
+  }
+  if (rawGrid.length < 2) {
+    throw new Error('No SAP OBD / Dispatch Register rows found in the uploaded file.');
   }
 
   const headers = (rawGrid[headerRowIdx] as unknown[]).map((h) => String(h || '').trim());
-  const colObd = findHeaderIndex(
-    headers,
+  const resolveWithOverride = (
+    overrideName: string | undefined,
+    candidates: string[],
+    excludeInFuzzyRe?: RegExp
+  ): number => {
+    const cleanedOverride = (overrideName || '').trim();
+    if (cleanedOverride) {
+      const idx = findHeaderIndex(headers, [cleanedOverride], 9999);
+      if (idx !== -1) return idx;
+    }
+    if (!excludeInFuzzyRe) {
+      return findHeaderIndex(headers, candidates, 9999);
+    }
+    const normalizedHeaders = headers.map((h) => normalizeExcelHeaderText(h));
+    const compactHeaders = headers.map((h) => normalizeCompactHeaderText(h));
+    for (const cand of candidates) {
+      const cNorm = normalizeExcelHeaderText(cand);
+      const idx = normalizedHeaders.indexOf(cNorm);
+      if (idx !== -1) return idx;
+    }
+    for (const cand of candidates) {
+      const cCompact = normalizeCompactHeaderText(cand);
+      if (!cCompact) continue;
+      const idx = compactHeaders.indexOf(cCompact);
+      if (idx !== -1) return idx;
+    }
+    for (const cand of candidates) {
+      const cNorm = normalizeExcelHeaderText(cand);
+      if (cNorm.length < 3) continue;
+      const idx = normalizedHeaders.findIndex(
+        (h) => h.includes(cNorm) && !excludeInFuzzyRe.test(h)
+      );
+      if (idx !== -1) return idx;
+    }
+    return -1;
+  };
+
+  const DOC_COL_EXCLUDE_RE = /\b(date|dt|time|block|blk|item|pos|qty|quantity|bags|wt|weight|amt|amount|value|rate|type|status|stat|priority|mode)\b/i;
+
+  let colObd = resolveWithOverride(
+    customMap.billingObd,
     [
       'Delivery',
       'Outbound Delivery',
@@ -5998,20 +8553,59 @@ export async function parseSapBillingReportFile(file: File): Promise<{
       'Deliv.',
       'SAP OBD',
       'OBD No',
+      'OBD Number',
+      'OBD #',
       'OBD',
       'VBELN',
       'Billing Document',
       'Billing Doc',
+      'Billing No',
+      'Billing Number',
+      'Bill Document',
+      'Bill Doc',
+      'Bill No',
+      'Bill Number',
+      'Bill #',
+      'Bill',
+      'Invoice Document',
       'Invoice No',
       'Invoice Number',
+      'Inv. No',
+      'Inv No',
+      'Inv #',
+      'Invoice #',
+      'Tax Invoice',
+      'Dispatch Doc',
+      'Despatch Doc',
+      'Dispatch No',
+      'Despatch No',
+      'Desp. No',
+      'Desp No',
+      'Dispatch ID',
+      'Challan No',
+      'Challan #',
+      'Challan',
+      'LR No',
+      'L.R. No',
+      'DO No',
+      'D.O. No',
+      'Waybill No',
+      'Gate Pass No',
+      'Slip No',
+      'Voucher No',
+      'Doc No',
+      'Document No',
+      'Doc. No',
     ],
-    9999
+    DOC_COL_EXCLUDE_RE
   );
-  const colSo = findHeaderIndex(
-    headers,
+  const colSo = resolveWithOverride(
+    customMap.billingSo,
     [
       'Sales Order',
       'Sales Document',
+      'Sale Order',
+      'Sales Ord',
       'Reference Document',
       'Ref. Document',
       'Ref. Doc.',
@@ -6019,27 +8613,85 @@ export async function parseSapBillingReportFile(file: File): Promise<{
       'Preceding Doc.',
       'Preceding Document',
       'Originating Doc',
+      'Order Ref',
+      'Ord Ref',
+      'SO Ref',
       'SD Document',
       'VGBEL',
       'SO No',
+      'SO Number',
+      'S.O. No',
+      'SO#',
+      'SO #',
       'SO',
       'Order No',
+      'Order Number',
+      'Ord. No',
+      'Ord No',
+      'Order #',
+      'PO No',
+      'Customer PO',
     ],
-    9999
+    DOC_COL_EXCLUDE_RE
   );
-  const colDr = findHeaderIndex(
-    headers,
-    ['Sold-to Party', 'Sold-to', 'Ship-to Party', 'Ship-to', 'DR Code', 'Customer', 'KUNNR'],
-    9999
+  const colDr = resolveWithOverride(
+    customMap.billingDr,
+    [
+      'Sold-to Party',
+      'Sold-to',
+      'Sold To Party',
+      'Sold To',
+      'Ship-to Party',
+      'Ship-to',
+      'DR Code',
+      'DR No',
+      'DR',
+      'Dealer Code',
+      'Party Code',
+      'Cust Code',
+      'Customer Code',
+      'Customer ID',
+      'Customer No',
+      'Account Code',
+      'Customer',
+      'KUNAG',
+      'KUNNR',
+    ],
+    /\b(name|date|dt|material|mat|item|qty|wt|weight|amt|amount|plant|route|hsncode|hsn|pin|gst|pan)\b/i
   );
-  const colMat = findHeaderIndex(
-    headers,
-    ['Material', 'Material Number', 'Material Code', 'MATNR', 'Product', 'Product Code', 'SKU'],
-    9999
-  );
+  let colMat = resolveWithOverride(customMap.billingMat, [
+    'Material',
+    'Material Number',
+    'Material Code',
+    'Mat. Code',
+    'Mat Code',
+    'Mat No',
+    'MATNR',
+    'FG Code',
+    'FG Material',
+    'Product Code',
+    'Product ID',
+    'Product',
+    'Item Code',
+    'SKU Code',
+    'SKU',
+    'Grade',
+    'Variety',
+  ]);
   const colDesc = findHeaderIndex(
     headers,
-    ['Material Description', 'Product Description', 'Item Description', 'Description', 'ARKTX'],
+    [
+      'Material Description',
+      'Product Description',
+      'Product Name',
+      'Item Description',
+      'Item Name',
+      'Material Name',
+      'Particulars',
+      'Grade Name',
+      'Description',
+      'ARKTX',
+    ],
     9999
   );
   const colItem = findHeaderIndex(
@@ -6065,41 +8717,266 @@ export async function parseSapBillingReportFile(file: File): Promise<{
     ],
     9999
   );
-  const colQty = findSapBillingQtyHeaderIndex(headers);
-  const colVeh = findHeaderIndex(
+  let colQty = customMap.billingQty?.trim()
+    ? findHeaderIndex(headers, [customMap.billingQty.trim()], 9999)
+    : -1;
+  if (colQty === -1) {
+    colQty = findSapBillingQtyHeaderIndex(headers);
+  }
+  const colUom = findHeaderIndex(
     headers,
-    ['Vehicle No', 'Vehicle', 'Truck No', 'Transport ID', 'Trailer', 'Means of Transport'],
+    ['Sales Unit', 'Base Unit', 'Unit of Measure', 'UoM', 'UOM', 'Unit', 'VRKME', 'MEINS'],
+    9999
+  );
+  let colVeh = resolveWithOverride(customMap.billingVeh, [
+    'Actual Vehicle No Out',
+    'Actual Vehicle No',
+    'Vehicle No Out',
+    'Actual Veh No',
+    'Vehicle No',
+    'Vehicle Number',
+    'Veh No',
+    'Veh. No',
+    'Vehicle',
+    'Vechicle No',
+    'Vechicle',
+    'Vehical No',
+    'Truck No',
+    'Truck Number',
+    'Truck',
+    'Lorry No',
+    'Lorry',
+    'Gaadi No',
+    'Gaadi',
+    'Reg No',
+    'Registration No',
+    'Transport ID',
+    'Trailer',
+    'Means of Transport',
+  ]);
+  const colParty = resolveWithOverride(customMap.billingParty, [
+    'Name of sold-to party',
+    'Sold-to Party Name',
+    'Sold-to Name',
+    'Ship-to Party Name',
+    'Ship-to Name',
+    'Customer Name',
+    'Party Name',
+    'Dealer Name',
+    'Buyer Name',
+    'Consignee Name',
+    'Consignee',
+    'Buyer',
+    'Party',
+    'Name 1',
+    'NAME1',
+  ]);
+  const colRoute = resolveWithOverride(customMap.billingRoute, [
+    'Route',
+    'ROUTE',
+    'Despatch Route',
+    'Dispatch Route',
+    'Shipping Route',
+    'Route Description',
+    'Area',
+    'Region',
+    'Destination',
+    'Transp. Zone',
+  ]);
+  const colDate = resolveWithOverride(customMap.billingDate, [
+    'Actual GI Date',
+    'Goods Issue Date',
+    'Actual Goods Movement Date',
+    'Billing Date',
+    'Bill Date',
+    'Invoice Date',
+    'Inv. Date',
+    'Inv Date',
+    'Despatch Date',
+    'Dispatch Date',
+    'Desp Date',
+    'Delivery Date',
+    'Material Avail. Date',
+    'Mat. Avail. Date',
+    'Material Availability Date',
+    'Challan Date',
+    'Doc. Date',
+    'Document Date',
+    'Created On',
+    'Date',
+    'WADAT_IST',
+    'FKDAT',
+    'MBDAT',
+    'ERDAT',
+  ]);
+  const colPlant = resolveWithOverride(
+    customMap.billingPlant,
+    ['Plant', 'Plant Code', 'Shipping Point', 'Delivering Plant', 'Dispatch Plant', 'Plnt', 'Depot', 'Depo', 'WERKS', 'VSTEL'],
+    /\b(date|dt|qty|wt|amt|amount|party|name)\b/i
+  );
+  const colAg = resolveWithOverride(
+    customMap.billingAg,
+    ['Agency', 'Agency Code', 'Agency Name', 'AG No', 'AG Code', 'AG', 'Sales Group', 'VKGRP', 'Agent', 'Sub Dealer'],
+    DOC_COL_EXCLUDE_RE
+  );
+  const colPos = resolveWithOverride(
+    customMap.billingPos,
+    ['POS Code', 'POS No', 'POS', 'PoS', 'Point of Sale', 'POS ID', 'Ship-to POS'],
+    DOC_COL_EXCLUDE_RE
+  );
+  const colDist = findHeaderIndex(
+    headers,
+    ['Dist. Channel', 'Distribution Channel', 'Distr. Chan.', 'VTWEG', 'Channel'],
+    9999
+  );
+  const colBillSalesman = findHeaderIndex(
+    headers,
+    ['Salesman', 'Sale Man', 'Sales Man', 'Sales Person', 'Salesperson', 'Sales Employee', 'Sales Rep', 'Field Officer', 'TSE', 'TSO', 'ASM'],
+    9999
+  );
+  const colBillSalesManager = findHeaderIndex(
+    headers,
+    ['Sales Manager', 'Sale Manager', 'RSM', 'ZSM', 'Regional Manager', 'Area Manager', 'State Head', 'Manager'],
     9999
   );
 
-  if (colObd === -1 || (colSo === -1 && colDr === -1)) {
+  // Sample-data heuristic fallback for arbitrary/unlabeled Dispatch Register columns
+  const assignedSoFar = new Set(
+    [colObd, colSo, colDr, colMat, colDesc, colQty, colVeh, colParty, colDate].filter((c) => c >= 0)
+  );
+  const sampleRows = rawGrid.slice(headerRowIdx + 1, headerRowIdx + 16) as unknown[][];
+  const INDIAN_VEH_RE = /^[A-Z]{2}[\s-]?\d{1,2}[\s-]?[A-Z]{1,3}[\s-]?\d{3,4}$/i;
+  if (colVeh === -1) {
+    let bestVehCol = -1;
+    let bestHits = 0;
+    for (let c = 0; c < headers.length; c++) {
+      if (assignedSoFar.has(c)) continue;
+      let hits = 0;
+      for (const sr of sampleRows) {
+        const s = cleanImportTokenCell(sr?.[c]).replace(/[\s-]+/g, '').toUpperCase();
+        if (s.length >= 6 && s.length <= 12 && INDIAN_VEH_RE.test(s)) hits += 1;
+      }
+      if (hits > bestHits && hits >= 1) {
+        bestHits = hits;
+        bestVehCol = c;
+      }
+    }
+    if (bestVehCol !== -1) {
+      colVeh = bestVehCol;
+      assignedSoFar.add(bestVehCol);
+    }
+  }
+  if (colMat === -1) {
+    let bestMatCol = -1;
+    let bestHits = 0;
+    for (let c = 0; c < headers.length; c++) {
+      if (assignedSoFar.has(c)) continue;
+      let hits = 0;
+      for (const sr of sampleRows) {
+        const s = cleanImportTokenCell(sr?.[c]).toUpperCase();
+        if (/^FG\d{4,}/i.test(s)) hits += 1;
+      }
+      if (hits > bestHits && hits >= 1) {
+        bestHits = hits;
+        bestMatCol = c;
+      }
+    }
+    if (bestMatCol !== -1) {
+      colMat = bestMatCol;
+      assignedSoFar.add(bestMatCol);
+    }
+  }
+
+  const hasAnyIdentifyingCol =
+    colObd !== -1 || colSo !== -1 || colDr !== -1 || colParty !== -1 || colVeh !== -1;
+  if (!hasAnyIdentifyingCol) {
     throw new Error(
-      'Required SAP columns ("Delivery / Billing Document / OBD" and "Sales Order / Reference Document") could not be detected.'
+      `SAP / Dispatch Register columns detect nahi ho paye (Found headers: ${
+        headers.filter(Boolean).slice(0, 8).join(', ') || 'None'
+      }).`
     );
   }
 
   // Track all numeric columns (excluding ID/item/status columns) so user can inspect or switch Qty column
   const idCols = new Set(
-    [colObd, colSo, colDr, colMat, colDesc, colItem, colStatus, colVeh].filter((c) => c >= 0)
+    [
+      colObd,
+      colSo,
+      colDr,
+      colMat,
+      colDesc,
+      colItem,
+      colStatus,
+      colUom,
+      colVeh,
+      colParty,
+      colRoute,
+      colDate,
+      colPlant,
+      colAg,
+      colPos,
+      colDist,
+      colBillSalesman,
+      colBillSalesManager,
+    ].filter((c) => c >= 0)
   );
   const numericColTotals = new Map<number, { count: number; total: number }>();
+
+  const bagKg = opts?.defaultBagWeightKg && opts.defaultBagWeightKg > 0 ? opts.defaultBagWeightKg : 50;
+  const convertMt = opts?.autoConvertMtToBags !== false;
+  const qtyHeaderNorm = colQty >= 0 ? normalizeSapHeaderToken(headers[colQty] || '') : '';
+  const qtyHeaderIsMt =
+    /\b(mt|to|ton|tons|tonnes|metric|net\s*wt|net\s*weight|desp\s*wt|dispatch\s*wt)\b/i.test(
+      qtyHeaderNorm
+    );
 
   const rawParsedLines: SapBillingExcelLine[] = [];
   for (let r = headerRowIdx + 1; r < rawGrid.length; r++) {
     const row = rawGrid[r] as unknown[];
     if (!row || row.length === 0) continue;
-    const obdNo = cleanImportTokenCell(row[colObd]).toUpperCase();
+    const obdNo = colObd >= 0 ? cleanImportTokenCell(row[colObd]).toUpperCase() : '';
     const salesOrder = colSo >= 0 ? cleanImportTokenCell(row[colSo]).toUpperCase() : '';
     const drCode = colDr >= 0 ? cleanImportTokenCell(row[colDr]).toUpperCase() : '';
     const materialCode = colMat >= 0 ? cleanImportTokenCell(row[colMat]).toUpperCase() : '';
-    const productDescription = colDesc >= 0 ? String(row[colDesc] ?? '').trim() : materialCode;
+    const productDescription =
+      colDesc >= 0 ? String(row[colDesc] ?? '').trim() || materialCode : materialCode;
     const itemNo = colItem >= 0 ? cleanImportTokenCell(row[colItem]).toUpperCase() : '';
     const statusFlag = colStatus >= 0 ? String(row[colStatus] ?? '').trim().toUpperCase() : '';
-    const rawQty = colQty >= 0 ? parseSapNumericCell(row[colQty]) : 0;
+    let rawQty = colQty >= 0 ? parseSapNumericCell(row[colQty]) : 0;
+    const uomToken = colUom >= 0 ? String(row[colUom] ?? '').trim().toUpperCase() : '';
+    const rowIsMt =
+      uomToken === 'MT' ||
+      uomToken === 'TO' ||
+      uomToken === 'TON' ||
+      uomToken === 'TONS' ||
+      uomToken === 'TONNE' ||
+      uomToken === 'TONNES' ||
+      qtyHeaderIsMt;
+    if (convertMt && rowIsMt && rawQty > 0 && rawQty < 100) {
+      rawQty = Math.round((rawQty * 1000) / bagKg);
+    }
     const billedQty = Math.max(0, rawQty);
     const vehicleNo = colVeh >= 0 ? cleanImportTokenCell(row[colVeh]).toUpperCase() : '';
+    const partyName = colParty >= 0 ? String(row[colParty] ?? '').trim() : '';
+    const route = colRoute >= 0 ? cleanImportTokenCell(row[colRoute]).toUpperCase() : '';
+    const plantCode = colPlant >= 0 ? cleanImportTokenCell(row[colPlant]).toUpperCase() : '';
+    const agNo = colAg >= 0 ? cleanImportTokenCell(row[colAg]).toUpperCase() : '';
+    const rawPosCell = colPos >= 0 ? cleanImportTokenCell(row[colPos]).toUpperCase() : '';
+    const posCode =
+      rawPosCell || (/^POS[\s\-_]*[A-Z0-9]+/i.test(drCode) ? drCode : '');
+    const distributionChannel =
+      colDist >= 0 ? String(row[colDist] ?? '').trim() : '';
+    let docDateIso = '';
+    if (colDate >= 0) {
+      const rawDt = row[colDate];
+      if (rawDt instanceof Date) {
+        docDateIso = localDateIso(rawDt);
+      } else if (rawDt !== null && rawDt !== undefined && String(rawDt).trim()) {
+        docDateIso = normalizeDateIso(String(rawDt));
+      }
+    }
 
-    if (!obdNo && !salesOrder) continue;
+    if (!obdNo && !salesOrder && !drCode && !vehicleNo && !partyName && !posCode) continue;
     if (isSapSubtotalOrJunkRow(obdNo, salesOrder, materialCode, row)) continue;
     // Skip cancelled / reversed SAP lines
     if (
@@ -6118,8 +8995,19 @@ export async function parseSapBillingReportFile(file: File): Promise<{
       const cellVal = row[c];
       if (cellVal === '' || cellVal === null || cellVal === undefined) continue;
       if (cellVal instanceof Date) continue;
-      const numVal = parseSapNumericCell(cellVal);
+      let numVal = parseSapNumericCell(cellVal);
       if (numVal > 0 && Number.isFinite(numVal)) {
+        const colNorm = normalizeSapHeaderToken(headers[c] || '');
+        const colIsMt =
+          convertMt &&
+          ((/\b(mt|to|ton|tons|tonnes|net\s*wt|net\s*weight|desp\s*wt|dispatch\s*wt)\b/i.test(
+            colNorm
+          ) &&
+            numVal < 100) ||
+            (c === colQty && rowIsMt && numVal < 100));
+        if (colIsMt) {
+          numVal = Math.round((numVal * 1000) / bagKg);
+        }
         numericByCol[c] = numVal;
         const stat = numericColTotals.get(c) || { count: 0, total: 0 };
         stat.count += 1;
@@ -6127,6 +9015,9 @@ export async function parseSapBillingReportFile(file: File): Promise<{
         numericColTotals.set(c, stat);
       }
     }
+
+    const billSalesman = colBillSalesman >= 0 ? String(row[colBillSalesman] ?? '').trim() : '';
+    const billSalesManager = colBillSalesManager >= 0 ? String(row[colBillSalesManager] ?? '').trim() : '';
 
     rawParsedLines.push({
       rowNum: r + 1,
@@ -6137,16 +9028,30 @@ export async function parseSapBillingReportFile(file: File): Promise<{
       productDescription,
       billedQty,
       vehicleNo,
+      partyName: partyName || undefined,
+      route: route || undefined,
+      docDateIso: docDateIso || undefined,
+      plantCode: plantCode || undefined,
+      agNo: agNo || undefined,
+      posCode: posCode || undefined,
+      distributionChannel: distributionChannel || undefined,
       itemNo,
       statusFlag,
       numericByCol,
+      salesman: billSalesman || undefined,
+      salesManager: billSalesManager || undefined,
     });
   }
 
-  // Strip ALV yellow subtotal rows (missing materialCode when most lines have materialCode, or missing both SO & DR)
+  // Strip ALV yellow subtotal rows (missing materialCode when most lines have materialCode, or missing identifying fields)
   const hasAnyMat = rawParsedLines.some((l) => Boolean(l.materialCode));
   let filteredLines = rawParsedLines.filter((l) => {
-    if (hasAnyMat && !l.materialCode && (!l.salesOrder || !l.obdNo)) {
+    if (
+      hasAnyMat &&
+      !l.materialCode &&
+      !l.productDescription &&
+      (!l.salesOrder || !l.obdNo)
+    ) {
       return false;
     }
     return true;
@@ -6170,7 +9075,7 @@ export async function parseSapBillingReportFile(file: File): Promise<{
   // main item(s) (< 900000, e.g. '10') AND batch-split sub-items (>= 900000, e.g. '900001'), keep only batch-split (or main) without summing both!
   const groupedForBatchCheck = new Map<string, SapBillingExcelLine[]>();
   for (const ln of filteredLines) {
-    const gk = `${ln.obdNo}||${ln.salesOrder}||${ln.materialCode}`;
+    const gk = `${ln.obdNo || `ROW_${ln.rowNum}`}||${ln.salesOrder}||${ln.materialCode}`;
     const arr = groupedForBatchCheck.get(gk) || [];
     arr.push(ln);
     groupedForBatchCheck.set(gk, arr);
@@ -6186,11 +9091,24 @@ export async function parseSapBillingReportFile(file: File): Promise<{
       return Number.isFinite(num) && num > 0 && num < 900000;
     });
     if (hasBatchSplitRows && hasMainRows) {
+      const fallbackMeta = groupRows.find((r) => r.partyName || r.vehicleNo || r.route || r.docDateIso || r.agNo || r.posCode || r.distributionChannel);
       // Keep batch-split rows (they carry exact picked/GI/batch quantities) and skip duplicate main summary header item!
       for (const r of groupRows) {
         const num = parseInt((r.itemNo || '').replace(/\D+/g, ''), 10);
         if (Number.isFinite(num) && num >= 900000) {
-          lines.push(r);
+          lines.push({
+            ...r,
+            partyName: r.partyName || fallbackMeta?.partyName,
+            vehicleNo: r.vehicleNo || fallbackMeta?.vehicleNo || '',
+            route: r.route || fallbackMeta?.route,
+            docDateIso: r.docDateIso || fallbackMeta?.docDateIso,
+            plantCode: r.plantCode || fallbackMeta?.plantCode,
+            agNo: r.agNo || fallbackMeta?.agNo,
+            posCode: r.posCode || fallbackMeta?.posCode,
+            distributionChannel: r.distributionChannel || fallbackMeta?.distributionChannel,
+            salesman: r.salesman || fallbackMeta?.salesman,
+            salesManager: r.salesManager || fallbackMeta?.salesManager,
+          });
         }
       }
     } else {
@@ -6200,7 +9118,7 @@ export async function parseSapBillingReportFile(file: File): Promise<{
   lines.sort((a, b) => a.rowNum - b.rowNum);
 
   if (lines.length === 0) {
-    throw new Error('No valid SAP delivery / billing lines found.');
+    throw new Error('No valid SAP delivery / billing / dispatch lines found.');
   }
 
   const qtyColumnOptions = Array.from(numericColTotals.entries())
@@ -6227,8 +9145,43 @@ export async function parseSapBillingReportFile(file: File): Promise<{
     detectedSoHeader: colSo >= 0 ? headers[colSo] || '' : '',
     detectedObdHeader: colObd >= 0 ? headers[colObd] || '' : '',
     detectedMatHeader: colMat >= 0 ? headers[colMat] || '' : '',
+    detectedDrHeader: colDr >= 0 ? headers[colDr] || '' : '',
+    detectedVehHeader: colVeh >= 0 ? headers[colVeh] || '' : '',
+    detectedPartyHeader: colParty >= 0 ? headers[colParty] || '' : '',
+    detectedDateHeader: colDate >= 0 ? headers[colDate] || '' : '',
+    detectedRouteHeader: colRoute >= 0 ? headers[colRoute] || '' : '',
+    detectedAgHeader: colAg >= 0 ? headers[colAg] || '' : '',
+    detectedPosHeader: colPos >= 0 ? headers[colPos] || '' : '',
+    detectedPlantHeader: colPlant >= 0 ? headers[colPlant] || '' : '',
+    detectedHeaders: headers.filter(Boolean),
     qtyColumnOptions,
   };
+}
+
+export async function inspectBillingSpreadsheetHeaders(file: File): Promise<string[]> {
+  const buffer = await file.arrayBuffer();
+  const workbook = XLSX.read(buffer, { type: 'array', cellDates: false });
+  if (workbook.SheetNames.length === 0) return [];
+  let bestHeaders: string[] = [];
+  let bestScore = -1;
+  for (const sName of workbook.SheetNames.slice(0, 10)) {
+    const sh = workbook.Sheets[sName];
+    if (!sh) continue;
+    const grid = XLSX.utils.sheet_to_json<unknown[]>(sh, { header: 1, defval: '' });
+    for (let i = 0; i < Math.min(35, grid.length); i++) {
+      const rawRow = (grid[i] as unknown[]) || [];
+      const nonEmpty = rawRow.map((c) => String(c ?? '').trim()).filter(Boolean);
+      if (nonEmpty.length < 2) continue;
+      // Favor header-like text rows over pure numeric rows
+      const textCells = nonEmpty.filter((s) => /[a-zA-Z]/.test(s)).length;
+      const score = textCells * 3 + nonEmpty.length;
+      if (score > bestScore) {
+        bestScore = score;
+        bestHeaders = Array.from(new Set(nonEmpty));
+      }
+    }
+  }
+  return bestHeaders;
 }
 
 export async function exportFreightSettlementExcel(
@@ -6243,7 +9196,7 @@ export async function exportFreightSettlementExcel(
   const title = `TRANSPORTER FREIGHT & KANTA SETTLEMENT LEDGER${
     filterLabel ? ` — ${filterLabel}` : ''
   }`;
-  ws.mergeCells('A1:U1');
+  ws.mergeCells('A1:AA1');
   const titleCell = ws.getCell('A1');
   titleCell.value = title;
   titleCell.fill = solidFill('FF312E81');
@@ -6271,6 +9224,12 @@ export async function exportFreightSettlementExcel(
     'Detention (Rs)',
     'Extra / Adj (Rs)',
     'Net Payable (Rs)',
+    'TDS %',
+    'TDS Amt (Rs)',
+    'After TDS (Rs)',
+    'POD Status',
+    'POD Short Bags',
+    'UTR / Pay Ref',
     'Status',
     'Bill No',
   ];
@@ -6293,6 +9252,8 @@ export async function exportFreightSettlementExcel(
   let sumDet = 0;
   let sumAdj = 0;
   let sumNet = 0;
+  let sumTds = 0;
+  let sumAfterTds = 0;
 
   rows.forEach((r, idx) => {
     const excelRowIdx = idx + 3;
@@ -6303,6 +9264,8 @@ export async function exportFreightSettlementExcel(
     sumDet += r.detentionCharge;
     sumAdj += r.freightAdjustment;
     sumNet += r.netPayable;
+    sumTds += r.tdsAmount || 0;
+    sumAfterTds += r.payableAfterTds ?? r.netPayable;
 
     const row = ws.getRow(excelRowIdx);
     const vals = [
@@ -6325,6 +9288,12 @@ export async function exportFreightSettlementExcel(
       r.detentionCharge,
       r.freightAdjustment,
       { formula: `P${excelRowIdx}+Q${excelRowIdx}+R${excelRowIdx}`, result: r.netPayable },
+      r.tdsPct || 0,
+      r.tdsAmount || 0,
+      r.payableAfterTds ?? r.netPayable,
+      r.podStatus || 'PENDING',
+      r.podShortageBags || 0,
+      r.paymentUtrNo || '-',
       r.settlementStatus,
       r.freightBillNo || '-',
     ];
@@ -6336,24 +9305,24 @@ export async function exportFreightSettlementExcel(
       cell.font = {
         name: 'Calibri',
         size: 10,
-        bold: colNum === 19 || colNum === 5,
+        bold: colNum === 19 || colNum === 22 || colNum === 5,
         color: {
           argb:
-            colNum === 20 && r.settlementStatus === 'SETTLED'
+            colNum === 26 && r.settlementStatus === 'SETTLED'
               ? 'FF166534'
-              : colNum === 20 && r.settlementStatus === 'APPROVED'
+              : colNum === 26 && r.settlementStatus === 'APPROVED'
               ? 'FF1D4ED8'
               : 'FF0F172A',
         },
       };
       cell.border = THIN_BORDER;
-      if (colNum === 12 || (colNum >= 15 && colNum <= 19)) {
+      if (colNum === 12 || (colNum >= 15 && colNum <= 22) || colNum === 24) {
         cell.numFmt = '#,##0';
         cell.alignment = { horizontal: 'right', vertical: 'middle' };
       } else if (colNum === 13 || colNum === 14) {
         cell.numFmt = '0.00';
         cell.alignment = { horizontal: 'right', vertical: 'middle' };
-      } else if (colNum === 1 || colNum === 4 || colNum === 20) {
+      } else if (colNum === 1 || colNum === 4 || colNum === 23 || colNum === 26) {
         cell.alignment = { horizontal: 'center', vertical: 'middle' };
       }
     });
@@ -6370,12 +9339,14 @@ export async function exportFreightSettlementExcel(
     sumRow.getCell(17).value = { formula: `SUM(Q3:Q${sumRowIdx - 1})`, result: sumDet };
     sumRow.getCell(18).value = { formula: `SUM(R3:R${sumRowIdx - 1})`, result: sumAdj };
     sumRow.getCell(19).value = { formula: `SUM(S3:S${sumRowIdx - 1})`, result: sumNet };
-    for (let c = 1; c <= 21; c++) {
+    sumRow.getCell(21).value = { formula: `SUM(U3:U${sumRowIdx - 1})`, result: sumTds };
+    sumRow.getCell(22).value = { formula: `SUM(V3:V${sumRowIdx - 1})`, result: sumAfterTds };
+    for (let c = 1; c <= 27; c++) {
       const cell = sumRow.getCell(c);
       cell.fill = solidFill('FFE0E7FF');
       cell.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FF1E1B4B' } };
       cell.border = THIN_BORDER;
-      if (c === 12 || (c >= 16 && c <= 19)) {
+      if (c === 12 || (c >= 16 && c <= 22)) {
         cell.numFmt = '#,##0';
         cell.alignment = { horizontal: 'right', vertical: 'middle' };
       } else if (c === 13 || c === 14) {
@@ -6388,6 +9359,88 @@ export async function exportFreightSettlementExcel(
   applySheetLayoutAndPrint(ws, 'freight_ledger', 5, 18);
   const stamp = localDateIso();
   await triggerWorkbookDownload(wb, `Freight_Settlement_Ledger_${stamp}.xlsx`);
+}
+
+export function exportTallyFreightLedgerCsv(
+  rows: FreightSettlementRow[],
+  filterLabel?: string
+): void {
+  const esc = (val: string | number) => {
+    const s = String(val ?? '');
+    if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+      return `"${s.replace(/"/g, '""')}"`;
+    }
+    return s;
+  };
+  const headers = [
+    'Voucher Date',
+    'Demand ID',
+    'Vehicle No',
+    'Route',
+    'Transporter Ledger',
+    'LR / Challan No',
+    'Bill No',
+    'SAP OBD',
+    'POD Status',
+    'POD Shortage Bags',
+    'Bags',
+    'Planned MT',
+    'Kanta Net MT',
+    'Base Freight',
+    'Detention',
+    'Adjustment',
+    'Gross Payable',
+    'TDS %',
+    'TDS Amount',
+    'Net Bank Payable',
+    'UTR / Payment Ref',
+    'Payment Date',
+    'Settlement Status',
+  ];
+  const lines = [headers.map(esc).join(',')];
+  for (const r of rows) {
+    lines.push(
+      [
+        formatDisplayDateTime(r.dateTime),
+        r.demandId,
+        r.vehicleNo,
+        r.route || 'ALL',
+        r.transporterName || 'UNASSIGNED TRANSPORTER',
+        r.lrChallanNo || '',
+        r.freightBillNo || '',
+        r.sapObdNo || '',
+        r.podStatus || 'PENDING',
+        r.podShortageBags || 0,
+        r.totalBags,
+        r.plannedMt.toFixed(2),
+        r.kantaNetMt > 0 ? r.kantaNetMt.toFixed(2) : '',
+        r.baseFreight,
+        r.detentionCharge,
+        r.freightAdjustment,
+        r.netPayable,
+        r.tdsPct || 0,
+        r.tdsAmount || 0,
+        r.payableAfterTds ?? r.netPayable,
+        r.paymentUtrNo || '',
+        r.paymentDateIso || '',
+        r.settlementStatus,
+      ]
+        .map(esc)
+        .join(',')
+    );
+  }
+  const csv = '\uFEFF' + lines.join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const stamp = localDateIso();
+  const safeLabel = (filterLabel || 'Ledger').replace(/[^a-zA-Z0-9_-]+/g, '_');
+  a.download = `Tally_Freight_${safeLabel}_${stamp}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 export async function exportMonthlyMisExcel(
@@ -6599,7 +9652,7 @@ export async function exportMasterSheetExcel(
   wb.created = new Date();
 
   const wsParties = wb.addWorksheet('DR_Agency_Route_Master');
-  wsParties.mergeCells('A1:I1');
+  wsParties.mergeCells('A1:K1');
   wsParties.getCell('A1').value = `DR CODE / AGENCY / ROUTE MASTER DIRECTORY (${parties.length})`;
   wsParties.getCell('A1').fill = solidFill('FF4338CA');
   wsParties.getCell('A1').font = { name: 'Calibri', size: 12, bold: true, color: { argb: 'FFFFFFFF' } };
@@ -6614,6 +9667,8 @@ export async function exportMasterSheetExcel(
     'Default Channel',
     'POS Code',
     'Default Vehicle No',
+    'Salesman',
+    'Sales Manager',
     'Status / Credit Note',
   ];
   const pHdrRow = wsParties.getRow(2);
@@ -6637,6 +9692,8 @@ export async function exportMasterSheetExcel(
       p.defaultChannel,
       p.posCode,
       p.defaultVehicleNo,
+      p.salesman || '',
+      p.salesManager || '',
       noteCell,
     ].forEach((v, cIdx) => {
       const c = row.getCell(cIdx + 1);
@@ -6743,6 +9800,8 @@ export async function parseMasterSheetImportFile(file: File): Promise<{
     const colRate = findHeaderIndex(headers, ['Freight Rate', 'Rate', 'Freight'], 9999);
     const colChan = findHeaderIndex(headers, ['Default Channel', 'Channel'], 9999);
     const colPos = findHeaderIndex(headers, ['POS Code', 'POS'], 9999);
+    const colSalesman = findHeaderIndex(headers, ['Salesman', 'Sale Man', 'Sales Man', 'Sales Person', 'Field Officer', 'TSE', 'ASM'], 9999);
+    const colSalesManager = findHeaderIndex(headers, ['Sales Manager', 'Sale Manager', 'RSM', 'ZSM', 'Manager'], 9999);
     const colNote = findHeaderIndex(headers, ['Status / Credit Note', 'Note', 'Credit Note'], 9999);
 
     const isPartySheet = colDr >= 0 || colAg >= 0 || colParty >= 0;
@@ -6772,6 +9831,8 @@ export async function parseMasterSheetImportFile(file: File): Promise<{
         } else if (rawNote.toUpperCase() === 'NORMAL' || rawNote.toUpperCase() === 'HOLD' || rawNote.toUpperCase() === 'PRIORITY') {
           creditNote = '';
         }
+        const salesmanVal = colSalesman >= 0 ? String(row[colSalesman] ?? '').trim() : '';
+        const salesManagerVal = colSalesManager >= 0 ? String(row[colSalesManager] ?? '').trim() : '';
         parties.push({
           id: `prm_${Date.now()}_${r}_${Math.random().toString(36).slice(2, 5)}`,
           drCode,
@@ -6783,6 +9844,8 @@ export async function parseMasterSheetImportFile(file: File): Promise<{
           defaultVehicleNo: colVeh >= 0 ? cleanImportTokenCell(row[colVeh]).toUpperCase() : '',
           status,
           creditNote,
+          salesman: salesmanVal || undefined,
+          salesManager: salesManagerVal || undefined,
           updatedAt: nowIso,
         });
       } else if (isVehSheet || (colVeh >= 0 && (colTpt >= 0 || colDrv >= 0))) {
@@ -7362,4 +10425,548 @@ export async function exportDailyPlanVsBillingExcel(
 
   applySheetLayoutAndPrint(wsSku, 'product_tally', 4, 15);
   await triggerWorkbookDownload(wb, `Daily_Plan_vs_Billing_${dateTag}.xlsx`);
+}
+
+export async function exportSapVl06oDateSummaryExcel(
+  result: SapBillingReconcileResult,
+  options?: {
+    dateBuckets?: SapBillingDateBucket[];
+    demandRows?: SapBillingDateDemandRow[];
+    filterDesc?: string;
+  }
+): Promise<void> {
+  const ds = result.dateSummary;
+  if (!ds) return;
+  const exportBuckets = options?.dateBuckets || ds.dateBuckets;
+  const exportRows = options?.demandRows || ds.demandRows;
+  const filterSuffix = options?.filterDesc ? ` [${options.filterDesc}]` : '';
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'GaadiDispatch';
+  wb.created = new Date();
+
+  const wsSum = wb.addWorksheet('Date_Summary_Sheet');
+  wsSum.mergeCells('A1:K1');
+  const tCell = wsSum.getCell('A1');
+  tCell.value = `VL06O RECONCILIATION DATE SUMMARY${filterSuffix} — ${result.fileName}`;
+  tCell.fill = solidFill('FF1E3A8A');
+  tCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  tCell.alignment = { horizontal: 'left', vertical: 'middle' };
+  wsSum.getRow(1).height = 26;
+
+  const kpiHeaders = [
+    'Bucket',
+    'Dates',
+    'Total Demands',
+    'VL06O Matched',
+    'VL06O Pending',
+    'Planned Bags',
+    'SAP Billed Bags',
+    'Diff (Billed - Plan)',
+    'Unbilled Gap',
+    'Mismatch Trucks',
+  ];
+  const kpiHdrRow = wsSum.getRow(3);
+  kpiHeaders.forEach((h, i) => {
+    const c = kpiHdrRow.getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10.5, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.alignment = { horizontal: 'center', vertical: 'middle' };
+    c.border = THIN_BORDER;
+  });
+  kpiHdrRow.height = 22;
+
+  const kpiRows: Array<[string, number, number, number, number, number, number, number, number, number]> = [
+    [
+      `AAJ / TODAY (${formatDisplayDate(ds.todayIso)})`,
+      1,
+      ds.todayBucket.totalDemands,
+      ds.todayBucket.vl06oMatchedDemands,
+      ds.todayBucket.vl06oPendingDemands,
+      ds.todayBucket.plannedBags,
+      ds.todayBucket.sapBilledBags,
+      ds.todayBucket.diffBags,
+      ds.todayBucket.unbilledGapBags,
+      ds.todayBucket.mismatchDemands,
+    ],
+    [
+      'BACKDATE DEMANDS (PURANI)',
+      ds.backdateTotals.datesCount,
+      ds.backdateTotals.totalDemands,
+      ds.backdateTotals.vl06oMatchedDemands,
+      ds.backdateTotals.vl06oPendingDemands,
+      ds.backdateTotals.plannedBags,
+      ds.backdateTotals.sapBilledBags,
+      ds.backdateTotals.diffBags,
+      ds.backdateTotals.unbilledGapBags,
+      ds.backdateTotals.mismatchDemands,
+    ],
+    [
+      'GRAND TOTAL',
+      ds.dateBuckets.length,
+      ds.grandTotals.totalDemands,
+      ds.grandTotals.vl06oMatchedDemands,
+      ds.grandTotals.vl06oPendingDemands,
+      ds.grandTotals.plannedBags,
+      ds.grandTotals.sapBilledBags,
+      ds.grandTotals.diffBags,
+      ds.grandTotals.unbilledGapBags,
+      ds.grandTotals.mismatchDemands,
+    ],
+  ];
+
+  kpiRows.forEach((vals, idx) => {
+    const row = wsSum.getRow(4 + idx);
+    vals.forEach((v, cIdx) => {
+      const col = cIdx + 1;
+      const cell = row.getCell(col);
+      cell.value = v;
+      cell.border = THIN_BORDER;
+      cell.font = {
+        name: 'Calibri',
+        size: 10.5,
+        bold: idx === 2 || col === 1,
+        color: { argb: idx === 2 ? 'FF1E1B4B' : 'FF0F172A' },
+      };
+      if (idx === 2) cell.fill = solidFill('FFE0E7FF');
+      else if (idx === 1) cell.fill = solidFill('FFFEF3C7');
+      if (col >= 2) {
+        cell.numFmt = '#,##0';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      } else {
+        cell.alignment = { horizontal: 'left', vertical: 'middle' };
+      }
+    });
+  });
+
+  const recoDateLabel = formatDisplayDate(ds.recoDateIso || ds.todayIso);
+
+  const cfStartRow = 8;
+  wsSum.mergeCells(`A${cfStartRow}:J${cfStartRow}`);
+  const cfTitle = wsSum.getCell(`A${cfStartRow}`);
+  cfTitle.value = `TODAY OBD & CARRY-FORWARD RECONCILIATION (OBD DATE: ${recoDateLabel})`;
+  cfTitle.fill = solidFill('FF065F46');
+  cfTitle.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+  cfTitle.alignment = { horizontal: 'left', vertical: 'middle' };
+
+  const cfHeaders = [
+    'Reconciliation Category',
+    'Trucks / Demands',
+    'Planned Bags',
+    'SAP Billed / OBD Bags',
+    'Carry-Fwd / Gap Bags',
+    'Remark / Meaning',
+  ];
+  const cfHdrRow = wsSum.getRow(cfStartRow + 1);
+  cfHeaders.forEach((h, i) => {
+    const c = cfHdrRow.getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.alignment = { horizontal: 'center', vertical: 'middle' };
+    c.border = THIN_BORDER;
+  });
+
+  const cfSummaryRows: Array<{
+    vals: [string, number, number, number, number, string];
+    fillHex?: string;
+    bold?: boolean;
+  }> = [
+    {
+      vals: [
+        `1. Aaj Ki Demand -> Aaj Hi OBD Bani (${recoDateLabel})`,
+        ds.todayObdToday.demandsCount,
+        ds.todayObdToday.plannedBags,
+        ds.todayObdToday.sapBilledBags,
+        Math.max(0, Math.round((ds.todayObdToday.plannedBags - ds.todayObdToday.sapBilledBags) * 100) / 100),
+        'Same-day planned & OBD issued today',
+      ],
+      fillHex: 'FFECFDF5',
+    },
+    {
+      vals: [
+        `2. Carry-Forward / Purani Demand -> OBD Aaj Bani (${recoDateLabel})`,
+        ds.carryFwdObdToday.demandsCount,
+        ds.carryFwdObdToday.plannedBags,
+        ds.carryFwdObdToday.sapBilledBags,
+        Math.max(0, Math.round((ds.carryFwdObdToday.plannedBags - ds.carryFwdObdToday.sapBilledBags) * 100) / 100),
+        'Purani carry-forward demand jinka OBD aaj ki date me bana',
+      ],
+      fillHex: 'FFEFF6FF',
+    },
+    {
+      vals: [
+        `3. TOTAL AAJ KI DATE KA OBD OUTPUT (1 + 2)`,
+        ds.totalObdToday.demandsCount,
+        Math.round((ds.todayObdToday.plannedBags + ds.carryFwdObdToday.plannedBags) * 100) / 100,
+        ds.totalObdToday.sapBilledBags,
+        0,
+        'Total trucks & bags billed in SAP today',
+      ],
+      fillHex: 'FFD1FAE5',
+      bold: true,
+    },
+    {
+      vals: [
+        `4. Aaj Ki Baki Demand -> Next-Day Carry Forward`,
+        ds.carryFwdNextDay.demandsCount,
+        ds.carryFwdNextDay.plannedBags,
+        0,
+        ds.carryFwdNextDay.unbilledGapBags,
+        `Unbilled today (${ds.carryFwdNextDay.partialCutBags} short-cut bags included)`,
+      ],
+      fillHex: 'FFFEF3C7',
+    },
+  ];
+
+  cfSummaryRows.forEach((entry, idx) => {
+    const r = wsSum.getRow(cfStartRow + 2 + idx);
+    entry.vals.forEach((v, cIdx) => {
+      const col = cIdx + 1;
+      const cell = r.getCell(col);
+      cell.value = v;
+      cell.border = THIN_BORDER;
+      cell.font = { name: 'Calibri', size: 10, bold: Boolean(entry.bold || col === 1) };
+      if (entry.fillHex) cell.fill = solidFill(entry.fillHex);
+      if (col >= 2 && col <= 5) {
+        cell.numFmt = '#,##0';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      } else {
+        cell.alignment = { horizontal: 'left', vertical: 'middle' };
+      }
+    });
+  });
+
+  const bucketStartRow = cfStartRow + 7;
+  wsSum.mergeCells(`A${bucketStartRow}:K${bucketStartRow}`);
+  const bTitle = wsSum.getCell(`A${bucketStartRow}`);
+  bTitle.value = `DATE-WISE BREAKDOWN${filterSuffix}`;
+  bTitle.fill = solidFill('FF0F172A');
+  bTitle.font = { name: 'Calibri', size: 11, bold: true, color: { argb: 'FFFFFFFF' } };
+  bTitle.alignment = { horizontal: 'left', vertical: 'middle' };
+
+  const bHeaders = [
+    'Demand Date',
+    'Category',
+    'Demands',
+    'VL06O Matched',
+    'Prior OBD Done',
+    'Still Pending',
+    'Planned Bags',
+    'SAP Billed Bags',
+    'Diff Bags',
+    'Unbilled Gap',
+    'Mismatch Trucks',
+  ];
+  const bHdrRow = wsSum.getRow(bucketStartRow + 1);
+  bHeaders.forEach((h, i) => {
+    const c = bHdrRow.getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.alignment = { horizontal: 'center', vertical: 'middle' };
+    c.border = THIN_BORDER;
+  });
+
+  exportBuckets.forEach((bk, idx) => {
+    const r = wsSum.getRow(bucketStartRow + 2 + idx);
+    const vals = [
+      formatDisplayDate(bk.dateIso),
+      bk.isToday ? 'TODAY' : bk.isBackdate ? 'BACKDATE' : 'OTHER',
+      bk.totalDemands,
+      bk.vl06oMatchedDemands,
+      bk.priorObdDemands || 0,
+      bk.vl06oPendingDemands,
+      bk.plannedBags,
+      bk.sapBilledBags,
+      bk.diffBags,
+      bk.unbilledGapBags,
+      bk.mismatchDemands,
+    ];
+    vals.forEach((v, cIdx) => {
+      const col = cIdx + 1;
+      const cell = r.getCell(col);
+      cell.value = v;
+      cell.border = THIN_BORDER;
+      cell.font = { name: 'Calibri', size: 10, bold: col <= 2 };
+      if (bk.isBackdate) cell.fill = solidFill('FFFFFBEB');
+      if (col >= 3) {
+        cell.numFmt = '#,##0';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      } else {
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      }
+    });
+  });
+
+  applySheetLayoutAndPrint(wsSum, 'daily_summary', 4, 10);
+
+  const recoCatLabel = (cat?: string) => {
+    switch (cat) {
+      case 'TODAY_OBD_TODAY':
+        return 'Aaj Demand -> Aaj OBD';
+      case 'CARRY_FWD_OBD_TODAY':
+        return 'Carry-Fwd -> OBD Aaj Bani';
+      case 'CARRY_FWD_NEXT_DAY':
+        return 'Carry-Fwd Next Day';
+      case 'OLDER_OBD_EARLIER':
+        return 'Purana OBD Earlier';
+      case 'OLDER_STILL_OPEN':
+        return 'Purani Demand Open';
+      case 'SAP_OBD_ABSENT_IN_FILE':
+        return 'Absent in Latest VL06O';
+      default:
+        return '-';
+    }
+  };
+
+  const wsTrucks = wb.addWorksheet('Truck_Date_Reco');
+  wsTrucks.mergeCells('A1:O1');
+  const ttCell = wsTrucks.getCell('A1');
+  ttCell.value = `TRUCK-WISE VL06O & CARRY-FORWARD SHEET (OBD DATE: ${recoDateLabel}${filterSuffix}) — ${exportRows.length} DEMAND(S)`;
+  ttCell.fill = solidFill('FF1E3A8A');
+  ttCell.font = { name: 'Calibri', size: 13, bold: true, color: { argb: 'FFFFFFFF' } };
+  wsTrucks.getRow(1).height = 26;
+
+  const tHeaders = [
+    'SR',
+    'Demand ID',
+    'Demand Date',
+    'Type',
+    'Gaadi No',
+    'Colour',
+    'Route',
+    'Status',
+    'SAP OBD(s)',
+    'OBD Date',
+    'Reco Category',
+    'Planned Bags',
+    'SAP Billed Bags',
+    'Diff Bags',
+    'Unbilled Gap',
+  ];
+  const tHdrRow = wsTrucks.getRow(2);
+  tHeaders.forEach((h, i) => {
+    const c = tHdrRow.getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.alignment = { horizontal: 'center', vertical: 'middle' };
+    c.border = THIN_BORDER;
+  });
+
+  exportRows.forEach((dr, idx) => {
+    const row = wsTrucks.getRow(idx + 3);
+    const obdText = dr.suggestedObdNos.join(', ') || dr.existingObdNo || '-';
+    const stText = dr.vl06oMatched
+      ? dr.hasMismatch
+        ? 'QTY MISMATCH'
+        : 'VL06O MATCHED'
+      : dr.sapAutoObdAbsent
+      ? 'ABSENT IN FILE'
+      : dr.alreadyObdEarlier
+      ? 'OBD DONE (PRIOR)'
+      : dr.obdPunchedNotInFile
+      ? 'OBD PUNCHED'
+      : 'VL06O PENDING';
+    const vals = [
+      idx + 1,
+      dr.demandId,
+      formatDisplayDate(dr.demandDateIso),
+      dr.isToday ? 'TODAY' : dr.isBackdate ? 'BACKDATE' : 'OTHER',
+      dr.vehicleNo,
+      dr.colorCode,
+      dr.route || 'ALL',
+      stText,
+      obdText,
+      dr.obdDateIso ? formatDisplayDate(dr.obdDateIso) : '-',
+      recoCatLabel(dr.recoCategory),
+      dr.plannedBags,
+      dr.sapBilledBags,
+      dr.diffBags,
+      dr.unbilledGapBags,
+    ];
+    vals.forEach((v, cIdx) => {
+      const col = cIdx + 1;
+      const cell = row.getCell(col);
+      cell.value = v;
+      cell.border = THIN_BORDER;
+      cell.font = {
+        name: 'Calibri',
+        size: 10,
+        bold: col === 4 || col === 5 || col === 11 || col === 14,
+        color: {
+          argb:
+            col === 14 && dr.diffBags < 0
+              ? 'FFB91C1C'
+              : col === 8 && !dr.vl06oMatched && dr.alreadyObdEarlier
+              ? 'FF0F766E'
+              : col === 8 && !dr.vl06oMatched
+              ? 'FFB45309'
+              : col === 11 && dr.recoCategory === 'CARRY_FWD_OBD_TODAY'
+              ? 'FF1D4ED8'
+              : 'FF0F172A',
+        },
+      };
+      if (dr.recoCategory === 'CARRY_FWD_OBD_TODAY') cell.fill = solidFill('FFEFF6FF');
+      else if (dr.alreadyObdEarlier) cell.fill = solidFill('FFF8FAFC');
+      else if (dr.isBackdate) cell.fill = solidFill('FFFFFBEB');
+      if (col >= 12) {
+        cell.numFmt = '#,##0';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      } else if (col === 1 || col === 3 || col === 4 || col === 6 || col === 10) {
+        cell.alignment = { horizontal: 'center', vertical: 'middle' };
+      } else {
+        cell.alignment = { horizontal: 'left', vertical: 'middle' };
+      }
+    });
+  });
+
+  applySheetLayoutAndPrint(wsTrucks, 'daily_summary', 4, 15);
+
+  const wsMis = wb.addWorksheet('Qty_Mismatches');
+  wsMis.mergeCells('A1:J1');
+  const mTitle = wsMis.getCell('A1');
+  mTitle.value = `LINE-ITEM QTY MISMATCHES — ${result.mismatches.length} LINE(S)`;
+  mTitle.fill = solidFill('FF991B1B');
+  mTitle.font = { name: 'Calibri', size: 12.5, bold: true, color: { argb: 'FFFFFFFF' } };
+  const mHeaders = [
+    'Demand ID',
+    'Demand Date',
+    'Gaadi No',
+    'Sales Order',
+    'DR Code',
+    'Party Name',
+    'Material',
+    'Planned Qty',
+    'SAP Billed Qty',
+    'Diff Qty',
+  ];
+  const mHdrRow = wsMis.getRow(2);
+  mHeaders.forEach((h, i) => {
+    const c = mHdrRow.getCell(i + 1);
+    c.value = h;
+    c.fill = NAVY_HEADER_FILL;
+    c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+    c.alignment = { horizontal: 'center', vertical: 'middle' };
+    c.border = THIN_BORDER;
+  });
+  result.mismatches.forEach((mm, idx) => {
+    const row = wsMis.getRow(idx + 3);
+    const vals = [
+      mm.demandId,
+      mm.demandDateIso ? formatDisplayDate(mm.demandDateIso) : '-',
+      mm.vehicleNo,
+      mm.salesOrder,
+      mm.drCode,
+      mm.partyName,
+      `${mm.productDescription} (${mm.materialCode})`,
+      mm.plannedQty,
+      mm.sapBilledQty,
+      mm.diffQty,
+    ];
+    vals.forEach((v, cIdx) => {
+      const col = cIdx + 1;
+      const cell = row.getCell(col);
+      cell.value = v;
+      cell.border = THIN_BORDER;
+      cell.font = { name: 'Calibri', size: 10 };
+      if (col >= 8) {
+        cell.numFmt = '#,##0';
+        cell.alignment = { horizontal: 'right', vertical: 'middle' };
+      } else {
+        cell.alignment = { horizontal: 'left', vertical: 'middle' };
+      }
+    });
+  });
+
+  applySheetLayoutAndPrint(wsMis, 'daily_summary', 4, 10);
+
+  if (result.lineAuditRows && result.lineAuditRows.length > 0) {
+    const wsAudit = wb.addWorksheet('Line_By_Line_Audit');
+    wsAudit.mergeCells('A1:P1');
+    const aTitle = wsAudit.getCell('A1');
+    aTitle.value = `LINE-BY-LINE DEMAND VS OBD RECONCILIATION AUDIT — ${result.lineAuditRows.length} LINE(S)`;
+    aTitle.fill = solidFill('FF581C87');
+    aTitle.font = { name: 'Calibri', size: 12.5, bold: true, color: { argb: 'FFFFFFFF' } };
+    wsAudit.getRow(1).height = 24;
+
+    const aHeaders = [
+      'SR',
+      'Audit Status',
+      'Demand ID',
+      'Colour',
+      'Date',
+      'Demand Gaadi',
+      'SAP Gaadi',
+      'Sales Order',
+      'DR Code',
+      'Party Name',
+      'Planned SKU',
+      'SAP SKU',
+      'Planned Qty',
+      'SAP Billed Qty',
+      'Diff Qty',
+      'OBD No(s)',
+      'Excel Rows',
+      'Diagnosis / Error Reason',
+    ];
+    wsAudit.unMergeCells('A1:P1');
+    wsAudit.mergeCells('A1:R1');
+    const aHdrRow = wsAudit.getRow(2);
+    aHeaders.forEach((h, i) => {
+      const c = aHdrRow.getCell(i + 1);
+      c.value = h;
+      c.fill = NAVY_HEADER_FILL;
+      c.font = { name: 'Calibri', size: 10, bold: true, color: { argb: 'FFFFFFFF' } };
+      c.alignment = { horizontal: 'center', vertical: 'middle' };
+      c.border = THIN_BORDER;
+    });
+
+    result.lineAuditRows.forEach((ar, idx) => {
+      const row = wsAudit.getRow(idx + 3);
+      const vals = [
+        idx + 1,
+        ar.auditStatus,
+        ar.demandId || 'UNPLANNED',
+        ar.colorCode || '-',
+        ar.demandDateIso ? formatDisplayDate(ar.demandDateIso) : '-',
+        ar.vehicleNo || '-',
+        ar.sapVehicleNo || '-',
+        ar.salesOrder || '-',
+        ar.drCode || '-',
+        ar.partyName || '-',
+        ar.materialCode || '-',
+        ar.sapMaterialCode || '-',
+        ar.plannedQty,
+        ar.sapBilledQty,
+        ar.diffQty,
+        ar.obdNo || '-',
+        ar.matchedRowDetails || '-',
+        ar.diagnosisReason,
+      ];
+      vals.forEach((v, cIdx) => {
+        const col = cIdx + 1;
+        const cell = row.getCell(col);
+        cell.value = v;
+        cell.border = THIN_BORDER;
+        cell.font = { name: 'Calibri', size: 10, bold: col === 2 || col === 15 };
+        if (ar.isIssue) {
+          cell.fill = solidFill(ar.auditStatus === 'EXTRA_UNPLANNED_SAP' ? 'FFFAF5FF' : 'FFFFF1F2');
+        }
+        if (col >= 13 && col <= 15) {
+          cell.numFmt = '#,##0';
+          cell.alignment = { horizontal: 'right', vertical: 'middle' };
+        } else if (col === 1 || col === 4 || col === 5) {
+          cell.alignment = { horizontal: 'center', vertical: 'middle' };
+        } else {
+          cell.alignment = { horizontal: 'left', vertical: 'middle' };
+        }
+      });
+    });
+
+    applySheetLayoutAndPrint(wsAudit, 'daily_summary', 4, 18);
+  }
+
+  await triggerWorkbookDownload(wb, `VL06O_Date_Reco_${ds.todayIso}.xlsx`);
 }

@@ -34,13 +34,20 @@ import {
   MultiTruckPackPlan,
   PendingDiffSummary,
   QuickPlanMode,
+  VehicleDirectoryEntry,
   WorkspaceOpsConfig,
 } from '../types/demand';
 import { copyTextToClipboard } from '../utils/clipboard';
-import { formatDisplayDateTime, getUniqueCatalogProducts } from '../utils/demandEngine';
+import {
+  formatDisplayDateTime,
+  getDemandMetaEntry,
+  getUniqueCatalogProducts,
+  normalizeSkuKey,
+} from '../utils/demandEngine';
 import {
   buildEffectiveFgStock,
   buildLiveFgBalanceRows,
+  buildMillProductionPriorityList,
   buildShiftHandoverText,
   computeAdjacentRouteSuggestions,
   computeDealerAnomalyAndSilentRadar,
@@ -64,15 +71,23 @@ interface FgPipelineAndOpsHubProps {
   openingFgStock: FgStockItem[];
   currentMatrix?: DemandMatrixData | null;
   fgDeductionMode: FgDeductionMode;
+  onChangeFgDeductionMode?: (mode: FgDeductionMode) => void;
+  onSyncFgBaselineNow?: () => void;
   defaultBagWeightKg: number;
   demandMeta: Record<string, DemandLogisticsMeta>;
   opsConfig: WorkspaceOpsConfig;
+  vehicleDirectory?: VehicleDirectoryEntry[];
   pendingDiff: PendingDiffSummary | null;
   fgDiff?: FgDiffSummary | null;
   initialSubTab?: OpsHubSubTab;
   onUpdateOpsConfig: (updater: (prev: WorkspaceOpsConfig) => WorkspaceOpsConfig) => void;
   onImportOpeningFgFile: (file: File) => void;
   onOpenCurrentDemand?: () => void;
+  onToast?: (
+    tone: 'success' | 'info' | 'warning' | 'error',
+    title: string,
+    message: string
+  ) => void;
   onLoadQuickInputWithDraft: (params: {
     tokensText: string;
     vehicleNo?: string;
@@ -93,15 +108,19 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
   openingFgStock,
   currentMatrix = null,
   fgDeductionMode,
+  onChangeFgDeductionMode,
+  onSyncFgBaselineNow,
   defaultBagWeightKg,
   demandMeta,
   opsConfig,
+  vehicleDirectory = [],
   pendingDiff,
   fgDiff = null,
   initialSubTab = 'fg_pipeline',
   onUpdateOpsConfig,
   onImportOpeningFgFile,
   onOpenCurrentDemand,
+  onToast,
   onLoadQuickInputWithDraft,
   onCreateMultiplePackTrucks,
   onOpenRouteForPlanner,
@@ -119,6 +138,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
   // Daytime Production & Pipeline forms
   const [fgSearch, setFgSearch] = useState('');
   const [showCurrentDemandOnly, setShowCurrentDemandOnly] = useState(false);
+  const [showMillPriority, setShowMillPriority] = useState(true);
   const deferredFgSearch = useDeferredValue(fgSearch);
   const [prodSku, setProdSku] = useState('');
   const [prodQty, setProdQty] = useState('');
@@ -243,6 +263,14 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
   const totalProducedBags = useMemo(
     () => opsConfig.productionReceipts.reduce((s, r) => s + (Number(r.producedQty) || 0), 0),
     [opsConfig.productionReceipts]
+  );
+  const totalCommittedBags = useMemo(
+    () => liveFgBalances.reduce((s, r) => s + r.committedQty, 0),
+    [liveFgBalances]
+  );
+  const totalLiveReadyBags = useMemo(
+    () => liveFgBalances.reduce((s, r) => s + r.readyAvailable, 0),
+    [liveFgBalances]
   );
   const totalPipelineBags = useMemo(
     () =>
@@ -469,7 +497,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
             <button
               type="button"
               onClick={() => fgUploadRef.current?.click()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
+              className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
             >
               <Upload className="w-3.5 h-3.5 text-blue-700" />
               Import / Refresh FG Stock (.xlsx)
@@ -477,7 +505,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
             <button
               type="button"
               onClick={onOpenBulkObdModal}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-md"
+              className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-md"
             >
               <ClipboardCheck className="w-3.5 h-3.5" />
               SAP Bulk OBD Paste
@@ -486,7 +514,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
               <button
                 type="button"
                 onClick={onOpenSapBillingReconciler}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md"
+                className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 Reconcile SAP VL06O
@@ -495,7 +523,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
             <button
               type="button"
               onClick={onOpenEodWizard}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+              className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
               EOD Closing Wizard
@@ -518,7 +546,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                 key={tab.id}
                 type="button"
                 onClick={() => setSubTab(tab.id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors ${
+                className={`gd-subtab-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors ${
                   active
                     ? 'bg-slate-900 text-white border-slate-900'
                     : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
@@ -573,7 +601,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
           )}
 
           {/* KPI Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-5 border border-slate-200 bg-white rounded-lg divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+          <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 border border-slate-200 bg-white rounded-lg divide-y md:divide-y-0 md:divide-x divide-slate-200">
             <div className="p-3.5">
               <div className="text-[11px] text-slate-500">Morning Opening FG</div>
               <div className="font-mono-num text-xl font-bold text-slate-900">
@@ -587,9 +615,18 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
               </div>
             </div>
             <div className="p-3.5">
-              <div className="text-[11px] text-blue-700">Live Physical FG Total</div>
+              <div className="text-[11px] text-amber-700">− Demands Committed</div>
+              <div className="font-mono-num text-xl font-bold text-amber-700">
+                −{totalCommittedBags.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5 bg-blue-50/40">
+              <div className="text-[11px] text-blue-800 font-semibold">Live Ready FG Stock</div>
               <div className="font-mono-num text-xl font-bold text-blue-700">
-                {(totalOpeningBags + totalProducedBags).toLocaleString()}
+                {totalLiveReadyBags.toLocaleString()}
+              </div>
+              <div className="text-[10px] font-mono-num text-slate-500">
+                Physical {(totalOpeningBags + totalProducedBags).toLocaleString()}
               </div>
             </div>
             <div className="p-3.5">
@@ -909,12 +946,113 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
             </div>
           )}
 
+          {/* Mill Production Priority Planner (Shortage Auto-Ranking) */}
+          {(() => {
+            const millPriorityRows = buildMillProductionPriorityList({
+              cleanedData,
+              fgStock: openingFgStock,
+              archive,
+              opsConfig,
+              fgDeductionMode,
+            });
+            if (millPriorityRows.length === 0) return null;
+            const handleCopyMillWhatsapp = async () => {
+              const lines = [
+                `🏭 *MILL PRODUCTION PRIORITY (${todayDateIso()})*`,
+                `Short SKUs blocking trucks/parties:`,
+                ...millPriorityRows.slice(0, 15).map(
+                  (r, i) =>
+                    `${i + 1}. *${r.productDescription}* (${r.materialCode}) — Short *${r.shortBags} bags*, Produce Net *${r.netToProduceBags} bags* (${r.blockedVehiclesCount} trucks · ${r.blockedPartiesCount} parties)`
+                ),
+              ];
+              const ok = await copyTextToClipboard(lines.join('\n'), 'Mill Production Priority WhatsApp');
+              if (ok) {
+                onToast?.('success', 'Mill Priority Copied', 'WhatsApp ready priority list clipboard me copy ho gayi.');
+              }
+            };
+            return (
+              <div className="min-w-0 bg-white border border-amber-300 rounded-lg overflow-hidden">
+                <div className="px-4 py-2.5 bg-amber-50 border-b border-amber-200 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Factory className="w-4 h-4 text-amber-800 shrink-0" />
+                    <div>
+                      <div className="text-xs font-bold text-amber-950">
+                        Mill Production Priority List ({millPriorityRows.length} Short SKU Blocking Dispatch)
+                      </div>
+                      <div className="text-[11px] text-amber-800">
+                        Jo SKUs khadi gaadiyon aur urgent parties ko rok rahe hain — priority score ke hisaab se ranked
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyMillWhatsapp()}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded"
+                    >
+                      <Copy className="w-3 h-3" />
+                      Copy WhatsApp Mill Priority
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setShowMillPriority((v) => !v)}
+                      className="px-2 py-1 text-[11px] font-medium text-amber-950 bg-white border border-amber-300 rounded hover:bg-amber-100"
+                    >
+                      {showMillPriority ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
+                </div>
+                {showMillPriority && (
+                  <div className="overflow-x-auto max-h-60">
+                    <table className="w-full border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-amber-900 text-white">
+                          <th className="px-3 py-1.5 text-center">#</th>
+                          <th className="px-3 py-1.5 text-left">Material / SKU</th>
+                          <th className="px-3 py-1.5 text-right">Ready Avail</th>
+                          <th className="px-3 py-1.5 text-right">Pending Orders</th>
+                          <th className="px-3 py-1.5 text-right">Short Bags</th>
+                          <th className="px-3 py-1.5 text-right">Pipeline / Net Produce</th>
+                          <th className="px-3 py-1.5 text-right">Trucks / Parties</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-amber-100">
+                        {millPriorityRows.slice(0, 20).map((r, i) => (
+                          <tr key={r.materialCode} className="hover:bg-amber-50/50">
+                            <td className="px-3 py-1.5 text-center font-mono-num font-bold text-amber-900">
+                              {i + 1}
+                            </td>
+                            <td className="px-3 py-1.5">
+                              <div className="font-semibold text-slate-900">{r.productDescription}</div>
+                              <div className="font-mono-num text-[10px] text-slate-500">{r.materialCode}</div>
+                            </td>
+                            <td className="px-3 py-1.5 text-right font-mono-num">{r.readyAvailable}</td>
+                            <td className="px-3 py-1.5 text-right font-mono-num">{r.pendingOrderBags}</td>
+                            <td className="px-3 py-1.5 text-right font-mono-num font-bold text-red-700">
+                              −{r.shortBags}
+                            </td>
+                            <td className="px-3 py-1.5 text-right font-mono-num text-slate-800">
+                              +{r.pipelineExpected} pipe → <strong>{r.netToProduceBags}</strong>
+                            </td>
+                            <td className="px-3 py-1.5 text-right font-mono-num font-semibold">
+                              {r.blockedVehiclesCount}T · {r.blockedPartiesCount}P
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+
           {/* Live Physical + Pipeline Balance Matrix */}
           <div className="min-w-0 bg-white border border-slate-200 rounded-lg overflow-hidden">
             <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-800">
-                  Live Material Ledger (Opening + Daytime Produced − Other Committed − Current Demand + Pipeline)
+                  Live Material Ledger (Opening + Daytime Produced − Post-FG Committed − Current Demand + Pipeline)
                 </h2>
                 {opsConfig.fgBaselineAt && (
                   <span className="px-2 py-0.5 rounded bg-emerald-50 border border-emerald-200 text-[11px] font-medium text-emerald-800 font-mono-num">
@@ -922,13 +1060,39 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                   </span>
                 )}
               </div>
-              <input
-                type="text"
-                value={fgSearch}
-                onChange={(e) => setFgSearch(e.target.value)}
-                placeholder="Filter Material / SLoc..."
-                className="px-2.5 py-1 text-xs border border-slate-300 rounded w-56 bg-white"
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                {onChangeFgDeductionMode && (
+                  <select
+                    aria-label="FG Deduction Mode"
+                    value={fgDeductionMode}
+                    onChange={(e) => onChangeFgDeductionMode(e.target.value as FgDeductionMode)}
+                    className="px-2 py-1 text-xs font-medium border border-slate-300 rounded bg-white text-slate-700"
+                  >
+                    <option value="UNPUNCHED">Post-FG Un-Punched Only</option>
+                    <option value="ALL_ARCHIVE">All Post-FG Archive</option>
+                    <option value="NONE">Raw FG Stock (No Deduction)</option>
+                  </select>
+                )}
+                {onSyncFgBaselineNow &&
+                  fgDeductionMode !== 'NONE' &&
+                  liveFgBalances.some((r) => r.otherCommittedQty > 0) && (
+                    <button
+                      type="button"
+                      onClick={onSyncFgBaselineNow}
+                      title="Mark current FG Stock as fresh now so earlier planned demands are cleared from Other Committed"
+                      className="px-2.5 py-1 text-xs font-semibold rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 whitespace-nowrap"
+                    >
+                      Sync FG Cutoff Now
+                    </button>
+                  )}
+                <input
+                  type="text"
+                  value={fgSearch}
+                  onChange={(e) => setFgSearch(e.target.value)}
+                  placeholder="Filter Material / SLoc..."
+                  className="px-2.5 py-1 text-xs border border-slate-300 rounded w-52 bg-white"
+                />
+              </div>
             </div>
             <div className="overflow-x-auto max-h-[460px]">
               <table className="w-full border-collapse text-xs">
@@ -999,25 +1163,53 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
                           {row.otherCommittedQty}
                         </td>
                         <td className="px-3 py-2 text-right font-mono-num bg-blue-50/40">
-                          {isCur ? (
-                            <div>
-                              <div className="font-bold text-blue-900">{row.currentDemandQty}</div>
-                              <div
-                                className={`text-[10px] font-semibold ${
-                                  row.currentDemandShortQty > 0
-                                    ? 'text-red-700'
-                                    : 'text-emerald-700'
-                                }`}
-                              >
-                                {row.currentDemandShortQty > 0
-                                  ? `Avail ${row.availForCurrentDemand} (Short −${row.currentDemandShortQty})`
-                                  : row.balanceAfterCurrentDemand === row.availForCurrentDemand &&
-                                    row.committedQty === 0
-                                  ? `Already Billed / Pre-FG Upload (Safe: ${row.readyAvailable})`
-                                  : `Avail ${row.availForCurrentDemand} → Bal ${row.balanceAfterCurrentDemand}`}
+                          {isCur ? (() => {
+                            const curIdUp = currentMatrix && !currentMatrix.isMultiDemand
+                              ? currentMatrix.demandId.trim().toUpperCase()
+                              : '';
+                            const curPunched =
+                              Boolean(curIdUp) &&
+                              archive.some(
+                                (r) =>
+                                  r.demandId.trim().toUpperCase() === curIdUp &&
+                                  (Boolean((r.sapObdNo || '').trim()) ||
+                                    (r.status || '').trim().toUpperCase().includes('PUNCHED'))
+                              );
+                            const curMeta = curIdUp ? getDemandMetaEntry(demandMeta, curIdUp) : undefined;
+                            const rowNorm = normalizeSkuKey(row.materialCode);
+                            const createdShortHit = curMeta?.createdShortVariants?.find(
+                              (sv) => normalizeSkuKey(sv.materialCode) === rowNorm
+                            );
+                            return (
+                              <div>
+                                <div className="font-bold text-blue-900">{row.currentDemandQty}</div>
+                                <div
+                                  className={`text-[10px] font-semibold ${
+                                    row.currentDemandShortQty > 0
+                                      ? 'text-red-700'
+                                      : 'text-emerald-700'
+                                  }`}
+                                >
+                                  {row.currentDemandShortQty > 0
+                                    ? `Avail ${row.availForCurrentDemand} (Short −${row.currentDemandShortQty})`
+                                    : curPunched
+                                    ? `OBD Cleared (Ready: ${row.readyAvailable})`
+                                    : row.balanceAfterCurrentDemand === row.availForCurrentDemand &&
+                                      row.committedQty === 0
+                                    ? `Already Billed / Pre-FG Upload (Safe: ${row.readyAvailable})`
+                                    : `Avail ${row.availForCurrentDemand} → Bal ${row.balanceAfterCurrentDemand}`}
+                                </div>
+                                {curPunched && createdShortHit && (
+                                  <div
+                                    className="text-[10px] font-medium text-amber-800"
+                                    title={`Demand creation time par ye variant short tha (Need ${createdShortHit.demandQty} / Avail ${createdShortHit.availQty})`}
+                                  >
+                                    Was Short: −{createdShortHit.shortQty}
+                                  </div>
+                                )}
                               </div>
-                            </div>
-                          ) : (
+                            );
+                          })() : (
                             <span className="text-slate-400">—</span>
                           )}
                         </td>

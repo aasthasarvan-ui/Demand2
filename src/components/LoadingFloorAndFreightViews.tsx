@@ -1,6 +1,7 @@
 import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Calculator,
   CalendarRange,
   CheckCircle2,
   CheckSquare,
@@ -25,6 +26,8 @@ import {
   DockStageId,
   FreightSettlementStatus,
   GateQueueEntry,
+  PodStatus,
+  RouteFreightRateCard,
   VehicleDirectoryEntry,
 } from '../types/demand';
 import { getDemandColorTheme } from '../utils/colorEngine';
@@ -34,7 +37,11 @@ import {
   getDemandMetaEntry,
   parseUnitWeightKg,
 } from '../utils/demandEngine';
-import { exportFreightSettlementExcel, exportMonthlyMisExcel } from '../utils/excelIO';
+import {
+  exportFreightSettlementExcel,
+  exportMonthlyMisExcel,
+  exportTallyFreightLedgerCsv,
+} from '../utils/excelIO';
 import {
   buildLoadingChecklistItems,
   buildMonthlyMisSummary,
@@ -962,6 +969,71 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
                   </div>
                 )}
 
+                {/* Gate OUT POD & Shortage / Return Tracker */}
+                {card.stage === 'OUT' && (
+                  <div className="px-4 py-2 bg-emerald-50/70 border-t border-emerald-200 flex flex-wrap items-center gap-3 text-xs">
+                    <span className="font-semibold text-emerald-950">POD Receipt:</span>
+                    <select
+                      aria-label={`POD status for ${card.matrix.demandId}`}
+                      value={card.meta?.podStatus || 'PENDING'}
+                      onChange={(e) =>
+                        onUpdateLogisticsMeta(card.matrix.demandId, {
+                          podStatus: e.target.value as PodStatus,
+                          podReceivedAt:
+                            e.target.value !== 'PENDING'
+                              ? card.meta?.podReceivedAt || new Date().toISOString()
+                              : undefined,
+                        })
+                      }
+                      className="px-2 py-1 border border-emerald-300 rounded bg-white font-semibold text-xs"
+                    >
+                      <option value="PENDING">PENDING</option>
+                      <option value="RECEIVED">POD RECEIVED</option>
+                      <option value="SHORTAGE">SHORTAGE REPORTED</option>
+                      <option value="RETURNED">GOODS RETURNED</option>
+                    </select>
+                    <label className="inline-flex items-center gap-1 text-slate-700">
+                      <span>Short Bags:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={card.meta?.podShortageBags || ''}
+                        onChange={(e) =>
+                          onUpdateLogisticsMeta(card.matrix.demandId, {
+                            podShortageBags: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        placeholder="0"
+                        className="w-16 px-1.5 py-1 border border-slate-300 rounded bg-white font-mono-num text-right"
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1 text-slate-700">
+                      <span>Return Bags:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={card.meta?.podReturnBags || ''}
+                        onChange={(e) =>
+                          onUpdateLogisticsMeta(card.matrix.demandId, {
+                            podReturnBags: Math.max(0, Number(e.target.value) || 0),
+                          })
+                        }
+                        placeholder="0"
+                        className="w-16 px-1.5 py-1 border border-slate-300 rounded bg-white font-mono-num text-right"
+                      />
+                    </label>
+                    <input
+                      type="text"
+                      value={card.meta?.podNote || ''}
+                      onChange={(e) =>
+                        onUpdateLogisticsMeta(card.matrix.demandId, { podNote: e.target.value })
+                      }
+                      placeholder="POD / Damage / Shortage remark..."
+                      className="flex-1 min-w-[180px] px-2 py-1 border border-slate-300 rounded bg-white"
+                    />
+                  </div>
+                )}
+
                 {/* Interactive Reverse-LIFO Checklist */}
                 {isExpanded && (
                   <div className="p-3.5 border-t border-slate-200 space-y-1.5">
@@ -1028,10 +1100,12 @@ interface FreightSettlementViewProps {
   cleanedData?: CleanedOrderRow[];
   demandMeta: Record<string, DemandLogisticsMeta>;
   vehicleDirectory: VehicleDirectoryEntry[];
+  routeRateCards?: RouteFreightRateCard[];
   defaultBagWeightKg: number;
   onUpdateLogisticsMeta: (demandId: string, patch: Partial<DemandLogisticsMeta>) => void;
   onLoadDemand: (demandId: string) => void;
   onGoToQuickInput: () => void;
+  onOpenCalculatorForDemand?: (demandId: string, vehicleNo: string) => void;
 }
 
 export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
@@ -1039,17 +1113,21 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
   cleanedData = [],
   demandMeta,
   vehicleDirectory,
+  routeRateCards = [],
   defaultBagWeightKg,
   onUpdateLogisticsMeta,
   onLoadDemand,
   onGoToQuickInput,
+  onOpenCalculatorForDemand,
 }) => {
   const [viewMode, setViewMode] = useState<'LEDGER' | 'MONTHLY_MIS'>('LEDGER');
   const availableMonths = useMemo(() => listAvailableArchiveMonths(archive), [archive]);
   const [selectedMonth, setSelectedMonth] = useState<string>('ALL');
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
-  const [statusFilter, setStatusFilter] = useState<'ALL' | FreightSettlementStatus>('ALL');
+  const [statusFilter, setStatusFilter] = useState<
+    'ALL' | FreightSettlementStatus | 'OVER_RATE' | 'POD_PENDING'
+  >('ALL');
   const [transporterFilter, setTransporterFilter] = useState<string>('ALL');
   const [quickRateMode, setQuickRateMode] = useState<'PER_BAG' | 'PER_MT'>('PER_BAG');
   const [quickRateInput, setQuickRateInput] = useState<string>('30');
@@ -1073,9 +1151,10 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
         archive,
         demandMeta,
         vehicleDirectory,
+        routeRateCards,
         defaultBagWeightKg,
       }),
-    [archive, demandMeta, vehicleDirectory, defaultBagWeightKg]
+    [archive, demandMeta, vehicleDirectory, routeRateCards, defaultBagWeightKg]
   );
 
   const transporters = useMemo(() => {
@@ -1089,17 +1168,25 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
   const filteredRows = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
     return allRows.filter((r) => {
-      if (statusFilter !== 'ALL' && r.settlementStatus !== statusFilter) return false;
+      if (statusFilter === 'OVER_RATE') {
+        if (!r.isOverRate) return false;
+      } else if (statusFilter === 'POD_PENDING') {
+        if (r.podStatus !== 'PENDING') return false;
+      } else if (statusFilter !== 'ALL' && r.settlementStatus !== statusFilter) {
+        return false;
+      }
       if (transporterFilter !== 'ALL' && r.transporterName !== transporterFilter) return false;
       if (!q) return true;
       return (
         r.demandId.toLowerCase().includes(q) ||
         r.vehicleNo.toLowerCase().includes(q) ||
         r.colorCode.toLowerCase().includes(q) ||
+        r.route.toLowerCase().includes(q) ||
         r.transporterName.toLowerCase().includes(q) ||
         r.freightBillNo.toLowerCase().includes(q) ||
         r.kantaSlipNo.toLowerCase().includes(q) ||
-        r.lrChallanNo.toLowerCase().includes(q)
+        r.lrChallanNo.toLowerCase().includes(q) ||
+        (r.paymentUtrNo || '').toLowerCase().includes(q)
       );
     });
   }, [allRows, statusFilter, transporterFilter, deferredSearch]);
@@ -1174,21 +1261,126 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
     }
   };
 
+  const filteredMasterVehicles = useMemo(() => {
+    const q = deferredSearch.trim().toLowerCase();
+    const list = vehicleDirectory || [];
+    if (!q) return list;
+    return list.filter(
+      (v) =>
+        v.vehicleNo.toLowerCase().includes(q) ||
+        (v.transporterName || '').toLowerCase().includes(q) ||
+        (v.driverName || '').toLowerCase().includes(q)
+    );
+  }, [vehicleDirectory, deferredSearch]);
+
   if (archive.length === 0) {
     return (
-      <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
-        <IndianRupee className="w-8 h-8 text-emerald-700 mx-auto mb-2" />
-        <h2 className="text-lg font-semibold text-slate-900">Freight &amp; Kanta Ledger Empty</h2>
-        <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto">
-          Archived demands generate hote hi har gaadi ka transporter freight, detention, Kanta Net MT variance aur settlement bill yahan manage hoga.
-        </p>
-        <button
-          type="button"
-          onClick={onGoToQuickInput}
-          className="mt-5 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
-        >
-          Generate First Demand
-        </button>
+      <div className="space-y-4">
+        <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Freight &amp; Vehicle Rate Search
+            </h2>
+            <p className="text-xs text-slate-500">
+              Active archived demands abhi empty hain — saved Vehicle Master freight rates search karke seedha Calculator me kholein.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search Gaadi No, Transporter, Driver..."
+                className="pl-8 pr-7 py-1.5 text-xs border border-slate-300 rounded-md w-64 focus:outline-none focus:ring-2 focus:ring-blue-600"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  title="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-slate-700"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={onGoToQuickInput}
+              className="px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md"
+            >
+              Go to Quick Input
+            </button>
+          </div>
+        </div>
+
+        {filteredMasterVehicles.length > 0 ? (
+          <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-900 text-white">
+                    <th className="py-2 px-3 text-left">Vehicle No</th>
+                    <th className="py-2 px-3 text-left">Transporter</th>
+                    <th className="py-2 px-3 text-left">Driver</th>
+                    <th className="py-2 px-3 text-right">Cap (MT)</th>
+                    <th className="py-2 px-3 text-right">Saved Freight Rate</th>
+                    <th className="py-2 px-3 text-center">Calculator</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200">
+                  {filteredMasterVehicles.map((v) => (
+                    <tr key={v.id} className="hover:bg-slate-50">
+                      <td className="py-2 px-3 font-mono-num font-bold text-slate-900">
+                        {v.vehicleNo}
+                      </td>
+                      <td className="py-2 px-3">{v.transporterName || '—'}</td>
+                      <td className="py-2 px-3">{v.driverName || '—'}</td>
+                      <td className="py-2 px-3 text-right font-mono-num">
+                        {v.defaultCapacityMt > 0 ? `${v.defaultCapacityMt} MT` : '—'}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono-num font-semibold text-indigo-800">
+                        {v.freightRate > 0
+                          ? v.freightMode === 'PER_BAG'
+                            ? `₹${v.freightRate}/Bag`
+                            : v.freightMode === 'PER_MT'
+                            ? `₹${v.freightRate}/MT`
+                            : `₹${v.freightRate.toLocaleString('en-IN')} Fixed`
+                          : '—'}
+                      </td>
+                      <td className="py-2 px-3 text-center">
+                        {onOpenCalculatorForDemand && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenCalculatorForDemand('', v.vehicleNo)}
+                            className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-indigo-800 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded"
+                          >
+                            <Calculator className="w-3 h-3" />
+                            Open Calc
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        ) : (
+          <div className="bg-white border border-slate-200 rounded-lg p-10 text-center">
+            <IndianRupee className="w-8 h-8 text-emerald-700 mx-auto mb-2" />
+            <h2 className="text-base font-semibold text-slate-900">
+              {search.trim() ? 'No Matching Vehicle Found' : 'Freight & Kanta Ledger Empty'}
+            </h2>
+            <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+              {search.trim()
+                ? `"${search}" se match karta koi vehicle ya archived demand nahi mila.`
+                : 'Archived demands generate hote hi har gaadi ka transporter freight, detention aur settlement bill yahan manage hoga.'}
+            </p>
+          </div>
+        )}
       </div>
     );
   }
@@ -1201,7 +1393,7 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
           <button
             type="button"
             onClick={() => setViewMode('LEDGER')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
+            className={`gd-subtab-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
               viewMode === 'LEDGER'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -1213,7 +1405,7 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
           <button
             type="button"
             onClick={() => setViewMode('MONTHLY_MIS')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
+            className={`gd-subtab-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors ${
               viewMode === 'MONTHLY_MIS'
                 ? 'bg-white text-slate-900 shadow-xs'
                 : 'text-slate-600 hover:text-slate-900'
@@ -1429,152 +1621,180 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
         </div>
       ) : (
         <>
-          {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-5 border border-slate-200 bg-white rounded-lg divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
-        <div className="p-3.5">
-          <div className="text-[11px] font-medium text-slate-500">Trucks in View</div>
-          <div className="mt-1 text-xl font-bold font-mono-num text-slate-900">
-            {filteredRows.length}{' '}
-            <span className="text-xs font-normal text-slate-500">
-              ({kpis.plannedMt.toFixed(1)} MT)
-            </span>
-          </div>
-        </div>
-        <div className="p-3.5">
-          <div className="text-[11px] font-medium text-slate-500">Base Freight Total</div>
-          <div className="mt-1 text-xl font-bold font-mono-num text-slate-900">
-            ₹{kpis.base.toLocaleString()}
-          </div>
-        </div>
-        <div className="p-3.5">
-          <div className="text-[11px] font-medium text-amber-700">Detention + Extras</div>
-          <div className="mt-1 text-xl font-bold font-mono-num text-amber-700">
-            ₹{kpis.extra.toLocaleString()}
-          </div>
-        </div>
-        <div className="p-3.5">
-          <div className="text-[11px] font-medium text-blue-700">Total Net Payable</div>
-          <div className="mt-1 text-xl font-bold font-mono-num text-blue-700">
-            ₹{kpis.net.toLocaleString()}
-          </div>
-        </div>
-        <div className="p-3.5">
-          <div className="text-[11px] font-medium text-emerald-700">Settled / Pending</div>
-          <div className="mt-1 text-xs font-mono-num">
-            <div className="font-bold text-emerald-700">Settled: ₹{kpis.settled.toLocaleString()}</div>
-            <div className="font-semibold text-red-700">Pending: ₹{kpis.pending.toLocaleString()}</div>
-          </div>
-        </div>
-      </div>
+          {/* Controls & Search Bar ALWAYS visible at top */}
+          <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Search Gaadi, Route, Transporter, Bill..."
+                  className="pl-8 pr-7 py-1.5 text-xs border border-slate-300 rounded-md w-60 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    onClick={() => setSearch('')}
+                    title="Clear search"
+                    className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-slate-400 hover:text-slate-700"
+                  >
+                    ✕
+                  </button>
+                )}
+              </div>
 
-      {/* Controls Bar */}
-      <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search Gaadi, Transporter, Bill..."
-              className="pl-8 pr-3 py-1.5 text-xs border border-slate-300 rounded-md w-56 focus:outline-none focus:ring-2 focus:ring-blue-600"
-            />
-          </div>
-
-          <select
-            value={transporterFilter}
-            onChange={(e) => setTransporterFilter(e.target.value)}
-            aria-label="Filter by Transporter"
-            className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
-          >
-            <option value="ALL">All Transporters ({transporters.length})</option>
-            {transporters.map((t) => (
-              <option key={t} value={t}>
-                {t}
-              </option>
-            ))}
-          </select>
-
-          <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-md">
-            {(['ALL', 'PENDING', 'APPROVED', 'SETTLED'] as const).map((st) => (
-              <button
-                key={st}
-                type="button"
-                onClick={() => setStatusFilter(st)}
-                className={`px-2.5 py-1 text-[11px] font-semibold rounded ${
-                  statusFilter === st
-                    ? 'bg-white text-slate-900 shadow-xs'
-                    : 'text-slate-600 hover:text-slate-900'
-                }`}
+              <select
+                value={transporterFilter}
+                onChange={(e) => setTransporterFilter(e.target.value)}
+                aria-label="Filter by Transporter"
+                className="px-2.5 py-1.5 text-xs border border-slate-300 rounded-md bg-white"
               >
-                {st}
-              </button>
-            ))}
-          </div>
-        </div>
+                <option value="ALL">All Transporters ({transporters.length})</option>
+                {transporters.map((t) => (
+                  <option key={t} value={t}>
+                    {t}
+                  </option>
+                ))}
+              </select>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex items-center gap-1 px-2 py-1 bg-indigo-50 border border-indigo-200 rounded-md text-[11px]">
-            <select
-              aria-label="Quick freight rate basis"
-              value={quickRateMode}
-              onChange={(e) => {
-                const m = e.target.value as 'PER_BAG' | 'PER_MT';
-                setQuickRateMode(m);
-                setQuickRateInput(m === 'PER_BAG' ? '30' : '600');
-              }}
-              className="bg-white border border-indigo-200 rounded px-1.5 py-0.5 font-semibold text-indigo-950"
-            >
-              <option value="PER_BAG">₹/50kg Bag (25kg=½)</option>
-              <option value="PER_MT">₹/MT</option>
-            </select>
-            <input
-              type="number"
-              min={0}
-              step={quickRateMode === 'PER_BAG' ? 0.5 : 10}
-              value={quickRateInput}
-              onChange={(e) => setQuickRateInput(e.target.value)}
-              className="w-16 px-1.5 py-0.5 font-mono-num font-bold bg-white border border-indigo-200 rounded text-right text-slate-900"
-            />
-            {quickRateMode === 'PER_BAG' && (
-              <span className="font-mono-num text-[10px] text-emerald-800 font-semibold whitespace-nowrap">
-                25kg ₹{((Number(quickRateInput) || 0) / 2).toFixed(1).replace(/\.0$/, '')}
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={handleApplyQuickRateToVisible}
-              title="Fill empty Base Freight cells using this rate"
-              className="px-2 py-0.5 font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded whitespace-nowrap"
-            >
-              Apply Blank
-            </button>
+              <div className="flex flex-wrap items-center gap-1 p-0.5 bg-slate-100 rounded-md">
+                {(['ALL', 'PENDING', 'APPROVED', 'SETTLED', 'OVER_RATE', 'POD_PENDING'] as const).map((st) => (
+                  <button
+                    key={st}
+                    type="button"
+                    onClick={() => setStatusFilter(st)}
+                    className={`px-2 py-1 text-[11px] font-semibold rounded whitespace-nowrap ${
+                      statusFilter === st
+                        ? st === 'OVER_RATE'
+                          ? 'bg-red-700 text-white shadow-xs'
+                          : st === 'POD_PENDING'
+                          ? 'bg-amber-600 text-white shadow-xs'
+                          : 'bg-white text-slate-900 shadow-xs'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {st === 'OVER_RATE' ? 'Over-Rate' : st === 'POD_PENDING' ? 'POD Pending' : st}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 px-2 py-1 bg-indigo-50 border border-indigo-200 rounded-md text-[11px]">
+                <select
+                  aria-label="Quick freight rate basis"
+                  value={quickRateMode}
+                  onChange={(e) => {
+                    const m = e.target.value as 'PER_BAG' | 'PER_MT';
+                    setQuickRateMode(m);
+                    setQuickRateInput(m === 'PER_BAG' ? '30' : '600');
+                  }}
+                  className="bg-white border border-indigo-200 rounded px-1.5 py-0.5 font-semibold text-indigo-950"
+                >
+                  <option value="PER_BAG">₹/50kg Bag (25kg=½)</option>
+                  <option value="PER_MT">₹/MT</option>
+                </select>
+                <input
+                  type="number"
+                  min={0}
+                  step={quickRateMode === 'PER_BAG' ? 0.5 : 10}
+                  value={quickRateInput}
+                  onChange={(e) => setQuickRateInput(e.target.value)}
+                  className="w-16 px-1.5 py-0.5 font-mono-num font-bold bg-white border border-indigo-200 rounded text-right text-slate-900"
+                />
+                {quickRateMode === 'PER_BAG' && (
+                  <span className="font-mono-num text-[10px] text-emerald-800 font-semibold whitespace-nowrap">
+                    25kg ₹{((Number(quickRateInput) || 0) / 2).toFixed(1).replace(/\.0$/, '')}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={handleApplyQuickRateToVisible}
+                  title="Fill empty Base Freight cells using this rate"
+                  className="px-2 py-0.5 font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded whitespace-nowrap"
+                >
+                  Apply Blank
+                </button>
+              </div>
+              {kpis.missingMasterFillCount > 0 && (
+                <button
+                  type="button"
+                  onClick={handleAutoFillFromMaster}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded-md"
+                >
+                  <Truck className="w-3.5 h-3.5" />
+                  Fill {kpis.missingMasterFillCount} Master Rates
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  void exportFreightSettlementExcel(
+                    filteredRows,
+                    `${transporterFilter === 'ALL' ? 'All_Transporters' : transporterFilter}_${statusFilter}`
+                  )
+                }
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                Freight .xlsx
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  exportTallyFreightLedgerCsv(
+                    filteredRows,
+                    `${transporterFilter === 'ALL' ? 'All_Transporters' : transporterFilter}_${statusFilter}`
+                  )
+                }
+                title="Download Tally-ready Freight Voucher CSV (with TDS & UTR)"
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-slate-800 bg-slate-100 border border-slate-300 hover:bg-slate-200 rounded-md whitespace-nowrap"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-700" />
+                Tally CSV
+              </button>
+            </div>
           </div>
-          {kpis.missingMasterFillCount > 0 && (
-            <button
-              type="button"
-              onClick={handleAutoFillFromMaster}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-300 hover:bg-teal-100 rounded-md"
-            >
-              <Truck className="w-3.5 h-3.5" />
-              Fill {kpis.missingMasterFillCount} Master Rates
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={() =>
-              void exportFreightSettlementExcel(
-                filteredRows,
-                `${transporterFilter === 'ALL' ? 'All_Transporters' : transporterFilter}_${statusFilter}`
-              )
-            }
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md"
-          >
-            <FileSpreadsheet className="w-3.5 h-3.5" />
-            Export Freight .xlsx
-          </button>
-        </div>
-      </div>
+
+          {/* KPI Strip */}
+          <div className="grid grid-cols-2 lg:grid-cols-5 border border-slate-200 bg-white rounded-lg divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Trucks in View</div>
+              <div className="mt-1 text-xl font-bold font-mono-num text-slate-900">
+                {filteredRows.length}{' '}
+                <span className="text-xs font-normal text-slate-500">
+                  ({kpis.plannedMt.toFixed(1)} MT)
+                </span>
+              </div>
+            </div>
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-slate-500">Base Freight Total</div>
+              <div className="mt-1 text-xl font-bold font-mono-num text-slate-900">
+                ₹{kpis.base.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-amber-700">Detention + Extras</div>
+              <div className="mt-1 text-xl font-bold font-mono-num text-amber-700">
+                ₹{kpis.extra.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-blue-700">Total Net Payable</div>
+              <div className="mt-1 text-xl font-bold font-mono-num text-blue-700">
+                ₹{kpis.net.toLocaleString()}
+              </div>
+            </div>
+            <div className="p-3.5">
+              <div className="text-[11px] font-medium text-emerald-700">Settled / Pending</div>
+              <div className="mt-1 text-xs font-mono-num">
+                <div className="font-bold text-emerald-700">Settled: ₹{kpis.settled.toLocaleString()}</div>
+                <div className="font-semibold text-red-700">Pending: ₹{kpis.pending.toLocaleString()}</div>
+              </div>
+            </div>
+          </div>
 
       {/* Ledger Table */}
       <div className="print-bw bg-white border border-slate-200 rounded-lg overflow-hidden">
@@ -1593,7 +1813,10 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
                 <th className="py-2.5 px-2.5 text-right">Detention ₹</th>
                 <th className="py-2.5 px-2.5 text-right">Extra/Adj ₹</th>
                 <th className="py-2.5 px-2.5 text-right bg-emerald-900">Net Payable ₹</th>
+                <th className="py-2.5 px-2.5 text-right">TDS % / After TDS</th>
+                <th className="py-2.5 px-2.5 text-left">POD / Short</th>
                 <th className="py-2.5 px-2.5 text-left">Bill / LR No</th>
+                <th className="py-2.5 px-2.5 text-left">UTR / Pay Date</th>
                 <th className="py-2.5 px-2.5 text-center">Status</th>
               </tr>
             </thead>
@@ -1675,22 +1898,34 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
                         : '—'}
                     </td>
                     <td className="py-2 px-2 text-right">
-                      <input
-                        type="number"
-                        min={0}
-                        step={100}
-                        value={
-                          rowMeta?.freightAmount && rowMeta.freightAmount > 0
-                            ? rowMeta.freightAmount
-                            : r.baseFreight
-                        }
-                        onChange={(e) =>
-                          onUpdateLogisticsMeta(r.demandId, {
-                            freightAmount: Math.max(0, Number(e.target.value) || 0),
-                          })
-                        }
-                        className="w-24 px-1.5 py-1 border border-slate-300 rounded font-mono-num text-right font-semibold bg-white"
-                      />
+                      <div className="inline-flex items-center gap-1 justify-end">
+                        <input
+                          type="number"
+                          min={0}
+                          step={100}
+                          value={
+                            rowMeta?.freightAmount && rowMeta.freightAmount > 0
+                              ? rowMeta.freightAmount
+                              : r.baseFreight
+                          }
+                          onChange={(e) =>
+                            onUpdateLogisticsMeta(r.demandId, {
+                              freightAmount: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          className="w-24 px-1.5 py-1 border border-slate-300 rounded font-mono-num text-right font-semibold bg-white"
+                        />
+                        {onOpenCalculatorForDemand && (
+                          <button
+                            type="button"
+                            onClick={() => onOpenCalculatorForDemand(r.demandId, r.vehicleNo)}
+                            title={`Open ${r.vehicleNo} (${r.demandId}) in Mixed Bag & Freight Calculator`}
+                            className="p-1.5 text-indigo-700 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded shrink-0"
+                          >
+                            <Calculator className="w-3 h-3" />
+                          </button>
+                        )}
+                      </div>
                       {r.freightRate && r.freightRate > 0 ? (
                         <div className="text-[10px] font-mono-num text-indigo-700 font-semibold mt-0.5 whitespace-nowrap">
                           {r.freightMode === 'PER_BAG'
@@ -1700,6 +1935,19 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
                             : `Fixed ₹${r.freightRate}`}
                         </div>
                       ) : null}
+                      {r.isOverRate && (
+                        <div
+                          title={
+                            r.routeBenchmarkFreight
+                              ? `Benchmark ₹${r.routeBenchmarkFreight.toLocaleString()} (+${r.overRatePct}%)`
+                              : 'Route rate card benchmark exceeded'
+                          }
+                          className="mt-0.5 inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-red-100 text-red-800 border border-red-300 text-[10px] font-bold whitespace-nowrap"
+                        >
+                          <AlertTriangle className="w-2.5 h-2.5" />
+                          Over-Rate{r.overRatePct ? ` +${r.overRatePct}%` : ''}
+                        </div>
+                      )}
                     </td>
                     <td className="py-2 px-2 text-right">
                       <input
@@ -1748,6 +1996,75 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
                     <td className="py-2 px-2.5 text-right font-mono-num font-bold text-emerald-800 whitespace-nowrap">
                       ₹{r.netPayable.toLocaleString()}
                     </td>
+                    <td className="py-2 px-2 whitespace-nowrap">
+                      <div className="flex items-center justify-end gap-1">
+                        <input
+                          type="number"
+                          min={0}
+                          max={20}
+                          step={0.5}
+                          value={rowMeta?.freightTdsPct ?? ''}
+                          onChange={(e) =>
+                            onUpdateLogisticsMeta(r.demandId, {
+                              freightTdsPct: Math.max(0, Math.min(20, Number(e.target.value) || 0)),
+                            })
+                          }
+                          placeholder="0%"
+                          title="TDS %"
+                          className="w-12 px-1 py-0.5 border border-slate-300 rounded font-mono-num text-right bg-white text-[11px]"
+                        />
+                        <span className="font-mono-num text-[11px] font-bold text-slate-900">
+                          ₹{r.payableAfterTds.toLocaleString()}
+                        </span>
+                      </div>
+                      {r.tdsAmount > 0 && (
+                        <div className="text-[10px] font-mono-num text-slate-500 text-right">
+                          TDS -₹{r.tdsAmount.toLocaleString()}
+                        </div>
+                      )}
+                    </td>
+                    <td className="py-2 px-2 whitespace-nowrap">
+                      <div className="flex items-center gap-1">
+                        <select
+                          aria-label={`POD status for ${r.demandId}`}
+                          value={r.podStatus}
+                          onChange={(e) =>
+                            onUpdateLogisticsMeta(r.demandId, {
+                              podStatus: e.target.value as PodStatus,
+                              podReceivedAt:
+                                e.target.value !== 'PENDING'
+                                  ? rowMeta?.podReceivedAt || new Date().toISOString()
+                                  : undefined,
+                            })
+                          }
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                            r.podStatus === 'RECEIVED'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                              : r.podStatus === 'SHORTAGE' || r.podStatus === 'RETURNED'
+                              ? 'bg-red-50 text-red-800 border-red-300'
+                              : 'bg-slate-50 text-slate-700 border-slate-300'
+                          }`}
+                        >
+                          <option value="PENDING">PENDING</option>
+                          <option value="RECEIVED">RECEIVED</option>
+                          <option value="SHORTAGE">SHORTAGE</option>
+                          <option value="RETURNED">RETURNED</option>
+                        </select>
+                        <input
+                          type="number"
+                          min={0}
+                          value={rowMeta?.podShortageBags || ''}
+                          onChange={(e) =>
+                            onUpdateLogisticsMeta(r.demandId, {
+                              podShortageBags: Math.max(0, Number(e.target.value) || 0),
+                            })
+                          }
+                          placeholder="S"
+                          title="Shortage Bags"
+                          className="w-11 px-1 py-0.5 border border-slate-300 rounded font-mono-num text-right text-[10px] bg-white"
+                        />
+                      </div>
+                    </td>
                     <td className="py-2 px-2">
                       <input
                         type="text"
@@ -1759,6 +2076,28 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
                         placeholder={r.lrChallanNo || 'BILL-NO'}
                         className="w-24 px-2 py-1 border border-slate-300 rounded font-mono-num bg-white"
                       />
+                    </td>
+                    <td className="py-2 px-2 whitespace-nowrap">
+                      <div className="space-y-1">
+                        <input
+                          type="text"
+                          maxLength={40}
+                          value={rowMeta?.paymentUtrNo || ''}
+                          onChange={(e) =>
+                            onUpdateLogisticsMeta(r.demandId, { paymentUtrNo: e.target.value })
+                          }
+                          placeholder="UTR / NEFT..."
+                          className="w-28 px-1.5 py-0.5 border border-slate-300 rounded font-mono-num text-[11px] bg-white block"
+                        />
+                        <input
+                          type="date"
+                          value={rowMeta?.paymentDateIso || ''}
+                          onChange={(e) =>
+                            onUpdateLogisticsMeta(r.demandId, { paymentDateIso: e.target.value })
+                          }
+                          className="w-28 px-1 py-0.5 border border-slate-200 rounded font-mono-num text-[10px] bg-white block"
+                        />
+                      </div>
                     </td>
                     <td className="py-2 px-2 text-center">
                       <select
@@ -1781,6 +2120,11 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
                         <option value="APPROVED">APPROVED</option>
                         <option value="SETTLED">SETTLED</option>
                       </select>
+                      {r.settlementStatus === 'SETTLED' && r.podStatus === 'PENDING' && (
+                        <div className="mt-0.5 text-[9px] font-bold text-amber-800 bg-amber-100 border border-amber-300 rounded px-1 py-0.2 whitespace-nowrap">
+                          POD Pending!
+                        </div>
+                      )}
                     </td>
                   </tr>
                 );

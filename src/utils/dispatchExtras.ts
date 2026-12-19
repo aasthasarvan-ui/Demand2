@@ -6,17 +6,23 @@ import {
   DemandLogisticsMeta,
   DuplicatePendingGroup,
   MultiTruckBatchLine,
+  PartyRouteMasterEntry,
   QuickInputDraftSnapshot,
+  QuickPlanMode,
   ShortNameAliases,
   UndoActionSnapshot,
+  VehicleDirectoryEntry,
   VehicleWarningEntry,
 } from '../types/demand';
 import { extractDigits } from './colorEngine';
 import {
   buildOrderPlanKey,
   buildPlannedQtyMap,
+  generateDemandInTypedSequence,
   getDistinctDemandSummaries,
   normalizeDateIso,
+  parseUnitWeightKg,
+  routeMatches,
   tokenizeInSequence,
 } from './demandEngine';
 
@@ -137,6 +143,7 @@ export function expandAliasTokensInInput(
 ): string {
   const tokens = tokenizeInSequence(rawParties);
   if (tokens.length === 0) return rawParties;
+
   const partyReverseMap = new Map<string, string>();
   for (const [drOrAg, nick] of Object.entries(aliases.parties || {})) {
     const cleanNick = nick.trim().toUpperCase().replace(/\s+/g, '');
@@ -144,15 +151,60 @@ export function expandAliasTokensInInput(
       partyReverseMap.set(cleanNick, drOrAg.trim().toUpperCase());
     }
   }
+
+  const matReverseMap = new Map<string, string>();
+  for (const [matCode, nick] of Object.entries(aliases.materials || {})) {
+    const cleanNick = nick.trim().toUpperCase().replace(/\s+/g, '');
+    if (cleanNick && !matReverseMap.has(cleanNick)) {
+      matReverseMap.set(cleanNick, matCode.trim().toUpperCase());
+    }
+  }
+
   let changed = false;
   const resolved = tokens.map((tok) => {
-    const cleanTok = tok.trim().toUpperCase().replace(/\s+/g, '');
-    const mapped = partyReverseMap.get(cleanTok);
-    if (mapped && mapped !== cleanTok) {
+    const suffixMatch = tok.match(/^(.+?)(\s*(?:\([^)]*\)|\[[^\]]*\]))$/);
+    const mainPart = suffixMatch ? suffixMatch[1] : tok;
+    let suffixPart = suffixMatch ? suffixMatch[2] : '';
+
+    const capMatch = mainPart.match(/^(.+?)(\s*[=:]\s*\d+)$/);
+    const headRaw = capMatch ? capMatch[1] : mainPart;
+    const capSuffix = capMatch ? capMatch[2] : '';
+
+    const cleanHead = headRaw.trim().toUpperCase().replace(/\s+/g, '');
+    const mappedParty = partyReverseMap.get(cleanHead);
+    let nextHead = headRaw;
+    if (mappedParty && mappedParty !== cleanHead) {
       changed = true;
-      return mapped;
+      nextHead = mappedParty;
     }
-    return tok;
+
+    if (suffixPart && matReverseMap.size > 0) {
+      const openCh = suffixPart.trim()[0];
+      const closeCh = openCh === '[' ? ']' : ')';
+      const inner = suffixPart.trim().slice(1, -1);
+      const parts = inner.split(/([,;/+\s]+)/);
+      let innerChanged = false;
+      const expandedParts = parts.map((seg) => {
+        if (!seg || /^[,;/+\s]+$/.test(seg)) return seg;
+        const m = seg.match(/^([-!]?)(.+?)(\s*[=:]\s*\d+)?$/);
+        if (!m) return seg;
+        const prefix = m[1] || '';
+        const skuKey = (m[2] || '').trim().toUpperCase().replace(/\s+/g, '');
+        const qtyTail = m[3] || '';
+        const mappedMat = matReverseMap.get(skuKey);
+        if (mappedMat && mappedMat !== skuKey) {
+          innerChanged = true;
+          return `${prefix}${mappedMat}${qtyTail}`;
+        }
+        return seg;
+      });
+      if (innerChanged) {
+        changed = true;
+        suffixPart = `${openCh}${expandedParts.join('')}${closeCh}`;
+      }
+    }
+
+    return `${nextHead}${capSuffix}${suffixPart}`;
   });
   return changed ? resolved.join(' ') : rawParties;
 }
@@ -1009,44 +1061,176 @@ function parseFreightSnippet(raw: string): {
   return { mode: '', rate };
 }
 
+function splitRawBatchRows(rawText: string): string[] {
+  if (!rawText) return [];
+  const rows: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  let atFieldStart = true;
+
+  for (let i = 0; i < rawText.length; i += 1) {
+    const ch = rawText[i];
+    const next = rawText[i + 1];
+
+    if (inQuotes) {
+      if (ch === '"' && next === '"') {
+        cur += '"';
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        inQuotes = false;
+        atFieldStart = false;
+        continue;
+      }
+      if (ch === '\r') continue;
+      if (ch === '\n' || ch === '\t') {
+        cur += ' ';
+        continue;
+      }
+      cur += ch;
+      continue;
+    }
+
+    if (atFieldStart && ch === '"') {
+      inQuotes = true;
+      atFieldStart = false;
+      continue;
+    }
+    if (ch === '\r') continue;
+    if (ch === '\n') {
+      if (cur.trim()) rows.push(cur.trim());
+      cur = '';
+      atFieldStart = true;
+      continue;
+    }
+    if (ch === '\t') {
+      cur += '\t';
+      atFieldStart = true;
+      continue;
+    }
+    cur += ch;
+    atFieldStart = false;
+  }
+
+  if (cur.trim()) rows.push(cur.trim());
+  return rows;
+}
+
+function isExcelHeaderRow(colA: string, colB: string): boolean {
+  const c0 = colA.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const c1 = colB.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const vehHeader = /^(GAADI|GAADINO|TRUCK|TRUCKNO|VEHICLE|VEHICLENO|VEHNO|VEH)$/.test(c0);
+  const partyHeader =
+    /^(DR|DRCODE|DRCODES|PARTY|PARTIES|PARTYCODE|PARTYCODES|AG|AGNO|AGCODE|CODE|CODES|SO|TOKEN|TOKENS)$/.test(
+      c1
+    ) ||
+    c1.includes('DRCODE') ||
+    c1.includes('PARTY') ||
+    c1.includes('PARTIES') ||
+    c1.includes('AGENCY');
+  return vehHeader && partyHeader;
+}
+
+function resolveBatchVehicleNumber(
+  rawVeh: string,
+  archive: ArchiveRecord[],
+  vehicleDirectory: VehicleDirectoryEntry[]
+): string {
+  const cleaned = rawVeh.replace(/\s+/g, '').toUpperCase();
+  if (!/^\d{4}$/.test(cleaned)) return cleaned;
+
+  const dirHits = Array.from(
+    new Set(
+      vehicleDirectory
+        .map((v) => String(v.vehicleNo || '').replace(/\s+/g, '').toUpperCase())
+        .filter((v) => v.length > 4 && v.endsWith(cleaned))
+    )
+  );
+  if (dirHits.length === 1) return dirHits[0];
+
+  const archiveHits = Array.from(
+    new Set(
+      archive
+        .map((a) => String(a.vehicleNo || '').replace(/\s+/g, '').toUpperCase())
+        .filter((v) => v.length > 4 && !/^(HOLD|PLAN-HOLD)/.test(v) && v.endsWith(cleaned))
+    )
+  );
+  if (dirHits.length === 0 && archiveHits.length === 1) return archiveHits[0];
+
+  const allHits = Array.from(new Set([...dirHits, ...archiveHits]));
+  if (allHits.length === 1) return allHits[0];
+  return cleaned;
+}
+
 export function parseMultiTruckBatchText(
   rawText: string,
   archive: ArchiveRecord[],
-  defaultFreightMode: '' | 'FIXED' | 'PER_MT' | 'PER_BAG' = ''
+  defaultFreightMode: '' | 'FIXED' | 'PER_MT' | 'PER_BAG' = '',
+  vehicleDirectory: VehicleDirectoryEntry[] = []
 ): MultiTruckBatchLine[] {
-  const rawLines = rawText
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
-
+  const rawLines = splitRawBatchRows(rawText);
   const usedPlaceholders: string[] = [];
+  const results: MultiTruckBatchLine[] = [];
 
-  return rawLines.map((rawLine, idx) => {
-    // Optional trailing "| freight" or "@ freight"
-    let mainPart = rawLine;
-    let freightPart = '';
-    const pipeIdx = rawLine.indexOf('|');
-    const atIdx = rawLine.indexOf('@');
-    const splitAt = pipeIdx >= 0 ? pipeIdx : atIdx;
-    if (splitAt >= 0) {
-      mainPart = rawLine.slice(0, splitAt).trim();
-      freightPart = rawLine.slice(splitAt + 1).trim();
-    }
-
-    // Vehicle delimiter: ":" or "=" or "->" or tab or first whitespace block
+  for (const rawLine of rawLines) {
     let rawVeh = '';
     let rawParties = '';
-    const colonMatch = mainPart.match(/^([^\s:=]+)\s*(?::|=|->|\t)\s*(.+)$/);
-    if (colonMatch) {
-      rawVeh = colonMatch[1].trim().toUpperCase();
-      rawParties = colonMatch[2].trim();
+    let freightPart = '';
+
+    if (rawLine.includes('\t')) {
+      const cells = rawLine
+        .split('\t')
+        .map((c) => c.replace(/\r?\n/g, ' ').trim())
+        .filter((c, i) => i === 0 || Boolean(c));
+
+      if (cells.length >= 2 && isExcelHeaderRow(cells[0], cells[1])) {
+        continue;
+      }
+
+      if (cells.length >= 2) {
+        const vehCell = cells[0];
+        let tailFreight = '';
+        let partyCells = cells.slice(1);
+        const lastCell = cells[cells.length - 1];
+        const maybeFreight = parseFreightSnippet(lastCell);
+        if (cells.length >= 3 && maybeFreight.rate > 0 && maybeFreight.mode) {
+          tailFreight = lastCell;
+          partyCells = cells.slice(1, -1);
+        }
+        rawVeh = vehCell.toUpperCase();
+        rawParties = partyCells.join(' ').trim();
+        freightPart = tailFreight;
+      } else if (cells.length === 1) {
+        rawVeh = cells[0].toUpperCase();
+      }
     } else {
-      const wsMatch = mainPart.match(/^(\S+)\s+(.+)$/);
-      if (wsMatch) {
-        rawVeh = wsMatch[1].trim().toUpperCase();
-        rawParties = wsMatch[2].trim();
+      let mainPart = rawLine;
+      const pipeIdx = rawLine.indexOf('|');
+      const atIdx = rawLine.indexOf('@');
+      const splitAt = pipeIdx >= 0 ? pipeIdx : atIdx;
+      if (splitAt >= 0) {
+        mainPart = rawLine.slice(0, splitAt).trim();
+        freightPart = rawLine.slice(splitAt + 1).trim();
+      }
+
+      // Vehicle delimiter: ":" or "=" or "->" or "," or first whitespace block
+      const colonMatch = mainPart.match(/^([^\s:=,]+)\s*(?::|=|->|,)\s*(.+)$/);
+      if (colonMatch) {
+        rawVeh = colonMatch[1].trim().toUpperCase();
+        rawParties = colonMatch[2].trim();
       } else {
-        rawVeh = mainPart.trim().toUpperCase();
+        const wsMatch = mainPart.match(/^(\S+)\s+(.+)$/);
+        if (wsMatch) {
+          rawVeh = wsMatch[1].trim().toUpperCase();
+          rawParties = wsMatch[2].trim();
+        } else {
+          rawVeh = mainPart.trim().toUpperCase();
+        }
+      }
+
+      if (rawVeh && rawParties && isExcelHeaderRow(rawVeh, rawParties)) {
+        continue;
       }
     }
 
@@ -1064,6 +1248,8 @@ export function parseMultiTruckBatchText(
     } else if (/^(HOLD|PLAN-HOLD)-?\d*$/i.test(vehicleNo)) {
       isHoldPlaceholder = true;
       usedPlaceholders.push(vehicleNo);
+    } else {
+      vehicleNo = resolveBatchVehicleNumber(vehicleNo, archive, vehicleDirectory);
     }
 
     const parsedFreight = parseFreightSnippet(freightPart);
@@ -1078,8 +1264,8 @@ export function parseMultiTruckBatchText(
       error = `Rate ${parsedFreight.rate} ke sath Bag / MT / Fix likhein`;
     }
 
-    return {
-      lineNo: idx + 1,
+    results.push({
+      lineNo: results.length + 1,
       rawLine,
       vehicleNo,
       isHoldPlaceholder,
@@ -1088,6 +1274,303 @@ export function parseMultiTruckBatchText(
       freightMode,
       freightRate: parsedFreight.rate,
       error,
-    };
-  });
+    });
+  }
+
+  return results;
 }
+
+export interface MultiTruckBatchSimRow {
+  lineNo: number;
+  vehicleNo: string;
+  valid: boolean;
+  matchedParties: number;
+  matchedSkus: number;
+  bags: number;
+  mt: number;
+  route: string;
+  skuSummary: string;
+  unmatchedTokens: string[];
+  errorReason?: string;
+}
+
+export interface MultiTruckBatchSimSummary {
+  rows: MultiTruckBatchSimRow[];
+  readyCount: number;
+  totalBags: number;
+  totalMt: number;
+}
+
+export function simulateMultiTruckBatch(params: {
+  lines: MultiTruckBatchLine[];
+  cleanedData: CleanedOrderRow[];
+  archive: ArchiveRecord[];
+  shortNameAliases?: ShortNameAliases;
+  routeFilter?: string;
+  planMode?: QuickPlanMode;
+  posCodeInput?: string;
+  demandDateIso?: string;
+  defaultBagWeightKg?: number;
+}): MultiTruckBatchSimSummary {
+  const bagKg = params.defaultBagWeightKg || 50;
+  let runningArchive = [...params.archive];
+  let runningColor = 0;
+  const rows: MultiTruckBatchSimRow[] = [];
+  let readyCount = 0;
+  let totalBags = 0;
+  let totalMt = 0;
+
+  for (const ln of params.lines) {
+    if (ln.error) {
+      rows.push({
+        lineNo: ln.lineNo,
+        vehicleNo: ln.vehicleNo,
+        valid: false,
+        matchedParties: 0,
+        matchedSkus: 0,
+        bags: 0,
+        mt: 0,
+        route: '',
+        skuSummary: '',
+        unmatchedTokens: [],
+        errorReason: ln.error,
+      });
+      continue;
+    }
+
+    const expandedParties = params.shortNameAliases
+      ? expandAliasTokensInInput(ln.partiesText, params.shortNameAliases)
+      : ln.partiesText;
+
+    const sim = generateDemandInTypedSequence({
+      vehicleNo: ln.vehicleNo,
+      rawParties: expandedParties,
+      routeFilter: ln.routeFilter || params.routeFilter || '',
+      cleanedData: params.cleanedData,
+      archive: runningArchive,
+      colorCounter: runningColor,
+      planMode: params.planMode || 'ALL',
+      posCodeInput: params.posCodeInput || '',
+      demandDateIso: params.demandDateIso || undefined,
+      preDemandOverrides: ln.preDemandOverrides,
+    });
+
+    if (!sim || sim.archiveRecords.length === 0) {
+      rows.push({
+        lineNo: ln.lineNo,
+        vehicleNo: ln.vehicleNo,
+        valid: false,
+        matchedParties: 0,
+        matchedSkus: 0,
+        bags: 0,
+        mt: 0,
+        route: '',
+        skuSummary: '',
+        unmatchedTokens: [],
+        errorReason: 'Pending Order nahi mila ya qty already planned hai',
+      });
+      continue;
+    }
+
+    runningArchive = [...runningArchive, ...sim.archiveRecords];
+    runningColor = sim.nextColorCounter;
+
+    const bags = sim.archiveRecords.reduce((s, r) => s + (Number(r.qty) || 0), 0);
+    const kg = sim.archiveRecords.reduce(
+      (s, r) =>
+        s + (Number(r.qty) || 0) * parseUnitWeightKg(r.productDescription, bagKg).kg,
+      0
+    );
+    const mt = Math.round((kg / 1000) * 100) / 100;
+    const skuSet = new Set(sim.archiveRecords.map((r) => r.materialCode).filter(Boolean));
+    const skuTotals = new Map<string, number>();
+    for (const r of sim.archiveRecords) {
+      const shortLbl =
+        getMaterialShortLabel(r.materialCode, params.shortNameAliases) ||
+        (r.productDescription || r.materialCode || 'SKU')
+          .replace(/\b\d+\s*KG\b/i, '')
+          .trim()
+          .slice(0, 12);
+      skuTotals.set(shortLbl, (skuTotals.get(shortLbl) || 0) + (Number(r.qty) || 0));
+    }
+    const skuSummary = Array.from(skuTotals.entries())
+      .slice(0, 5)
+      .map(([lbl, q]) => `${lbl}:${q}`)
+      .join(' · ');
+
+    readyCount += 1;
+    totalBags += bags;
+    totalMt += mt;
+
+    rows.push({
+      lineNo: ln.lineNo,
+      vehicleNo: sim.matrix.vehicleNo,
+      valid: true,
+      matchedParties: sim.matrix.rows.length,
+      matchedSkus: skuSet.size,
+      bags,
+      mt,
+      route: sim.matrix.route || '',
+      skuSummary,
+      unmatchedTokens: sim.unmatchedTokens,
+    });
+  }
+
+  return {
+    rows,
+    readyCount,
+    totalBags,
+    totalMt: Math.round(totalMt * 100) / 100,
+  };
+}
+
+export interface AutoPackCandidateParty {
+  token: string;
+  drCode: string;
+  posCode?: string;
+  partyName: string;
+  route: string;
+  availQty: number;
+  availMt: number;
+  isBlocked?: boolean;
+}
+
+export interface AutoPackedTruckRow {
+  vehicleNo: string;
+  isHoldPlaceholder: boolean;
+  partiesText: string;
+  route: string;
+  bags: number;
+  mt: number;
+}
+
+export function autoPackPendingIntoBatchRows(params: {
+  candidates: AutoPackCandidateParty[];
+  targetMt?: number;
+  routeFilter?: string;
+  archive?: ArchiveRecord[];
+  partyRouteMaster?: PartyRouteMasterEntry[];
+}): AutoPackedTruckRow[] {
+  const cap = params.targetMt && params.targetMt > 0 ? params.targetMt : 16;
+  const archive = params.archive || [];
+  const master = params.partyRouteMaster || [];
+  const routeFilter = (params.routeFilter || '').trim();
+
+  const filtered = params.candidates.filter((c) => {
+    if (c.isBlocked || !c.token.trim() || c.availQty <= 0) return false;
+    if (routeFilter && !routeMatches(c.route, routeFilter)) return false;
+    return true;
+  });
+
+  if (filtered.length === 0) return [];
+
+  const routeOrder: string[] = [];
+  const byRoute = new Map<string, AutoPackCandidateParty[]>();
+  for (const c of filtered) {
+    const rtKey = (c.route || 'GENERAL').trim().toUpperCase() || 'GENERAL';
+    if (!byRoute.has(rtKey)) {
+      byRoute.set(rtKey, []);
+      routeOrder.push(rtKey);
+    }
+    byRoute.get(rtKey)!.push(c);
+  }
+
+  const usedHoldPlaceholders: string[] = [];
+  const usedDefaultVehicles = new Set<string>(
+    archive
+      .map((a) => String(a.vehicleNo || '').replace(/\s+/g, '').toUpperCase())
+      .filter((v) => v && !/^(HOLD|PLAN-HOLD)/.test(v))
+  );
+
+  const lookupDefaultVehicleForParties = (
+    parties: AutoPackCandidateParty[],
+    routeKey: string
+  ): string => {
+    for (const p of parties) {
+      const drUp = (p.drCode || '').trim().toUpperCase();
+      const posUp = (p.posCode || '').trim().toUpperCase();
+      const tokUp = p.token.trim().toUpperCase();
+      const m = master.find((entry) => {
+        const veh = String(entry.defaultVehicleNo || '').replace(/\s+/g, '').toUpperCase();
+        if (!veh || usedDefaultVehicles.has(veh)) return false;
+        const eDr = (entry.drCode || '').trim().toUpperCase();
+        const ePos = (entry.posCode || '').trim().toUpperCase();
+        const eAg = (entry.agNo || '').trim().toUpperCase();
+        return (
+          (drUp && eDr === drUp) ||
+          (posUp && ePos === posUp) ||
+          (tokUp && (eDr === tokUp || ePos === tokUp || eAg === tokUp))
+        );
+      });
+      if (m?.defaultVehicleNo) {
+        const cleanVeh = m.defaultVehicleNo.replace(/\s+/g, '').toUpperCase();
+        usedDefaultVehicles.add(cleanVeh);
+        return cleanVeh;
+      }
+    }
+    if (routeKey && routeKey !== 'GENERAL') {
+      const rm = master.find((entry) => {
+        const veh = String(entry.defaultVehicleNo || '').replace(/\s+/g, '').toUpperCase();
+        return veh && !usedDefaultVehicles.has(veh) && routeMatches(entry.route, routeKey);
+      });
+      if (rm?.defaultVehicleNo) {
+        const cleanVeh = rm.defaultVehicleNo.replace(/\s+/g, '').toUpperCase();
+        usedDefaultVehicles.add(cleanVeh);
+        return cleanVeh;
+      }
+    }
+    return '';
+  };
+
+  const packedRows: AutoPackedTruckRow[] = [];
+
+  for (const rtKey of routeOrder) {
+    const remaining = [...(byRoute.get(rtKey) || [])];
+    while (remaining.length > 0) {
+      const bucket: AutoPackCandidateParty[] = [];
+      let bucketMt = 0;
+      let bucketBags = 0;
+
+      // Always take the first remaining party, then bin-pack smaller compatible parties on same route
+      const first = remaining.shift()!;
+      bucket.push(first);
+      bucketMt += Math.max(0, first.availMt);
+      bucketBags += Math.max(0, first.availQty);
+
+      for (let i = 0; i < remaining.length; ) {
+        const cand = remaining[i];
+        const candMt = Math.max(0, cand.availMt);
+        if (bucketMt + candMt <= cap + 0.25) {
+          bucket.push(cand);
+          bucketMt += candMt;
+          bucketBags += Math.max(0, cand.availQty);
+          remaining.splice(i, 1);
+          if (bucketMt >= cap - 0.15) break;
+        } else {
+          i += 1;
+        }
+      }
+
+      const assignedVeh = lookupDefaultVehicleForParties(bucket, rtKey);
+      let vehicleNo = assignedVeh;
+      let isHoldPlaceholder = false;
+      if (!vehicleNo) {
+        vehicleNo = nextHoldPlaceholderVehicle(archive, usedHoldPlaceholders);
+        usedHoldPlaceholders.push(vehicleNo);
+        isHoldPlaceholder = true;
+      }
+
+      packedRows.push({
+        vehicleNo,
+        isHoldPlaceholder,
+        partiesText: bucket.map((b) => b.token.trim()).join(' '),
+        route: rtKey === 'GENERAL' ? '' : rtKey,
+        bags: bucketBags,
+        mt: Math.round(bucketMt * 100) / 100,
+      });
+    }
+  }
+
+  return packedRows;
+}
+

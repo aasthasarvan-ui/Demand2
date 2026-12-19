@@ -23,6 +23,7 @@ import {
   normalizePlantCode,
 } from './demandEngine';
 import { buildDemandPdfDoc, generateQrImageDataUrlSafe } from './demandPdf';
+import { loadDemandPrintSettings } from './demandPrintSettings';
 import { generateDemandDownloadQr } from './demandQr';
 import { getMaterialShortLabel, getPartyShortLabel } from './dispatchExtras';
 import { getDisplayBrandName } from './documentBranding';
@@ -50,8 +51,16 @@ export async function buildBatchDemandsPdfDoc(params: {
   demandMeta: Record<string, DemandLogisticsMeta>;
   defaultBagWeightKg?: number;
   branding?: WorkspaceBrandingConfig;
+  bwPrint?: boolean;
 }): Promise<jsPDF> {
-  const { matrices, archive, demandMeta, defaultBagWeightKg = 50, branding } = params;
+  const {
+    matrices,
+    archive,
+    demandMeta,
+    defaultBagWeightKg = 50,
+    branding,
+    bwPrint = loadDemandPrintSettings().bwHighContrast,
+  } = params;
   if (matrices.length === 0) {
     return new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
   }
@@ -77,6 +86,7 @@ export async function buildBatchDemandsPdfDoc(params: {
       meta,
       defaultBagWeightKg,
       qrDataUrl,
+      bwPrint,
       branding,
       existingDoc: combinedDoc,
     });
@@ -91,6 +101,7 @@ export async function exportBatchDemandsPdf(params: {
   demandMeta: Record<string, DemandLogisticsMeta>;
   defaultBagWeightKg?: number;
   branding?: WorkspaceBrandingConfig;
+  bwPrint?: boolean;
 }): Promise<void> {
   const doc = await buildBatchDemandsPdfDoc(params);
   const stamp = new Date().toISOString().slice(0, 10);

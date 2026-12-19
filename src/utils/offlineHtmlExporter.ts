@@ -3,6 +3,7 @@ import electronMainCjsRaw from '../../electron/main.cjs?raw';
 import electronPackageJsonRaw from '../../electron/package.json?raw';
 import electronPreloadCjsRaw from '../../electron/preload.cjs?raw';
 import electronReadmeRaw from '../../electron/README_EXE_BUILD.txt?raw';
+import { idbGetJson } from './localDbStorage';
 import { createZipArchiveBlob, ZipEntryInput } from './simpleZip';
 
 export interface OfflineHtmlSeedPayload {
@@ -10,6 +11,7 @@ export interface OfflineHtmlSeedPayload {
   createdAt: string;
   includeData: boolean;
   storage: Record<string, string>;
+  idb?: Record<string, unknown>;
 }
 
 export interface OfflineHtmlExportResult {
@@ -26,6 +28,15 @@ export interface OfflineHtmlExportResult {
 
 const OFFLINE_SEED_APPLIED_KEY = 'gaadidispatch_offline_applied_seed_id';
 
+function isAppStorageKey(key: string): boolean {
+  if (!key || key === OFFLINE_SEED_APPLIED_KEY) return false;
+  return (
+    key.startsWith('gaadidispatch_') ||
+    key.startsWith('gaadi_') ||
+    key.startsWith('gd_')
+  );
+}
+
 declare global {
   interface Window {
     __GD_STANDALONE_OFFLINE__?: boolean;
@@ -41,22 +52,22 @@ export function isRunningStandaloneOfflineHtml(): boolean {
   );
 }
 
-function collectWorkspaceStorageSnapshot(): {
+async function collectWorkspaceStorageSnapshot(): Promise<{
   storage: Record<string, string>;
+  idb: Record<string, unknown>;
   recordSummary: { pending: number; archive: number; backups: number };
-} {
+}> {
   const storage: Record<string, string> = {};
+  const idb: Record<string, unknown> = {};
   const recordSummary = { pending: 0, archive: 0, backups: 0 };
 
   if (typeof window === 'undefined') {
-    return { storage, recordSummary };
+    return { storage, idb, recordSummary };
   }
 
   for (let i = 0; i < window.localStorage.length; i += 1) {
     const key = window.localStorage.key(i);
-    if (!key) continue;
-    if (key === OFFLINE_SEED_APPLIED_KEY) continue;
-    if (!key.startsWith('gaadidispatch_') && !key.startsWith('gaadi_')) continue;
+    if (!key || !isAppStorageKey(key)) continue;
 
     const val = window.localStorage.getItem(key);
     if (typeof val !== 'string') continue;
@@ -78,7 +89,34 @@ function collectWorkspaceStorageSnapshot(): {
     }
   }
 
-  return { storage, recordSummary };
+  // Also capture IndexedDB large stores (backups, VL06O snapshot, and any overflow cleaned/archive) so full data migrates cleanly
+  try {
+    const [idbBackups, idbReco, idbCleaned, idbArchive] = await Promise.all([
+      idbGetJson<unknown[]>('backups_v1'),
+      idbGetJson<unknown>('last_sap_reco_v1'),
+      idbGetJson<unknown[]>('cleaned_v1'),
+      idbGetJson<unknown[]>('archive_v1'),
+    ]);
+    if (Array.isArray(idbBackups) && idbBackups.length > 0) {
+      idb.backups_v1 = idbBackups;
+      recordSummary.backups = Math.max(recordSummary.backups, idbBackups.length);
+    }
+    if (idbReco && typeof idbReco === 'object') {
+      idb.last_sap_reco_v1 = idbReco;
+    }
+    if (Array.isArray(idbCleaned) && idbCleaned.length > 0) {
+      idb.cleaned_v1 = idbCleaned;
+      recordSummary.pending = Math.max(recordSummary.pending, idbCleaned.length);
+    }
+    if (Array.isArray(idbArchive) && idbArchive.length > 0) {
+      idb.archive_v1 = idbArchive;
+      recordSummary.archive = Math.max(recordSummary.archive, idbArchive.length);
+    }
+  } catch {
+    // Ignore IndexedDB unavailability safely
+  }
+
+  return { storage, idb, recordSummary };
 }
 
 function escapeJsonForHtmlScript(payload: OfflineHtmlSeedPayload): string {
@@ -208,18 +246,20 @@ async function buildStandaloneOfflineHtmlDocument(includeCurrentData: boolean): 
     ''
   );
 
-  const { storage, recordSummary } = includeCurrentData
-    ? collectWorkspaceStorageSnapshot()
-    : { storage: {}, recordSummary: { pending: 0, archive: 0, backups: 0 } };
+  const { storage, idb, recordSummary } = includeCurrentData
+    ? await collectWorkspaceStorageSnapshot()
+    : { storage: {}, idb: {}, recordSummary: { pending: 0, archive: 0, backups: 0 } };
 
   const storageKeyCount = Object.keys(storage).length;
+  const hasIdbEntries = Object.keys(idb).length > 0;
 
-  if (includeCurrentData && storageKeyCount > 0) {
+  if (includeCurrentData && (storageKeyCount > 0 || hasIdbEntries)) {
     const seedPayload: OfflineHtmlSeedPayload = {
       seedId: `gd_seed_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
       createdAt: new Date().toISOString(),
       includeData: true,
       storage,
+      ...(hasIdbEntries ? { idb } : {}),
     };
     const escapedJson = escapeJsonForHtmlScript(seedPayload);
     const seedTag = `    <script id="gd-offline-seed" type="application/json">${escapedJson}</script>\n`;

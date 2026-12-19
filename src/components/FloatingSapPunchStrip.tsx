@@ -17,13 +17,15 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { DemandMatrixData } from '../types/demand';
+import { ArchiveRecord, CleanedOrderRow, DemandMatrixData } from '../types/demand';
 import {
+  buildDemandMatrixFromArchiveIds,
   buildSapVl01nGridText,
+  enrichMatrixOrderMetadata,
   normalizePlantCode,
   normalizeSkuKey,
 } from '../utils/demandEngine';
-import { copyTextToClipboard } from '../utils/clipboard';
+import { COPIED_EVENT_NAME, CopiedNoticeDetail, copyTextToClipboard } from '../utils/clipboard';
 import {
   getSoCopyProgress,
   normalizeSalesOrderKey,
@@ -85,9 +87,12 @@ interface FloatingSapPunchStripProps {
   open: boolean;
   onClose: () => void;
   matrix: DemandMatrixData | null;
+  archive?: ArchiveRecord[];
+  cleanedData?: CleanedOrderRow[];
   materialSlocs?: Record<string, string>;
-  onOpenMarkObd?: () => void;
+  onOpenMarkObd?: (demandId?: string) => void;
   onOpenDemandView?: () => void;
+  onLoadDemand?: (demandId: string) => void;
   onOpenSapPunchSheet?: () => void;
 }
 
@@ -155,13 +160,18 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
   open,
   onClose,
   matrix,
+  archive = [],
+  cleanedData = [],
   materialSlocs = {},
   onOpenMarkObd,
   onOpenDemandView,
+  onLoadDemand,
   onOpenSapPunchSheet,
 }) => {
   const [pos, setPos] = useState<{ x: number; y: number }>(() => getDefaultPosition());
   const [minimized, setMinimized] = useState(false);
+  const [selectedDemandId, setSelectedDemandId] = useState<string>('');
+  const [pendingOnlyDemands, setPendingOnlyDemands] = useState(false);
   const [manualSoKey, setManualSoKey] = useState<string>('');
   const [recentCopyTag, setRecentCopyTag] = useState<string>('');
   const [pipTarget, setPipTarget] = useState<{ win: Window; container: HTMLElement } | null>(null);
@@ -178,12 +188,166 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const pipSupported = Boolean(getDocPipApi()?.requestWindow);
 
+  // Build ordered list of switchable demands (Archive demands + Current unsaved draft if any)
+  const allDemandChoices = useMemo(() => {
+    interface StripDemandChoice {
+      demandId: string;
+      colorCode: string;
+      vehicleNo: string;
+      totalBags: number;
+      soCount: number;
+      obdState: 'OPEN' | 'PARTIAL' | 'PUNCHED';
+      isCurrent: boolean;
+      isDraft: boolean;
+    }
+
+    const byId = new Map<
+      string,
+      {
+        demandId: string;
+        colorCode: string;
+        vehicleNo: string;
+        totalBags: number;
+        soSet: Set<string>;
+        punchedCount: number;
+        lineCount: number;
+      }
+    >();
+    const order: string[] = [];
+
+    for (const rec of archive) {
+      const did = (rec.demandId || '').trim();
+      if (!did) continue;
+      let entry = byId.get(did);
+      if (!entry) {
+        entry = {
+          demandId: did,
+          colorCode: (rec.colorCode || '').trim().toUpperCase(),
+          vehicleNo: (rec.vehicleNo || '').trim().toUpperCase(),
+          totalBags: 0,
+          soSet: new Set<string>(),
+          punchedCount: 0,
+          lineCount: 0,
+        };
+        byId.set(did, entry);
+        order.push(did);
+      }
+      entry.totalBags += Number(rec.qty) || 0;
+      entry.lineCount += 1;
+      const soKey = normalizeSalesOrderKey(rec.salesOrder);
+      if (soKey) entry.soSet.add(soKey);
+      if ((rec.sapObdNo || '').trim() || /SAP\s*PUNCHED|BILLED/i.test(rec.status || '')) {
+        entry.punchedCount += 1;
+      }
+    }
+
+    const currentSingleId =
+      matrix && !matrix.isMultiDemand ? (matrix.demandId || '').trim() : '';
+
+    const list: StripDemandChoice[] = order.map((did) => {
+      const e = byId.get(did)!;
+      const obdState: 'OPEN' | 'PARTIAL' | 'PUNCHED' =
+        e.punchedCount === 0
+          ? 'OPEN'
+          : e.punchedCount >= e.lineCount
+          ? 'PUNCHED'
+          : 'PARTIAL';
+      return {
+        demandId: e.demandId,
+        colorCode: e.colorCode || '—',
+        vehicleNo: e.vehicleNo || '—',
+        totalBags: Math.round(e.totalBags * 100) / 100,
+        soCount: e.soSet.size,
+        obdState,
+        isCurrent: Boolean(currentSingleId && currentSingleId.toUpperCase() === did.toUpperCase()),
+        isDraft: false,
+      };
+    });
+
+    if (currentSingleId && !byId.has(currentSingleId)) {
+      const soSet = new Set<string>();
+      let draftBags = 0;
+      for (const row of matrix!.rows) {
+        const sk = normalizeSalesOrderKey(row.salesOrder);
+        if (sk) soSet.add(sk);
+        for (const prod of matrix!.products) {
+          draftBags += Number(row.quantities[prod.key]) || 0;
+        }
+      }
+      list.push({
+        demandId: currentSingleId,
+        colorCode: (matrix!.colorCode || 'DRAFT').trim().toUpperCase(),
+        vehicleNo: (matrix!.vehicleNo || '—').trim().toUpperCase(),
+        totalBags: Math.round(draftBags * 100) / 100,
+        soCount: soSet.size,
+        obdState: 'OPEN',
+        isCurrent: true,
+        isDraft: true,
+      });
+    }
+
+    return list;
+  }, [archive, matrix]);
+
+  const demandChoices = useMemo(() => {
+    if (!pendingOnlyDemands) return allDemandChoices;
+    const filtered = allDemandChoices.filter((d) => d.obdState !== 'PUNCHED' || d.isCurrent);
+    return filtered.length > 0 ? filtered : allDemandChoices;
+  }, [allDemandChoices, pendingOnlyDemands]);
+
+  // Keep synced with currentMatrix whenever the user loads/generates a new demand in main app
+  useEffect(() => {
+    setSelectedDemandId('');
+    setManualSoKey('');
+  }, [matrix?.demandId]);
+
+  const effectiveDemandId = useMemo(() => {
+    if (selectedDemandId && allDemandChoices.some((d) => d.demandId === selectedDemandId)) {
+      return selectedDemandId;
+    }
+    if (matrix && !matrix.isMultiDemand && matrix.demandId) {
+      return matrix.demandId;
+    }
+    if (demandChoices.length > 0) {
+      return demandChoices[demandChoices.length - 1].demandId;
+    }
+    return '';
+  }, [selectedDemandId, allDemandChoices, matrix, demandChoices]);
+
+  const activeDemandChoiceIdx = useMemo(
+    () => demandChoices.findIndex((d) => d.demandId === effectiveDemandId),
+    [demandChoices, effectiveDemandId]
+  );
+
+  const isViewingDifferentDemand = Boolean(
+    effectiveDemandId &&
+      matrix &&
+      !matrix.isMultiDemand &&
+      matrix.demandId &&
+      effectiveDemandId.toUpperCase() !== matrix.demandId.toUpperCase()
+  );
+
+  const effectiveMatrix = useMemo<DemandMatrixData | null>(() => {
+    if (!effectiveDemandId) return matrix && !matrix.isMultiDemand ? matrix : null;
+    if (
+      matrix &&
+      !matrix.isMultiDemand &&
+      matrix.demandId &&
+      matrix.demandId.toUpperCase() === effectiveDemandId.toUpperCase()
+    ) {
+      return matrix;
+    }
+    const rebuilt = buildDemandMatrixFromArchiveIds(archive, [effectiveDemandId]);
+    if (!rebuilt) return null;
+    return enrichMatrixOrderMetadata(rebuilt, cleanedData, archive);
+  }, [effectiveDemandId, matrix, archive, cleanedData]);
+
   const soGroups = useMemo<SoPunchGroup[]>(() => {
-    if (!matrix || matrix.rows.length === 0) return [];
+    if (!effectiveMatrix || effectiveMatrix.rows.length === 0) return [];
     const map = new Map<string, SoPunchGroup>();
     const order: string[] = [];
 
-    for (const row of matrix.rows) {
+    for (const row of effectiveMatrix.rows) {
       const rawSo = (row.salesOrder || '').trim();
       const soKey = normalizeSalesOrderKey(rawSo);
       if (!soKey) continue;
@@ -203,7 +367,7 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
         order.push(soKey);
       }
 
-      for (const prod of matrix.products) {
+      for (const prod of effectiveMatrix.products) {
         const qty = Number(row.quantities[prod.key]) || 0;
         if (qty <= 0) continue;
         const matUp = prod.materialCode.trim().toUpperCase();
@@ -222,7 +386,7 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
     }
 
     return order.map((k) => map.get(k)!);
-  }, [matrix, materialSlocs]);
+  }, [effectiveMatrix, materialSlocs]);
 
   const orderedSoKeys = useMemo(() => soGroups.map((g) => g.soKey), [soGroups]);
   const progress = useMemo(
@@ -230,10 +394,10 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
     [orderedSoKeys, copiedSos]
   );
 
-  // Reset manual selection whenever active matrix changes
+  // Reset SO stepper when switching between demands inside the strip
   useEffect(() => {
     setManualSoKey('');
-  }, [matrix?.demandId]);
+  }, [effectiveDemandId]);
 
   const activeGroupIndex = useMemo(() => {
     if (soGroups.length === 0) return -1;
@@ -319,11 +483,11 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
   useEffect(() => {
     if (pipTarget?.win && !pipTarget.win.closed) {
       pipTarget.win.document.title =
-        matrix && !matrix.isMultiDemand
-          ? `SAP Quick-Punch · ${matrix.colorCode} (${matrix.vehicleNo})`
+        effectiveMatrix && !effectiveMatrix.isMultiDemand
+          ? `SAP Quick-Punch · ${effectiveMatrix.colorCode} (${effectiveMatrix.vehicleNo})`
           : 'SAP Quick-Punch (Always on Top)';
     }
-  }, [pipTarget, matrix]);
+  }, [pipTarget, effectiveMatrix]);
 
   const handleTogglePip = async () => {
     setPipNotice('');
@@ -341,10 +505,10 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
     }
 
     try {
-      const pipWin = await api.requestWindow({ width: 410, height: 530 });
+      const pipWin = await api.requestWindow({ width: 410, height: 575 });
       pipWin.document.title =
-        matrix && !matrix.isMultiDemand
-          ? `SAP Quick-Punch · ${matrix.colorCode} (${matrix.vehicleNo})`
+        effectiveMatrix && !effectiveMatrix.isMultiDemand
+          ? `SAP Quick-Punch · ${effectiveMatrix.colorCode} (${effectiveMatrix.vehicleNo})`
           : 'SAP Quick-Punch (Always on Top)';
       cloneStylesToPipWindow(pipWin);
       const container = pipWin.document.createElement('div');
@@ -526,11 +690,36 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
   };
 
   const copyFromActiveContext = async (text: string, label: string): Promise<boolean> => {
-    const pipWin = pipTarget?.win;
+    const clean = text ?? '';
+    if (!clean) return false;
+
+    const notifyCopied = () => {
+      if (typeof window !== 'undefined' && label) {
+        const firstLine = clean.split('\n')[0] || '';
+        const lineCount = clean.split('\n').length;
+        const preview =
+          lineCount > 1
+            ? `${lineCount} lines copied`
+            : firstLine.length > 42
+            ? `${firstLine.slice(0, 42)}…`
+            : firstLine;
+        window.dispatchEvent(
+          new CustomEvent<CopiedNoticeDetail>(COPIED_EVENT_NAME, {
+            detail: { label, preview },
+          })
+        );
+      }
+    };
+
+    const pipWin = pipWindowRef.current || pipTarget?.win;
     if (pipWin && !pipWin.closed) {
       try {
-        if (pipWin.navigator?.clipboard && typeof pipWin.navigator.clipboard.writeText === 'function') {
-          await pipWin.navigator.clipboard.writeText(text);
+        if (
+          pipWin.navigator?.clipboard &&
+          typeof pipWin.navigator.clipboard.writeText === 'function'
+        ) {
+          await pipWin.navigator.clipboard.writeText(clean);
+          notifyCopied();
           return true;
         }
       } catch {
@@ -538,21 +727,27 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
       }
       try {
         const ta = pipWin.document.createElement('textarea');
-        ta.value = text;
+        ta.value = clean;
         ta.setAttribute('readonly', '');
         ta.style.position = 'fixed';
+        ta.style.top = '-9999px';
+        ta.style.left = '-9999px';
         ta.style.opacity = '0';
         pipWin.document.body.appendChild(ta);
         ta.focus();
         ta.select();
+        ta.setSelectionRange(0, clean.length);
         const copied = pipWin.document.execCommand('copy');
         pipWin.document.body.removeChild(ta);
-        if (copied) return true;
+        if (copied) {
+          notifyCopied();
+          return true;
+        }
       } catch {
         // fallback to parent helper
       }
     }
-    return copyTextToClipboard(text, label);
+    return copyTextToClipboard(clean, label);
   };
 
   const handleCopyOneSo = async (group: SoPunchGroup, advanceNext = true) => {
@@ -564,6 +759,22 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
     }
     playSoundFx('scanner_beep');
     flashCopied(`so:${group.soKey}`);
+  };
+
+  const handleCopyNextUncopiedSo = async () => {
+    if (soGroups.length === 0) return;
+    // Prefer currently focused uncopied SO if manually stepped, else next uncopied in order
+    let targetGroup: SoPunchGroup | null = null;
+    if (activeGroup && !copiedSos.has(activeGroup.soKey)) {
+      targetGroup = activeGroup;
+    } else if (progress.nextSo) {
+      targetGroup = soGroups.find((g) => g.soKey === progress.nextSo) || null;
+    }
+    if (!targetGroup) {
+      flashCopied('all_done_already');
+      return;
+    }
+    await handleCopyOneSo(targetGroup, true);
   };
 
   const handleCopyGroupLines = async (group: SoPunchGroup) => {
@@ -594,8 +805,8 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
   };
 
   const handleCopyFullVl01n = async () => {
-    if (!matrix) return;
-    const text = buildSapVl01nGridText(matrix, materialSlocs);
+    if (!effectiveMatrix) return;
+    const text = buildSapVl01nGridText(effectiveMatrix, materialSlocs);
     const ok = await copyFromActiveContext(text, 'SAP VL01N Grid');
     if (ok) {
       playSoundFx('scanner_beep');
@@ -611,6 +822,195 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
       flashCopied('app_url');
     }
   };
+
+  // Live ref for keyboard shortcuts inside Document PiP Pop-Out window & focused Floating Strip
+  const shortcutStateRef = useRef({
+    soGroups,
+    activeGroup,
+    activeGroupIndex,
+    orderedSoKeys,
+    demandChoices,
+    activeDemandChoiceIdx,
+    effectiveDemandId,
+    isViewingDifferentDemand,
+    handleCopyNextUncopiedSo,
+    handleCopyAllSos,
+    handleCopyGroupLines,
+    handleCopyFullVl01n,
+    resetCopied,
+    onOpenMarkObd,
+  });
+  shortcutStateRef.current = {
+    soGroups,
+    activeGroup,
+    activeGroupIndex,
+    orderedSoKeys,
+    demandChoices,
+    activeDemandChoiceIdx,
+    effectiveDemandId,
+    isViewingDifferentDemand,
+    handleCopyNextUncopiedSo,
+    handleCopyAllSos,
+    handleCopyGroupLines,
+    handleCopyFullVl01n,
+    resetCopied,
+    onOpenMarkObd,
+  };
+
+  // Bind keyboard shortcuts directly on the Pop-Out (Document PiP) window so Alt+N / Alt+C / Alt+Shift+Z work seamlessly
+  useEffect(() => {
+    if (!open || !pipTarget?.win || pipTarget.win.closed) return;
+    const pipWin = pipTarget.win;
+
+    const handlePipKeyDown = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      const st = shortcutStateRef.current;
+      const key = (e.key || '').toLowerCase();
+      const code = e.code || '';
+
+      if (e.altKey) {
+        if (e.shiftKey) {
+          if (key === 'z' || code === 'KeyZ') {
+            e.preventDefault();
+            e.stopPropagation();
+            if (st.orderedSoKeys.length > 0) {
+              st.resetCopied(st.orderedSoKeys);
+              setManualSoKey('');
+              flashCopied('reset_marks');
+            }
+            return;
+          }
+          if (key === 'l' || code === 'KeyL') {
+            e.preventDefault();
+            e.stopPropagation();
+            void st.handleCopyFullVl01n();
+            return;
+          }
+          return;
+        }
+
+        if (key === 'n' || code === 'KeyN') {
+          e.preventDefault();
+          e.stopPropagation();
+          void st.handleCopyNextUncopiedSo();
+          return;
+        }
+        if (key === 'c' || code === 'KeyC') {
+          e.preventDefault();
+          e.stopPropagation();
+          void st.handleCopyAllSos();
+          return;
+        }
+        if (key === 'l' || code === 'KeyL') {
+          e.preventDefault();
+          e.stopPropagation();
+          if (st.activeGroup) {
+            void st.handleCopyGroupLines(st.activeGroup);
+          }
+          return;
+        }
+        if (key === 'o' || code === 'KeyO') {
+          if (st.onOpenMarkObd) {
+            e.preventDefault();
+            e.stopPropagation();
+            try {
+              window.focus();
+            } catch {
+              // ignore
+            }
+            st.onOpenMarkObd(st.effectiveDemandId || undefined);
+          }
+          return;
+        }
+        if ((e.key === 'ArrowLeft' || code === 'ArrowLeft') && st.soGroups.length > 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          const cur = st.activeGroupIndex >= 0 ? st.activeGroupIndex : 0;
+          const prevIdx = (cur - 1 + st.soGroups.length) % st.soGroups.length;
+          setManualSoKey(st.soGroups[prevIdx].soKey);
+          return;
+        }
+        if ((e.key === 'ArrowRight' || code === 'ArrowRight') && st.soGroups.length > 1) {
+          e.preventDefault();
+          e.stopPropagation();
+          const cur = st.activeGroupIndex >= 0 ? st.activeGroupIndex : 0;
+          const nextIdx = (cur + 1) % st.soGroups.length;
+          setManualSoKey(st.soGroups[nextIdx].soKey);
+          return;
+        }
+        if (
+          (e.key === 'PageUp' || code === 'PageUp' || code === 'BracketLeft') &&
+          st.demandChoices.length > 1
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          const cur = st.activeDemandChoiceIdx >= 0 ? st.activeDemandChoiceIdx : 0;
+          const prevIdx = (cur - 1 + st.demandChoices.length) % st.demandChoices.length;
+          setSelectedDemandId(st.demandChoices[prevIdx].demandId);
+          return;
+        }
+        if (
+          (e.key === 'PageDown' || code === 'PageDown' || code === 'BracketRight') &&
+          st.demandChoices.length > 1
+        ) {
+          e.preventDefault();
+          e.stopPropagation();
+          const cur = st.activeDemandChoiceIdx >= 0 ? st.activeDemandChoiceIdx : 0;
+          const nextIdx = (cur + 1) % st.demandChoices.length;
+          setSelectedDemandId(st.demandChoices[nextIdx].demandId);
+          return;
+        }
+      }
+    };
+
+    pipWin.addEventListener('keydown', handlePipKeyDown, true);
+    return () => {
+      pipWin.removeEventListener('keydown', handlePipKeyDown, true);
+    };
+  }, [open, pipTarget]);
+
+  // Also intercept Alt+N / Alt+C / Alt+Shift+Z on main window when the Floating Strip is focused or viewing another demand
+  useEffect(() => {
+    if (!open || pipTarget?.win) return;
+    const handleInPageStripKeyDown = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey) return;
+      const st = shortcutStateRef.current;
+      const focusedInsideStrip = Boolean(
+        widgetRef.current &&
+          document.activeElement &&
+          widgetRef.current.contains(document.activeElement)
+      );
+      if (!focusedInsideStrip && !st.isViewingDifferentDemand) return;
+      if (st.soGroups.length === 0) return;
+
+      const key = (e.key || '').toLowerCase();
+      const code = e.code || '';
+
+      if (e.shiftKey && (key === 'z' || code === 'KeyZ')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        st.resetCopied(st.orderedSoKeys);
+        setManualSoKey('');
+        flashCopied('reset_marks');
+        return;
+      }
+      if (!e.shiftKey && (key === 'n' || code === 'KeyN')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        void st.handleCopyNextUncopiedSo();
+        return;
+      }
+      if (!e.shiftKey && (key === 'c' || code === 'KeyC')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        void st.handleCopyAllSos();
+      }
+    };
+    window.addEventListener('keydown', handleInPageStripKeyDown, true);
+    return () => {
+      window.removeEventListener('keydown', handleInPageStripKeyDown, true);
+    };
+  }, [open, pipTarget]);
 
   if (!open) return null;
 
@@ -640,11 +1040,119 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
           </div>
         </div>
       )}
-          {!matrix || matrix.isMultiDemand || soGroups.length === 0 ? (
+      {/* Demand Switcher Bar: Pichla / Dropdown / Agla Demand (Bina Current Planning Change Kiye) */}
+      {demandChoices.length > 0 && (
+        <div className="p-2 rounded-lg bg-slate-50 border border-slate-200 space-y-1.5">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={demandChoices.length <= 1}
+              onClick={() => {
+                const cur = activeDemandChoiceIdx >= 0 ? activeDemandChoiceIdx : 0;
+                const prevIdx = (cur - 1 + demandChoices.length) % demandChoices.length;
+                setSelectedDemandId(demandChoices[prevIdx].demandId);
+              }}
+              title="Pichla Demand select karein"
+              className="px-1.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-0.5 text-[10.5px] disabled:opacity-40 shrink-0"
+            >
+              <ChevronLeft className="w-3 h-3" />
+              <span>Pichla</span>
+            </button>
+            <select
+              value={effectiveDemandId}
+              onChange={(e) => setSelectedDemandId(e.target.value)}
+              title="Kisi bhi Demand ko select karke uska Sales Order copy karein"
+              className="flex-1 min-w-0 px-2 py-1 text-[11px] font-mono-num font-semibold border border-slate-300 rounded bg-white text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-600"
+            >
+              {demandChoices.map((d) => {
+                const tag =
+                  d.obdState === 'PUNCHED'
+                    ? '✓ OBD'
+                    : d.obdState === 'PARTIAL'
+                    ? 'Partial'
+                    : 'Open';
+                const curStar = d.isCurrent ? '★ ' : '';
+                return (
+                  <option key={d.demandId} value={d.demandId}>
+                    {curStar}
+                    {d.colorCode} · {d.vehicleNo} · {d.totalBags}b ({d.soCount} SO · {tag})
+                  </option>
+                );
+              })}
+            </select>
+            <button
+              type="button"
+              disabled={demandChoices.length <= 1}
+              onClick={() => {
+                const cur = activeDemandChoiceIdx >= 0 ? activeDemandChoiceIdx : 0;
+                const nextIdx = (cur + 1) % demandChoices.length;
+                setSelectedDemandId(demandChoices[nextIdx].demandId);
+              }}
+              title="Agla Demand select karein"
+              className="px-1.5 py-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 font-semibold inline-flex items-center gap-0.5 text-[10.5px] disabled:opacity-40 shrink-0"
+            >
+              <span>Agla</span>
+              <ChevronRight className="w-3 h-3" />
+            </button>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px] text-slate-600">
+            <div className="flex items-center gap-2">
+              <span className="font-mono-num font-semibold text-slate-700">
+                Demand {activeDemandChoiceIdx >= 0 ? activeDemandChoiceIdx + 1 : 1}/
+                {demandChoices.length}
+              </span>
+              <label className="inline-flex items-center gap-1 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={pendingOnlyDemands}
+                  onChange={(e) => setPendingOnlyDemands(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-700"
+                />
+                <span>Pending OBD only</span>
+              </label>
+            </div>
+            <div className="flex items-center gap-1">
+              {isViewingDifferentDemand && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedDemandId('')}
+                    title="Wapas Current Demand par aayein"
+                    className="px-1.5 py-0.5 rounded bg-blue-50 border border-blue-300 text-blue-800 hover:bg-blue-100 font-semibold"
+                  >
+                    ↩ Current
+                  </button>
+                  {onLoadDemand && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (insidePip) {
+                          try {
+                            window.focus();
+                          } catch {
+                            // ignore
+                          }
+                        }
+                        onLoadDemand(effectiveDemandId);
+                      }}
+                      title="Is demand ko Demand View mein open karein"
+                      className="px-1.5 py-0.5 rounded bg-white border border-slate-300 text-slate-700 hover:bg-slate-100 font-medium"
+                    >
+                      Open
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+          {!effectiveMatrix || effectiveMatrix.isMultiDemand || soGroups.length === 0 ? (
             <div className="p-3 rounded-lg border border-dashed border-slate-300 bg-slate-50 text-center space-y-2">
               <div className="text-slate-700 font-medium">
-                {matrix?.isMultiDemand
-                  ? 'All-Merged view active. Single Demand open karein to punch SOs.'
+                {effectiveMatrix?.isMultiDemand
+                  ? 'All-Merged view active. Upar dropdown se koi Single Demand select karein.'
                   : 'Koi active Demand load nahi hai (Quick Input ya Archive se ek gaadi kholein).'}
               </div>
               {onOpenDemandView && (
@@ -782,6 +1290,7 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
                     <button
                       type="button"
                       onClick={() => void handleCopyOneSo(activeGroup, true)}
+                      title="Copy Sales Order & advance to next (Shortcut: Alt + N)"
                       className="py-1.5 px-2 rounded bg-slate-900 hover:bg-slate-800 text-white font-semibold flex items-center justify-center gap-1 whitespace-nowrap transition-colors"
                     >
                       {recentCopyTag === `so:${activeGroup.soKey}` ? (
@@ -792,20 +1301,25 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
                       <span>
                         {recentCopyTag === `so:${activeGroup.soKey}`
                           ? 'SO Copied!'
+                          : recentCopyTag === 'all_done_already'
+                          ? 'All SOs Done'
                           : progress.nextSo
                           ? 'Copy Next SO'
                           : 'Copy SO'}
                       </span>
+                      <kbd className="ml-0.5 px-1 py-0.2 rounded bg-slate-700 text-slate-200 font-mono-num text-[9px] font-medium">
+                        Alt+N
+                      </kbd>
                     </button>
                     <button
                       type="button"
                       disabled={activeGroup.lines.length === 0}
                       onClick={() => void handleCopyGroupLines(activeGroup)}
-                      title="Copy Material + Qty + SLoc TSV for this Sales Order"
+                      title="Copy Material + Qty + SLoc TSV for this Sales Order (Shortcut: Alt + L)"
                       className="py-1.5 px-2 rounded bg-blue-700 hover:bg-blue-800 text-white font-semibold flex items-center justify-center gap-1 whitespace-nowrap disabled:opacity-45 transition-colors"
                     >
                       {recentCopyTag === `lines:${activeGroup.soKey}` ? (
-                        <Check className="w-3.5 h-3.5" />
+                        <Check className="w-3.5 h-3.5 text-emerald-300" />
                       ) : (
                         <Copy className="w-3.5 h-3.5" />
                       )}
@@ -846,61 +1360,73 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
               </div>
 
               {/* Bottom SAP Actions */}
-              <div className="pt-2 border-t border-slate-200 flex flex-wrap items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => void handleCopyAllSos()}
-                  className="flex-1 py-1 px-2 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 font-semibold whitespace-nowrap text-[11px]"
-                >
-                  {recentCopyTag === 'all_sos'
-                    ? '✓ Copied All SOs'
-                    : `All SOs (${soGroups.length})`}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleCopyFullVl01n()}
-                  className="flex-1 py-1 px-2 rounded border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 font-semibold whitespace-nowrap text-[11px]"
-                >
-                  {recentCopyTag === 'vl01n' ? '✓ Grid Copied' : 'Full VL01N'}
-                </button>
-                {onOpenMarkObd && (
+              <div className="pt-2 border-t border-slate-200 space-y-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => {
-                      if (insidePip) {
-                        try {
-                          window.focus();
-                        } catch {
-                          // ignore
-                        }
-                      }
-                      onOpenMarkObd();
-                    }}
-                    className="py-1 px-2 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-semibold inline-flex items-center gap-1 whitespace-nowrap text-[11px]"
+                    onClick={() => void handleCopyAllSos()}
+                    title="Copy all Sales Orders in this demand (Shortcut: Alt + C)"
+                    className="flex-1 py-1 px-2 rounded border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-950 font-semibold whitespace-nowrap text-[11px]"
                   >
-                    <CheckCircle2 className="w-3 h-3" />
-                    Mark OBD
+                    {recentCopyTag === 'all_sos'
+                      ? '✓ Copied All SOs'
+                      : `All SOs (${soGroups.length})`}
                   </button>
-                )}
-                {onOpenSapPunchSheet && (
                   <button
                     type="button"
-                    onClick={() => {
-                      if (insidePip) {
-                        try {
-                          window.focus();
-                        } catch {
-                          // ignore
-                        }
-                      }
-                      onOpenSapPunchSheet();
-                    }}
-                    title="Open Full SAP Punch List Tab"
-                    className="py-1 px-2 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-medium whitespace-nowrap text-[11px]"
+                    onClick={() => void handleCopyFullVl01n()}
+                    title="Copy full VL01N Grid (Shortcut: Alt + Shift + L)"
+                    className="flex-1 py-1 px-2 rounded border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 font-semibold whitespace-nowrap text-[11px]"
                   >
-                    Sheet →
+                    {recentCopyTag === 'vl01n' ? '✓ Grid Copied' : 'Full VL01N'}
                   </button>
-                )}
+                  {onOpenMarkObd && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (insidePip) {
+                          try {
+                            window.focus();
+                          } catch {
+                            // ignore
+                          }
+                        }
+                        onOpenMarkObd(effectiveMatrix?.demandId || undefined);
+                      }}
+                      title="Mark SAP OBD (Shortcut: Alt + O)"
+                      className="py-1 px-2 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 font-semibold inline-flex items-center gap-1 whitespace-nowrap text-[11px]"
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      Mark OBD
+                    </button>
+                  )}
+                  {onOpenSapPunchSheet && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (insidePip) {
+                          try {
+                            window.focus();
+                          } catch {
+                            // ignore
+                          }
+                        }
+                        onOpenSapPunchSheet();
+                      }}
+                      title="Open Full SAP Punch List Tab"
+                      className="py-1 px-2 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-medium whitespace-nowrap text-[11px]"
+                    >
+                      Sheet →
+                    </button>
+                  )}
+                </div>
+                <div className="text-[10px] text-slate-500 flex flex-wrap items-center justify-between gap-1 font-mono-num">
+                  <span>
+                    {recentCopyTag === 'reset_marks'
+                      ? '✓ Copy marks reset'
+                      : 'Alt+N Next SO · Alt+C All SOs · Alt+L Lines · Alt+Shift+Z Reset'}
+                  </span>
+                </div>
               </div>
             </>
           )}
@@ -932,9 +1458,9 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
               <GripHorizontal className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <ClipboardList className="w-3.5 h-3.5 text-sky-400 shrink-0" />
               <span className="truncate">SAP Quick-Punch</span>
-              {matrix && !matrix.isMultiDemand && (
+              {effectiveMatrix && !effectiveMatrix.isMultiDemand && (
                 <span className="ml-1 font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 truncate max-w-[115px]">
-                  {matrix.colorCode} · {matrix.vehicleNo}
+                  {effectiveMatrix.colorCode} · {effectiveMatrix.vehicleNo}
                 </span>
               )}
             </div>
@@ -1028,9 +1554,9 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
               <div className="flex items-center gap-1.5 font-semibold min-w-0">
                 <Pin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
                 <span className="truncate">SAP Quick-Punch</span>
-                {matrix && !matrix.isMultiDemand && (
+                {effectiveMatrix && !effectiveMatrix.isMultiDemand && (
                   <span className="ml-1 font-mono-num text-[10px] px-1.5 py-0.5 rounded bg-slate-800 text-sky-300 truncate max-w-[140px]">
-                    {matrix.colorCode} · {matrix.vehicleNo}
+                    {effectiveMatrix.colorCode} · {effectiveMatrix.vehicleNo}
                   </span>
                 )}
               </div>

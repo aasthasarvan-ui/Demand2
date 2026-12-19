@@ -9,6 +9,7 @@ import {
   DatabaseBackup,
   Download,
   Eye,
+  FileArchive,
   FileCode2,
   FileSpreadsheet,
   Layers,
@@ -24,6 +25,7 @@ import {
 } from 'lucide-react';
 import { FIRESTORE_QUOTA_UPGRADE_URL } from '../firebase';
 import { CloudSyncMode } from '../utils/cloudSync';
+import { inspectBrowserStorageHealth } from '../utils/localDbStorage';
 import {
   ArchiveBackupSnapshot,
   ArchiveRecord,
@@ -34,8 +36,11 @@ import { copyTextToClipboard } from '../utils/clipboard';
 import { getDemandColorTheme } from '../utils/colorEngine';
 import {
   formatDispatchChannelLabel,
+  formatDisplayDate,
   formatDisplayDateTime,
   getDistinctDemandSummaries,
+  localDateIso,
+  normalizeDateIso,
 } from '../utils/demandEngine';
 import {
   buildSplitV17VbaModules,
@@ -478,8 +483,14 @@ interface BackupManagerModalProps {
   onDownloadWindowsPortableKit?: (includeData: boolean) => void;
   onDownloadExeBuilderKit?: (includeData: boolean) => void;
   onRestoreBackup: (snapshot: ArchiveBackupSnapshot) => void;
+  onLoadBackupSafe?: (snapshot: ArchiveBackupSnapshot) => void;
+  onMergeBackup?: (snapshot: ArchiveBackupSnapshot, dateIso?: string) => void;
+  onInspectBackup?: (snapshot: ArchiveBackupSnapshot) => void;
+  onInspectBackupFileReadOnly?: () => void;
   onDownloadBackupExcel: (snapshot: ArchiveBackupSnapshot) => void;
   onStartNewDay: () => void;
+  onClearPastDatesOnly?: () => void;
+  onMonthEndPruneArchive?: (daysOld: number) => void;
   onHardResetAll: () => void;
 }
 
@@ -496,10 +507,18 @@ export const BackupManagerModal: React.FC<BackupManagerModalProps> = ({
   onDownloadWindowsPortableKit,
   onDownloadExeBuilderKit,
   onRestoreBackup,
+  onLoadBackupSafe,
+  onMergeBackup,
+  onInspectBackup,
+  onInspectBackupFileReadOnly,
   onDownloadBackupExcel,
   onStartNewDay,
+  onClearPastDatesOnly,
+  onMonthEndPruneArchive,
   onHardResetAll,
 }) => {
+  const todayIso = localDateIso();
+  const storageHealth = useMemo(() => inspectBrowserStorageHealth(), [backups.length, archiveCount]);
   return (
     <ModalShell
       title="5. Archive Backups (In-App Snapshots + Excel)"
@@ -534,6 +553,17 @@ export const BackupManagerModal: React.FC<BackupManagerModalProps> = ({
               >
                 <Download className="w-3.5 h-3.5 text-emerald-700" />
                 Full Workspace .json
+              </button>
+            )}
+            {onInspectBackupFileReadOnly && (
+              <button
+                type="button"
+                onClick={onInspectBackupFileReadOnly}
+                title="Aaj ka planning bina badle koi bhi purani .xlsx ya .json backup file sirf Read-Only mode mein dekhein"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md whitespace-nowrap"
+              >
+                <Eye className="w-3.5 h-3.5" />
+                Peek File Read-Only (.xlsx/.json)
               </button>
             )}
             <button
@@ -630,26 +660,93 @@ export const BackupManagerModal: React.FC<BackupManagerModalProps> = ({
 
         {/* 18. Start New Day (Auto-Backup & Clear) */}
         <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 bg-amber-50/70 border border-amber-200 rounded-md">
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="text-xs font-semibold text-amber-950">
-              18. Start New Dispatch Day (Auto-Backup &amp; Clear Archive)
+              18. Start New Dispatch Day / Flexible Date Cleanup
             </div>
             <div className="text-[11px] text-amber-900/80 mt-0.5">
-              Pehle aaj ke Archive ka snapshot + colour .xlsx backup download hoga, phir next day ke liye Archive clear hoga (unique colour sequence safe rahega).
+              Pehle snapshot + colour .xlsx backup download hoga. &ldquo;Clear Past Dates Only&rdquo; se aaj aur kal (Next-Day) ki planned qty bilkul safe rahegi — sirf purani dates clear hongi.
             </div>
           </div>
-          <button
-            type="button"
-            disabled={archiveCount === 0}
-            onClick={() => {
-              onClose();
-              onStartNewDay();
-            }}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md disabled:opacity-45 whitespace-nowrap shrink-0"
-          >
-            <Sunrise className="w-3.5 h-3.5" />
-            Start New Day
-          </button>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {onClearPastDatesOnly && (
+              <button
+                type="button"
+                disabled={archiveCount === 0}
+                onClick={() => {
+                  onClose();
+                  onClearPastDatesOnly();
+                }}
+                title="Backup banakar sirf purani (past) dates archive se hatayein — Today & Future planned qty safe rahegi"
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-950 bg-white border border-amber-400 hover:bg-amber-100 rounded-md disabled:opacity-45 whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-amber-700" />
+                Clear Past Dates Only
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={archiveCount === 0}
+              onClick={() => {
+                onClose();
+                onStartNewDay();
+              }}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-amber-700 hover:bg-amber-800 rounded-md disabled:opacity-45 whitespace-nowrap"
+            >
+              <Sunrise className="w-3.5 h-3.5" />
+              Start New Day (All)
+            </button>
+          </div>
+        </div>
+
+        {/* Browser Storage Health (IndexedDB + 5MB Quota Guard) & Month-End Cleanup */}
+        <div className="p-3.5 bg-slate-50 border border-slate-200 rounded-md space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="text-xs font-semibold text-slate-900">
+              Storage Health &amp; Month-End Archive Cleanup
+            </div>
+            <div className="text-[11px] font-mono-num text-slate-600">
+              localStorage: {(storageHealth.localStorageUsedBytes / 1024).toFixed(0)} KB / 5,120 KB ({storageHealth.localStoragePct}%)
+              {storageHealth.indexedDbAvailable ? ' · IndexedDB Active' : ''}
+            </div>
+          </div>
+          <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+            <div
+              className={`h-full transition-all ${
+                storageHealth.localStoragePct >= 80
+                  ? 'bg-red-600'
+                  : storageHealth.localStoragePct >= 55
+                  ? 'bg-amber-500'
+                  : 'bg-emerald-600'
+              }`}
+              style={{ width: `${storageHealth.localStoragePct}%` }}
+            />
+          </div>
+          {onMonthEndPruneArchive && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="text-[11px] text-slate-600">
+                Pehle Excel backup download karke purani archived demands archive se trim karein taaki app fast rahe.
+              </span>
+              <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  disabled={archiveCount === 0}
+                  onClick={() => onMonthEndPruneArchive(15)}
+                  className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-100 rounded disabled:opacity-45 whitespace-nowrap"
+                >
+                  Export &amp; Trim &gt;15 Days
+                </button>
+                <button
+                  type="button"
+                  disabled={archiveCount === 0}
+                  onClick={() => onMonthEndPruneArchive(30)}
+                  className="px-2.5 py-1.5 text-[11px] font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded disabled:opacity-45 whitespace-nowrap"
+                >
+                  Export &amp; Trim &gt;30 Days
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Hard Reset Everything (All Data + Colour Code CLR-001) */}
@@ -683,42 +780,119 @@ export const BackupManagerModal: React.FC<BackupManagerModalProps> = ({
             No archive backups created yet.
           </div>
         ) : (
-          <div className="border border-slate-200 rounded-md divide-y divide-slate-200 max-h-72 overflow-y-auto">
-            {backups.map((bkp) => (
-              <div
-                key={bkp.id}
-                className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
-              >
-                <div>
-                  <div className="font-mono-num font-semibold text-slate-900">{bkp.name}</div>
-                  <div className="text-slate-500 mt-0.5">
-                    {formatDisplayDateTime(bkp.createdAt)} · {bkp.demandCount} demands ·{' '}
-                    {bkp.recordCount} rows
+          <div className="border border-slate-200 rounded-md divide-y divide-slate-200 max-h-80 overflow-y-auto">
+            {backups.map((bkp) => {
+              const dateStats = new Map<string, { demands: Set<string>; bags: number }>();
+              for (const rec of bkp.records) {
+                const iso = normalizeDateIso(rec.dateTime) || todayIso;
+                const entry = dateStats.get(iso) || { demands: new Set<string>(), bags: 0 };
+                if (rec.demandId) entry.demands.add(rec.demandId);
+                entry.bags += Number(rec.qty) || 0;
+                dateStats.set(iso, entry);
+              }
+              const dateChips = Array.from(dateStats.entries()).sort((a, b) =>
+                b[0].localeCompare(a[0])
+              );
+              return (
+                <div
+                  key={bkp.id}
+                  className="px-3.5 py-2.5 space-y-2 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                      <div className="font-mono-num font-semibold text-slate-900">{bkp.name}</div>
+                      <div className="text-slate-500 mt-0.5">
+                        {formatDisplayDateTime(bkp.createdAt)} · {bkp.demandCount} demands ·{' '}
+                        {bkp.recordCount} rows
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      {onLoadBackupSafe && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onLoadBackupSafe(bkp);
+                            onClose();
+                          }}
+                          title="Aaj ka planning pehle Auto-Safe backup mein save karke is date ko Edit & Plan mode mein kholein — upar 'Wapas Today' se kabhi bhi return kar sakte hain"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-amber-950 border border-amber-300 bg-amber-50 rounded hover:bg-amber-100"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5 text-amber-700" />
+                          Load Date (Today Safe)
+                        </button>
+                      )}
+                      {onInspectBackup && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onInspectBackup(bkp);
+                            onClose();
+                          }}
+                          title="Aaj ka planning bina touch kiye aur bina double backup banaye sirf read-only dekhein"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-indigo-900 border border-indigo-300 bg-indigo-50 rounded hover:bg-indigo-100"
+                        >
+                          <Eye className="w-3.5 h-3.5" />
+                          Inspect
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => onDownloadBackupExcel(bkp)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-slate-700 border border-slate-300 rounded hover:bg-slate-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        .xlsx
+                      </button>
+                      {onMergeBackup && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onMergeBackup(bkp);
+                            onClose();
+                          }}
+                          title="Chalu aaj / kal ke archive ko bina delete kiye is backup ke missing demands safe merge karein"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 font-semibold text-emerald-800 border border-emerald-300 bg-emerald-50 rounded hover:bg-emerald-100"
+                        >
+                          <Layers className="w-3.5 h-3.5" />
+                          Merge Safely
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onRestoreBackup(bkp);
+                          onClose();
+                        }}
+                        title="Aaj ka Archive auto-save rakh kar is backup ko active workspace mein load karein"
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-blue-700 border border-blue-200 bg-blue-50 rounded hover:bg-blue-100"
+                      >
+                        <RotateCcw className="w-3.5 h-3.5" />
+                        {onMergeBackup ? 'Load (Saves Today)' : 'Restore'}
+                      </button>
+                    </div>
                   </div>
+                  {onMergeBackup && dateChips.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100 text-[10.5px]">
+                      <span className="text-slate-500 font-medium">Date-wise safe merge:</span>
+                      {dateChips.map(([iso, st]) => (
+                        <button
+                          key={iso}
+                          type="button"
+                          onClick={() => {
+                            onMergeBackup(bkp, iso);
+                            onClose();
+                          }}
+                          title={`Sirf ${formatDisplayDate(iso)} ke ${st.demands.size} demand(s) bina active data hataye merge karein`}
+                          className="px-2 py-0.5 rounded bg-slate-100 hover:bg-emerald-100 text-slate-800 hover:text-emerald-950 border border-slate-300 hover:border-emerald-300 font-mono-num font-semibold transition-colors"
+                        >
+                          + Merge {formatDisplayDate(iso)} ({st.demands.size} · {st.bags}b)
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => onDownloadBackupExcel(bkp)}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-slate-700 border border-slate-300 rounded hover:bg-slate-50"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    .xlsx
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      onRestoreBackup(bkp);
-                      onClose();
-                    }}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 font-medium text-blue-700 border border-blue-200 bg-blue-50 rounded hover:bg-blue-100"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Restore
-                  </button>
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>
@@ -902,12 +1076,16 @@ export const ResetDataOptionsModal: React.FC<ResetDataOptionsModalProps> = ({
 interface ExcelMacroExportModalProps {
   onClose: () => void;
   onExportWorkbook: () => Promise<void>;
+  onDownloadOfflineExcelSoftwareZip?: () => Promise<void>;
+  onDownloadExactOfflineHtml?: () => Promise<void>;
   onNotify: (type: 'success' | 'error' | 'info', title: string, message: string) => void;
 }
 
 export const ExcelMacroExportModal: React.FC<ExcelMacroExportModalProps> = ({
   onClose,
   onExportWorkbook,
+  onDownloadOfflineExcelSoftwareZip,
+  onDownloadExactOfflineHtml,
   onNotify,
 }) => {
   const [busy, setBusy] = useState(false);
@@ -929,6 +1107,38 @@ export const ExcelMacroExportModal: React.FC<ExcelMacroExportModalProps> = ({
     };
   }, []);
 
+  const handleDownloadOfflineSoftwareZip = async () => {
+    if (!onDownloadOfflineExcelSoftwareZip) return;
+    setBusy(true);
+    try {
+      await onDownloadOfflineExcelSoftwareZip();
+    } catch (err) {
+      onNotify(
+        'error',
+        'Offline Excel Kit Failed',
+        err instanceof Error ? err.message : 'Unable to build Offline Excel Software ZIP.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDownloadDittoHtml = async () => {
+    if (!onDownloadExactOfflineHtml) return;
+    setBusy(true);
+    try {
+      await onDownloadExactOfflineHtml();
+    } catch (err) {
+      onNotify(
+        'error',
+        'Offline App HTML Failed',
+        err instanceof Error ? err.message : 'Unable to export standalone offline HTML app.'
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleDownloadFullKit = async () => {
     setBusy(true);
     try {
@@ -937,8 +1147,8 @@ export const ExcelMacroExportModal: React.FC<ExcelMacroExportModalProps> = ({
       const suite = await downloadAllSplitV17VbaBasFiles();
       onNotify(
         'success',
-        'Excel + 4 VBA Modules Downloaded',
-        `Downloaded .xlsx workbook + 4 clean .bas modules (${suite.modules
+        'Excel + 5 VBA Modules Downloaded',
+        `Downloaded 25+ sheet .xlsx workbook + 5 clean .bas modules (${suite.modules
           .map((m) => `${m.fileName} ~${Math.ceil(m.byteSize / 1024)}KB`)
           .join(', ')}).`
       );
@@ -959,8 +1169,8 @@ export const ExcelMacroExportModal: React.FC<ExcelMacroExportModalProps> = ({
       await downloadAllSplitV17VbaBasFiles();
       onNotify(
         'success',
-        'All 4 VBA Modules (.bas) Downloaded',
-        'Mod1, Mod2, Mod3 aur Mod4 chaaron .bas files download ho gayi hain (Excel VBA Import File ke liye 100% safe).'
+        'All 8 VBA Modules (.bas) Downloaded',
+        'Mod1 se Mod8 tak sabhi 8 .bas files download ho gayi hain (har ek <64 KB, Excel VBA Import File ke liye 100% safe).'
       );
     } catch (err) {
       onNotify(
@@ -1043,7 +1253,7 @@ export const ExcelMacroExportModal: React.FC<ExcelMacroExportModalProps> = ({
     {
       id: 'mod1',
       label: 'Module 1 — GaadiDispatch_Mod1_Core',
-      desc: 'Setup_Demand_System (20 buttons) + Macros 1–4 & 11 (Col AA / POS1717 ready)',
+      desc: 'Setup_Demand_System (25 clickable buttons) + Macros 1–4 & 11 (Col AA / POS1717 ready)',
       fileName: 'GaadiDispatch_Mod1_Core.bas',
     },
     {
@@ -1055,7 +1265,7 @@ export const ExcelMacroExportModal: React.FC<ExcelMacroExportModalProps> = ({
     {
       id: 'mod3',
       label: 'Module 3 — GaadiDispatch_Mod3_Render',
-      desc: 'Matrix, Merged/Individual & Row-Wise Renderers, Highlighting & 287K Pastel Colour Engine',
+      desc: 'Renderers, 287K Pastel Colours, Excel 7-Tab Ribbon & Macros 21–25 (VL06O Reco, Freight & MIS, Grid Auto-Fit Flex)',
       fileName: 'GaadiDispatch_Mod3_Render.bas',
     },
     {
@@ -1064,26 +1274,119 @@ export const ExcelMacroExportModal: React.FC<ExcelMacroExportModalProps> = ({
       desc: 'Shared Helpers, Archive Sync, A4 Layout Setup, Col AA / POS1717 Matcher & Macro 20 (Route-Wise FG Plan)',
       fileName: 'GaadiDispatch_Mod4_Engine.bas',
     },
+    {
+      id: 'mod5',
+      label: 'Module 5 — GaadiDispatch_Mod5_Matrix',
+      desc: '3-Mode Standalone App Shell (Hidden Excel Ribbon/Tabs + SAP Fiori Horizon + F8 Mode + F9 T-Code Search) + Live Agency × SKU Matrix',
+      fileName: 'GaadiDispatch_Mod5_Matrix.bas',
+    },
+    {
+      id: 'mod6',
+      label: 'Module 6 — GaadiDispatch_Mod6_AppParity',
+      desc: 'Fast VBA Speed Engine, Cancel-Safe InputBoxes, 1-Line Express [Ctrl+E], Agency-Wise Short Check, Smart Party Finder, Truck/HOLD Picker & Route FG Plan',
+      fileName: 'GaadiDispatch_Mod6_AppParity.bas',
+    },
+    {
+      id: 'mod7',
+      label: 'Module 7 — GaadiDispatch_Mod7_DittoShell',
+      desc: '100% Ditto Dark Sidebar (Desk Switcher + Role Preset + All 22 Sheets + 16 Utilities), Row-4 Date Workspace Bar, Draft 1/2/3 & 3-Tier Child Nav',
+      fileName: 'GaadiDispatch_Mod7_DittoShell.bas',
+    },
+    {
+      id: 'mod8',
+      label: 'Module 8 — GaadiDispatch_Mod8_Tools',
+      desc: 'Quick Search [Ctrl+K], Popup [F4], WhatsApp Parser [Alt+W], Bulk 50-Truck Pad, Skipped Finder, Daily Audit, Challan Print, EOD Wizard & Supervisor PIN Guard',
+      fileName: 'GaadiDispatch_Mod8_Tools.bas',
+    },
   ];
 
   return (
     <ModalShell
-      title="Excel + Working VBA Macro Kit (4 Modular Files — Zero 64KB Overflow)"
-      subtitle="Split into 4 compact modules (<52 KB each) so File -> Import File (.bas) and Insert -> Module Paste both work cleanly in every Excel version"
+      title="Offline Excel Software + Exact Ditto Offline App (.xlsm & .html)"
+      subtitle="22+ live-formula sheets + 45+ clickable VBA macros in 8 clean modules (<64 KB each) — Full 100% Web-App Ditto Sidebar, Date Workspace, Draft 1/2/3, Audit, Challan, EOD & SAP Fiori (F8/F9)"
       onClose={onClose}
       maxWidth="max-w-3xl"
     >
       <div className="space-y-4">
-        {/* Primary 1-Click Complete Kit CTA */}
+        {/* 1-Click Complete Offline Excel Software (.xlsm Builder ZIP) */}
+        {onDownloadOfflineExcelSoftwareZip && (
+          <div className="p-4 bg-emerald-50/90 border border-emerald-300 rounded-lg space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide bg-emerald-700 text-white rounded">
+                    1-Click 3-Mode Excel App (.xlsm)
+                  </span>
+                  <span className="text-sm font-semibold text-emerald-950">
+                    Complete Offline Excel Software Kit (.zip)
+                  </span>
+                </div>
+                <p className="text-xs text-emerald-900/90 mt-1 leading-relaxed">
+                  Unzip karke <strong>LAUNCH_EXCEL_SOFTWARE.bat</strong> chalayein — Excel Ribbon,
+                  Formula Bar, Status Bar, Headings &amp; Sheet Tabs chhup kar bilkul Standalone
+                  Software jaisi khulegi (<strong>Standard App</strong> +{' '}
+                  <strong>SAP Fiori Horizon [F8]</strong> + <strong>T-Code Search [F9]</strong> +{' '}
+                  <strong>Excel View [Ctrl+Shift+E]</strong>), har sheet par floating Home/T-Code
+                  buttons ke saath!
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleDownloadOfflineSoftwareZip()}
+                className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md shadow-xs disabled:opacity-50 whitespace-nowrap shrink-0"
+              >
+                <FileArchive className="w-4 h-4" />
+                {busy ? 'Building ZIP...' : 'Download Offline Excel Software (.zip)'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Exact Ditto Standalone Web-App Copy (.html) */}
+        {onDownloadExactOfflineHtml && (
+          <div className="p-4 bg-indigo-50/85 border border-indigo-200 rounded-lg flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide bg-indigo-700 text-white rounded">
+                  100% Same App Copy (Zero Internet)
+                </span>
+                <span className="text-sm font-semibold text-indigo-950">
+                  Exact Ditto Offline Standalone App (.html)
+                </span>
+              </div>
+              <p className="text-xs text-indigo-900/90 mt-1 leading-relaxed">
+                Agar aap chahte hain ki offline file bilkul 100% isi web app jaisi (same UI,
+                all 22 sheets, SAP Horizon Mode, Excel Mode, T-Code Search <code>/</code> &amp;{' '}
+                <code>F9</code>, PDF/QR/Print, saved data sahit) chale bina Excel ki limitations ke
+                — is ek <strong>.html</strong> file ko Chrome/Edge me double-click karke chalayein!
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleDownloadDittoHtml()}
+              className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md shadow-xs disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Layers className="w-4 h-4" />
+              Download Ditto App (.html)
+            </button>
+          </div>
+        )}
+
+        {/* Primary 1-Click Separate Files CTA */}
         <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <div className="text-sm font-semibold text-slate-900">
-                Download Complete Workbook + 4 Split VBA Modules
+                Download Full 22+ Sheet Workbook + 8 Split VBA Modules (Manual Import)
               </div>
               <p className="text-xs text-slate-600 mt-0.5">
-                Excel VBA mein ek module 64KB limit cross karta tha, isliye saare 20 macros ko{' '}
-                <strong>4 clean modules (Mod1, Mod2, Mod3, Mod4)</strong> mein split kar diya gaya hai.
+                Excel VBA mein ek module 64KB limit cross karta tha, isliye saare{' '}
+                <strong>45+ macros</strong> ko <strong>8 clean modules (Mod1–Mod8)</strong> mein
+                split kiya gaya hai — 100% Ditto Sidebar, Desk Mode (Billing/Godown/Gate), Date
+                Workspace &amp; Drafts 1–3, Audit/Challan/EOD, Cancel-Safe InputBoxes aur SAP
+                Fiori Horizon shell ke saath.
               </p>
             </div>
             <button
@@ -1093,7 +1396,7 @@ export const ExcelMacroExportModal: React.FC<ExcelMacroExportModalProps> = ({
               className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md disabled:opacity-50 whitespace-nowrap shrink-0"
             >
               <Download className="w-4 h-4" />
-              {busy ? 'Preparing Kit...' : 'Download Full Kit (.xlsx + 4 .bas)'}
+              {busy ? 'Preparing Kit...' : 'Download Separate (.xlsx + 8 .bas)'}
             </button>
           </div>
 
@@ -1105,7 +1408,7 @@ export const ExcelMacroExportModal: React.FC<ExcelMacroExportModalProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-              Workbook .xlsx Only
+              22+ Sheet Workbook (.xlsx) Only
             </button>
             <button
               type="button"
@@ -1114,7 +1417,7 @@ export const ExcelMacroExportModal: React.FC<ExcelMacroExportModalProps> = ({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md"
             >
               <FileCode2 className="w-3.5 h-3.5 text-blue-700" />
-              All 4 .bas Files Only
+              All 8 .bas Files Only
             </button>
             <button
               type="button"
@@ -1134,8 +1437,8 @@ export const ExcelMacroExportModal: React.FC<ExcelMacroExportModalProps> = ({
         {/* Per-Module Individual Copy & .bas Download Cards */}
         <div className="border border-slate-200 rounded-lg divide-y divide-slate-200 overflow-hidden">
           <div className="px-3.5 py-2 bg-slate-100 text-[11px] font-semibold uppercase tracking-wide text-slate-700 flex items-center justify-between">
-            <span>4 Clean Modules (Har ek &lt;52 KB — Import .bas ya Copy-Paste karein)</span>
-            <span className="font-mono-num text-slate-500">All 4 Modules Required</span>
+            <span>8 Clean Modules (Har ek &lt;64 KB — Import .bas ya Copy-Paste karein)</span>
+            <span className="font-mono-num text-slate-500">45+ Macros Total</span>
           </div>
           {moduleMetaList.map((meta, idx) => {
             const liveMod = pasteModules.find((m) => m.id === meta.id);
@@ -1190,44 +1493,48 @@ export const ExcelMacroExportModal: React.FC<ExcelMacroExportModalProps> = ({
           })}
         </div>
 
-        {/* 4-Step Activation Guide */}
+        {/* Setup Activation Guide */}
         <div className="border border-slate-200 rounded-lg overflow-hidden">
           <div className="px-3.5 py-2 bg-slate-900 text-white text-xs font-semibold">
-            30-Second Setup: Excel mein 4 Modules (.xlsm) kaise chalu karein
+            1-Click Auto .xlsm Launcher OR Manual Alt+F11 Setup
           </div>
           <ol className="divide-y divide-slate-100 text-xs text-slate-700">
             <li className="px-3.5 py-2 flex gap-3">
+              <span className="font-mono-num font-bold text-emerald-700 shrink-0">A.</span>
+              <span>
+                <strong>Auto .xlsm Method (Sabse Aasan):</strong>{' '}
+                <strong>Offline Excel Software (.zip)</strong> download &amp; extract karke{' '}
+                <strong className="font-mono-num">LAUNCH_EXCEL_SOFTWARE.bat</strong> par
+                double-click karein. (First time Excel Trust Center mein{' '}
+                <em>Trust access to the VBA project object model</em> tick kar dein.)
+              </span>
+            </li>
+            <li className="px-3.5 py-2 flex gap-3">
               <span className="font-mono-num font-bold text-blue-700 shrink-0">1.</span>
               <span>
-                Downloaded <strong>Dispatch_Demand_Workbook_V17.xlsx</strong> ko Microsoft Excel
-                mein kholein aur <strong>Alt + F11</strong> dabayein.
+                <strong>Manual Method:</strong> Downloaded{' '}
+                <strong>Dispatch_Demand_Workbook_V18.xlsx</strong> ko Excel mein kholein aur{' '}
+                <strong>Alt + F11</strong> dabayein.
               </span>
             </li>
             <li className="px-3.5 py-2 flex gap-3">
               <span className="font-mono-num font-bold text-blue-700 shrink-0">2.</span>
               <span>
-                <strong>File → Import File…</strong> se chaaron files import karein:{' '}
-                <strong className="font-mono-num">Mod1</strong>,{' '}
-                <strong className="font-mono-num">Mod2</strong>,{' '}
-                <strong className="font-mono-num">Mod3</strong>,{' '}
-                <strong className="font-mono-num">Mod4</strong> — ya{' '}
-                <strong>Insert → Module</strong> 4 baar karke har module mein{' '}
-                <strong>Copy Mod 1</strong>..<strong>Copy Mod 4</strong> paste karein.
+                <strong>File → Import File…</strong> se aathon files import karein:{' '}
+                <strong className="font-mono-num">Mod1</strong> se{' '}
+                <strong className="font-mono-num">Mod8</strong> — aur{' '}
+                <strong>ThisWorkbook</strong> mein <em>ThisWorkbook_AppMode_Event.txt</em> paste
+                karein taaki Excel chrome auto-hide &amp;{' '}
+                <strong>Ctrl+Enter / F4 / Ctrl+K / Alt+W / F8 / F9</strong> shortcuts chalein.
               </span>
             </li>
             <li className="px-3.5 py-2 flex gap-3">
               <span className="font-mono-num font-bold text-blue-700 shrink-0">3.</span>
               <span>
-                Excel mein <strong>Alt + F8</strong> dabayein →{' '}
-                <strong className="font-mono-num">Setup_Demand_System</strong> par click karke{' '}
-                <strong>Run</strong> dabayein — saare <strong>20 clickable buttons</strong> aur live
-                KPIs ban jayenge!
-              </span>
-            </li>
-            <li className="px-3.5 py-2 flex gap-3">
-              <span className="font-mono-num font-bold text-blue-700 shrink-0">4.</span>
-              <span>
-                <strong>File → Save As → Excel Macro-Enabled Workbook (.xlsm)</strong> save kar lein.
+                <strong>Alt + F8</strong> dabayein →{' '}
+                <strong className="font-mono-num">Setup_Demand_System</strong> Run karein — saare{' '}
+                <strong>45+ macros, 22-Sheet Sidebar, Date Workspace, Drafts &amp; SAP Fiori (F8/F9)</strong>{' '}
+                live ho jayenge, phir <strong>Save As .xlsm</strong> karein!
               </span>
             </li>
           </ol>
@@ -1456,13 +1763,13 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                   <div className="pt-2.5 border-t border-slate-200 space-y-1.5">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-slate-700">
-                        Cloud Write Quota Mode
+                        Cloud Auto-Sync Mode
                       </span>
                       <span className="text-[10px] text-slate-500">
                         {syncMode === 'SMART'
                           ? 'Batched (25s · saves 85% writes)'
                           : syncMode === 'MANUAL'
-                          ? 'Zero auto writes (Sync Now only)'
+                          ? 'Auto-Sync OFF (saved across refresh)'
                           : 'Live 6s full mirror'}
                       </span>
                     </div>
@@ -1471,7 +1778,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                         [
                           { id: 'SMART', label: 'Smart Saver', hint: 'Recommended' },
                           { id: 'FULL', label: 'Full Live', hint: 'Heavy writes' },
-                          { id: 'MANUAL', label: 'Manual Only', hint: 'Zero auto' },
+                          { id: 'MANUAL', label: 'Sync OFF', hint: 'Manual only' },
                         ] as const
                       ).map((opt) => {
                         const active = syncMode === opt.id;
@@ -1482,7 +1789,9 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                             onClick={() => onChangeSyncMode(opt.id)}
                             className={`px-2 py-1.5 rounded-md border text-left transition ${
                               active
-                                ? 'bg-blue-50 border-blue-600 text-blue-900'
+                                ? opt.id === 'MANUAL'
+                                  ? 'bg-amber-50 border-amber-600 text-amber-950'
+                                  : 'bg-blue-50 border-blue-600 text-blue-900'
                                 : 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
                             }`}
                           >
@@ -1494,6 +1803,11 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                         );
                       })}
                     </div>
+                    {syncMode === 'MANUAL' && (
+                      <div className="px-2.5 py-1.5 rounded bg-amber-50 border border-amber-200 text-[11px] text-amber-950">
+                        Auto Cloud Sync <b>OFF</b> hai (page / app refresh par bhi OFF rahega). Jab sync karna ho tab upar <b>Sync Now</b> dabayein.
+                      </div>
+                    )}
                   </div>
                 )}
               </div>

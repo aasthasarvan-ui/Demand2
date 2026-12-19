@@ -10,6 +10,7 @@ import {
   Package,
   RefreshCw,
   RotateCcw,
+  Search,
   Truck,
   X,
 } from 'lucide-react';
@@ -26,6 +27,13 @@ import {
 } from '../utils/demandEngine';
 import { copyTextToClipboard } from '../utils/clipboard';
 
+export interface CalcLoadRequest {
+  nonce: number;
+  mode: 'demand' | 'vehicle';
+  demandId?: string;
+  vehicleNo?: string;
+}
+
 interface FloatingCalculatorWidgetProps {
   open: boolean;
   onClose: () => void;
@@ -34,6 +42,7 @@ interface FloatingCalculatorWidgetProps {
   archive?: ArchiveRecord[];
   demandMeta?: Record<string, DemandLogisticsMeta>;
   vehicleDirectory?: VehicleDirectoryEntry[];
+  initialRequest?: CalcLoadRequest | null;
 }
 
 type CalcSourceMode = 'manual' | 'demand' | 'vehicle';
@@ -87,12 +96,15 @@ export const FloatingCalculatorWidget: React.FC<FloatingCalculatorWidgetProps> =
   archive = [],
   demandMeta = {},
   vehicleDirectory = [],
+  initialRequest = null,
 }) => {
   const [pos, setPos] = useState<{ x: number; y: number }>(() => getDefaultPosition());
   const [minimized, setMinimized] = useState(false);
   const [sourceMode, setSourceMode] = useState<CalcSourceMode>('manual');
+  const [sourceSearch, setSourceSearch] = useState<string>('');
   const [selectedDemandId, setSelectedDemandId] = useState<string>('');
   const [selectedVehicleNo, setSelectedVehicleNo] = useState<string>('');
+  const [selectedVehicleEntryKey, setSelectedVehicleEntryKey] = useState<string>('');
 
   // Mixed bag inputs: 50 kg + 25 kg + optional Other pack kg
   const [bags50Input, setBags50Input] = useState<string>('200');
@@ -116,53 +128,143 @@ export const FloatingCalculatorWidget: React.FC<FloatingCalculatorWidgetProps> =
   const dragCleanupRef = useRef<(() => void) | null>(null);
 
   const demandSummaries = useMemo(
-    () => [...getDistinctDemandSummaries(archive)].reverse(),
+    () =>
+      [...getDistinctDemandSummaries(archive)]
+        .filter((d) => (Number(d.totalQty) || 0) > 0)
+        .reverse(),
     [archive]
   );
 
+  const canonVehKey = (v: string) =>
+    (v || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+
   const vehicleOptions = useMemo(() => {
-    const normVeh = (v: string) => v.trim().toUpperCase().replace(/\s+/g, '');
     const dirByVeh = new Map<string, VehicleDirectoryEntry>();
     for (const v of vehicleDirectory) {
-      const k = normVeh(v.vehicleNo);
+      const k = canonVehKey(v.vehicleNo);
       if (k && !dirByVeh.has(k)) dirByVeh.set(k, v);
     }
 
-    const map = new Map<
-      string,
-      { vehicleNo: string; demandCount: number; totalBags: number; capacityMt: number }
-    >();
+    // Group active (> 0 bag) demands per canonical vehicle so multi-trip vehicles get numbered Trip 1/N, Trip 2/N
+    // while keeping each trip strictly separate (never merged) and excluding 0-bag directory-only vehicles.
+    const groupedByVeh = new Map<string, typeof demandSummaries>();
+    const seenDemandIds = new Set<string>();
     for (const d of demandSummaries) {
-      const vKey = normVeh(d.vehicleNo);
-      if (!vKey) continue;
+      const dUp = (d.demandId || '').trim().toUpperCase();
+      if (!dUp || seenDemandIds.has(dUp)) continue;
+      const vKey = canonVehKey(d.vehicleNo);
+      if (!vKey || (Number(d.totalQty) || 0) <= 0) continue;
+      seenDemandIds.add(dUp);
+      const list = groupedByVeh.get(vKey);
+      if (list) list.push(d);
+      else groupedByVeh.set(vKey, [d]);
+    }
+
+    const entries: Array<{
+      entryKey: string;
+      vehicleNo: string;
+      displayVehicleNo: string;
+      demandId: string;
+      colorCode: string;
+      tripIndex: number;
+      tripTotal: number;
+      totalBags: number;
+      capacityMt: number;
+      transporterName: string;
+      freightAmt: number;
+      freightHint: string;
+      routesText: string;
+      dateTime: string;
+    }> = [];
+
+    for (const d of demandSummaries) {
+      const dUp = (d.demandId || '').trim().toUpperCase();
+      const vKey = canonVehKey(d.vehicleNo);
+      if (!vKey || !dUp || (Number(d.totalQty) || 0) <= 0) continue;
+      const entryKey = `${vKey}::${dUp}`;
+      if (entries.some((e) => e.entryKey === entryKey)) continue;
+
+      const vehTripsNewestFirst = groupedByVeh.get(vKey) || [d];
+      const tripTotal = vehTripsNewestFirst.length;
+      const posNewest = vehTripsNewestFirst.findIndex(
+        (x) => x.demandId.trim().toUpperCase() === dUp
+      );
+      // demandSummaries is newest-first; Trip 1 is oldest, Trip N is newest
+      const tripIndex = posNewest >= 0 ? tripTotal - posNewest : 1;
+
       const dir = dirByVeh.get(vKey);
-      const metaCap = getDemandMetaEntry(demandMeta, d.demandId)?.truckCapacityMt || 0;
-      const existing = map.get(vKey);
-      if (existing) {
-        existing.demandCount += 1;
-        existing.totalBags += d.totalQty;
-        if (!existing.capacityMt && metaCap > 0) existing.capacityMt = metaCap;
-      } else {
-        map.set(vKey, {
-          vehicleNo: vKey,
-          demandCount: 1,
-          totalBags: d.totalQty,
-          capacityMt: metaCap || dir?.defaultCapacityMt || 0,
-        });
-      }
+      const m = getDemandMetaEntry(demandMeta, d.demandId);
+      const capacityMt = m?.truckCapacityMt || dir?.defaultCapacityMt || 0;
+      const freightAmt = Number(m?.freightAmount) || 0;
+      const rateTxt =
+        m?.freightRate && m.freightRate > 0
+          ? m.freightMode === 'PER_BAG'
+            ? `₹${m.freightRate}/b`
+            : m.freightMode === 'PER_MT'
+            ? `₹${m.freightRate}/MT`
+            : `₹${m.freightRate}`
+          : dir && dir.freightRate > 0
+          ? dir.freightMode === 'PER_BAG'
+            ? `₹${dir.freightRate}/b`
+            : dir.freightMode === 'PER_MT'
+            ? `₹${dir.freightRate}/MT`
+            : `₹${dir.freightRate}`
+          : '';
+
+      entries.push({
+        entryKey,
+        vehicleNo: vKey,
+        displayVehicleNo: d.vehicleNo.trim().toUpperCase() || vKey,
+        demandId: d.demandId,
+        colorCode: d.colorCode,
+        tripIndex,
+        tripTotal,
+        totalBags: Number(d.totalQty) || 0,
+        capacityMt,
+        transporterName: m?.transporterName || dir?.transporterName || '',
+        freightAmt,
+        freightHint: rateTxt,
+        routesText: d.route || '',
+        dateTime: d.dateTime || '',
+      });
     }
-    for (const [vKey, v] of dirByVeh.entries()) {
-      if (!map.has(vKey)) {
-        map.set(vKey, {
-          vehicleNo: vKey,
-          demandCount: 0,
-          totalBags: 0,
-          capacityMt: v.defaultCapacityMt || 0,
-        });
-      }
-    }
-    return Array.from(map.values());
+
+    return entries;
   }, [demandSummaries, vehicleDirectory, demandMeta]);
+
+  const filteredDemandSummaries = useMemo(() => {
+    const q = sourceSearch.trim().toLowerCase();
+    if (!q) return demandSummaries;
+    return demandSummaries.filter((d) => {
+      const m = getDemandMetaEntry(demandMeta, d.demandId);
+      return (
+        d.demandId.toLowerCase().includes(q) ||
+        d.vehicleNo.toLowerCase().includes(q) ||
+        d.colorCode.toLowerCase().includes(q) ||
+        (d.route || '').toLowerCase().includes(q) ||
+        (m?.transporterName || '').toLowerCase().includes(q) ||
+        (d.sapObdNo || '').toLowerCase().includes(q)
+      );
+    });
+  }, [demandSummaries, demandMeta, sourceSearch]);
+
+  const filteredVehicleOptions = useMemo(() => {
+    const q = sourceSearch.trim().toLowerCase();
+    const qNorm = q.replace(/[^a-z0-9]/g, '');
+    if (!q) return vehicleOptions;
+    return vehicleOptions.filter(
+      (v) =>
+        v.vehicleNo.toLowerCase().includes(qNorm || q) ||
+        v.displayVehicleNo.toLowerCase().includes(q) ||
+        v.colorCode.toLowerCase().includes(q) ||
+        v.demandId.toLowerCase().includes(q) ||
+        v.transporterName.toLowerCase().includes(q) ||
+        v.routesText.toLowerCase().includes(q)
+    );
+  }, [vehicleOptions, sourceSearch]);
 
   // Keep position clamped on open, minimize toggle, and viewport resize (never fight active drag)
   useEffect(() => {
@@ -445,21 +547,17 @@ export const FloatingCalculatorWidget: React.FC<FloatingCalculatorWidgetProps> =
         }
       }
       const meta = getDemandMetaEntry(demandMeta, currentMatrix.demandId);
-      const curVehKey = currentMatrix.vehicleNo.trim().toUpperCase().replace(/\s+/g, '');
-      const dir = vehicleDirectory.find(
-        (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === curVehKey
-      );
+      const curVehKey = canonVehKey(currentMatrix.vehicleNo);
+      const dir = vehicleDirectory.find((v) => canonVehKey(v.vehicleNo) === curVehKey);
       applySplitBreakdown(items, meta?.truckCapacityMt || 0, meta?.freightAmount, dir, meta);
       return;
     }
 
     const lines = archive.filter((r) => r.demandId.trim().toUpperCase() === idUp);
     if (lines.length === 0) return;
-    const vehKey = (lines[0].vehicleNo || '').trim().toUpperCase().replace(/\s+/g, '');
+    const vehKey = canonVehKey(lines[0].vehicleNo || '');
     const meta = getDemandMetaEntry(demandMeta, lines[0].demandId);
-    const dir = vehicleDirectory.find(
-      (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === vehKey
-    );
+    const dir = vehicleDirectory.find((v) => canonVehKey(v.vehicleNo) === vehKey);
     applySplitBreakdown(
       lines.map((r) => ({ qty: r.qty, desc: r.productDescription })),
       meta?.truckCapacityMt || 0,
@@ -469,34 +567,82 @@ export const FloatingCalculatorWidget: React.FC<FloatingCalculatorWidgetProps> =
     );
   };
 
-  const loadFromVehicleNo = (vehNo: string) => {
-    if (!vehNo) return;
-    const vKey = vehNo.trim().toUpperCase().replace(/\s+/g, '');
+  const loadFromVehicleEntryKey = (entryKey: string) => {
+    if (!entryKey) return;
+    const sepIdx = entryKey.indexOf('::');
+    const rawVeh = sepIdx >= 0 ? entryKey.slice(0, sepIdx) : entryKey;
+    const demandIdUp = sepIdx >= 0 ? entryKey.slice(sepIdx + 2).trim().toUpperCase() : '';
+    const vKey = canonVehKey(rawVeh);
+    setSelectedVehicleEntryKey(entryKey);
     setSelectedVehicleNo(vKey);
-    const lines = archive.filter(
-      (r) => r.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === vKey
-    );
-    const dir = vehicleDirectory.find(
-      (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === vKey
-    );
-    const matchingDemandIds = Array.from(new Set(lines.map((r) => r.demandId)));
-    let maxCap = dir?.defaultCapacityMt || 0;
-    let sumFreight = 0;
-    let latestRateMeta: DemandLogisticsMeta | undefined;
-    for (const did of matchingDemandIds) {
-      const m = getDemandMetaEntry(demandMeta, did);
-      if (m?.truckCapacityMt && m.truckCapacityMt > maxCap) maxCap = m.truckCapacityMt;
-      if (m?.freightAmount && m.freightAmount > 0) sumFreight += m.freightAmount;
-      if (m?.freightRate && m.freightRate > 0) latestRateMeta = m;
-    }
+
+    const lines = demandIdUp
+      ? archive.filter((r) => r.demandId.trim().toUpperCase() === demandIdUp)
+      : archive.filter((r) => canonVehKey(r.vehicleNo) === vKey);
+    const dir = vehicleDirectory.find((v) => canonVehKey(v.vehicleNo) === vKey);
+    const targetDemandId = lines[0]?.demandId || demandIdUp;
+    if (targetDemandId) setSelectedDemandId(targetDemandId);
+
+    const meta = targetDemandId ? getDemandMetaEntry(demandMeta, targetDemandId) : undefined;
+    const capMt = meta?.truckCapacityMt || dir?.defaultCapacityMt || 0;
+    const freightAmt = meta?.freightAmount && meta.freightAmount > 0 ? meta.freightAmount : undefined;
+
     applySplitBreakdown(
       lines.map((r) => ({ qty: r.qty, desc: r.productDescription })),
-      maxCap,
-      sumFreight > 0 ? sumFreight : undefined,
+      capMt,
+      freightAmt,
       dir,
-      matchingDemandIds.length === 1 ? latestRateMeta : undefined
+      meta
     );
   };
+
+  const loadFromVehicleNo = (vehNo: string, preferredDemandId?: string) => {
+    if (!vehNo) return;
+    const vKey = canonVehKey(vehNo);
+    const prefUp = (preferredDemandId || '').trim().toUpperCase();
+    const curUp =
+      currentMatrix && !currentMatrix.isMultiDemand
+        ? currentMatrix.demandId.trim().toUpperCase()
+        : '';
+    const matchedEntry =
+      (prefUp
+        ? vehicleOptions.find(
+            (v) => v.vehicleNo === vKey && v.demandId.trim().toUpperCase() === prefUp
+          )
+        : undefined) ||
+      (curUp
+        ? vehicleOptions.find(
+            (v) => v.vehicleNo === vKey && v.demandId.trim().toUpperCase() === curUp
+          )
+        : undefined) ||
+      vehicleOptions.find((v) => v.vehicleNo === vKey);
+
+    if (matchedEntry) {
+      loadFromVehicleEntryKey(matchedEntry.entryKey);
+      return;
+    }
+
+    // Fallback when opened from Vehicle Directory before any dispatched trip exists
+    setSelectedVehicleEntryKey('');
+    setSelectedVehicleNo(vKey);
+    const dir = vehicleDirectory.find((v) => canonVehKey(v.vehicleNo) === vKey);
+    applySplitBreakdown([], dir?.defaultCapacityMt || 0, undefined, dir, undefined);
+  };
+
+  const lastHandledRequestNonceRef = useRef<number>(0);
+  useEffect(() => {
+    if (!open || !initialRequest) return;
+    if (lastHandledRequestNonceRef.current === initialRequest.nonce) return;
+    lastHandledRequestNonceRef.current = initialRequest.nonce;
+    setMinimized(false);
+    setSourceSearch(initialRequest.vehicleNo || initialRequest.demandId || '');
+    setSourceMode(initialRequest.mode);
+    if (initialRequest.mode === 'demand' && initialRequest.demandId) {
+      loadFromDemandId(initialRequest.demandId);
+    } else if (initialRequest.mode === 'vehicle' && initialRequest.vehicleNo) {
+      loadFromVehicleNo(initialRequest.vehicleNo, initialRequest.demandId);
+    }
+  }, [open, initialRequest]);
 
   if (!open) return null;
 
@@ -553,9 +699,16 @@ export const FloatingCalculatorWidget: React.FC<FloatingCalculatorWidgetProps> =
     if (qty50 > 0) parts.push(`50kg×${qty50} (${(kg50 / 1000).toFixed(2)} MT)`);
     if (qty25 > 0) parts.push(`25kg×${qty25} (${(kg25 / 1000).toFixed(2)} MT)`);
     if (qtyOther > 0) parts.push(`${otherKg}kg×${qtyOther} (${(kgOther / 1000).toFixed(2)} MT)`);
+    const activeVehOption = vehicleOptions.find((v) => v.entryKey === selectedVehicleEntryKey);
     const sourceTag =
       sourceMode === 'demand' && selectedDemandId
         ? `[${selectedDemandId}] `
+        : sourceMode === 'vehicle' && activeVehOption
+        ? `[${activeVehOption.displayVehicleNo}${
+            activeVehOption.tripTotal > 1
+              ? ` · Trip ${activeVehOption.tripIndex}/${activeVehOption.tripTotal}`
+              : ''
+          } · ${activeVehOption.colorCode}] `
         : sourceMode === 'vehicle' && selectedVehicleNo
         ? `[${selectedVehicleNo}] `
         : '';
@@ -664,12 +817,26 @@ export const FloatingCalculatorWidget: React.FC<FloatingCalculatorWidgetProps> =
                           : demandSummaries[0]?.demandId || '');
                       if (targetId) loadFromDemandId(targetId);
                     } else if (mode === 'vehicle') {
-                      const targetVeh =
-                        selectedVehicleNo ||
-                        currentMatrix?.vehicleNo ||
-                        vehicleOptions[0]?.vehicleNo ||
-                        '';
-                      if (targetVeh) loadFromVehicleNo(targetVeh);
+                      if (
+                        selectedVehicleEntryKey &&
+                        vehicleOptions.some((v) => v.entryKey === selectedVehicleEntryKey)
+                      ) {
+                        loadFromVehicleEntryKey(selectedVehicleEntryKey);
+                      } else {
+                        const targetVeh =
+                          selectedVehicleNo ||
+                          currentMatrix?.vehicleNo ||
+                          vehicleOptions[0]?.vehicleNo ||
+                          '';
+                        if (targetVeh) {
+                          loadFromVehicleNo(
+                            targetVeh,
+                            currentMatrix && !currentMatrix.isMultiDemand
+                              ? currentMatrix.demandId
+                              : undefined
+                          );
+                        }
+                      }
                     }
                   }}
                   className={`py-1 px-1.5 rounded-md text-[11px] font-semibold transition-colors ${
@@ -683,68 +850,222 @@ export const FloatingCalculatorWidget: React.FC<FloatingCalculatorWidgetProps> =
               ))}
             </div>
 
+            {/* Unified Always-Visible Vehicle & Demand Search Bar */}
+            <div className="space-y-1.5">
+              <div className="relative flex items-center gap-1">
+                <div className="relative flex-1 min-w-0">
+                  <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={sourceSearch}
+                    onChange={(e) => setSourceSearch(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== 'Enter') return;
+                      if (sourceMode === 'demand' && filteredDemandSummaries.length > 0) {
+                        e.preventDefault();
+                        loadFromDemandId(filteredDemandSummaries[0].demandId);
+                      } else if (filteredVehicleOptions.length > 0) {
+                        e.preventDefault();
+                        setSourceMode('vehicle');
+                        loadFromVehicleEntryKey(filteredVehicleOptions[0].entryKey);
+                      } else if (filteredDemandSummaries.length > 0) {
+                        e.preventDefault();
+                        setSourceMode('demand');
+                        loadFromDemandId(filteredDemandSummaries[0].demandId);
+                      }
+                    }}
+                    placeholder="Search Gaadi No, Transporter, Demand, Route..."
+                    className="w-full pl-6 pr-6 py-1.5 text-[11px] border border-slate-300 rounded bg-white text-slate-900 focus:outline-none focus:ring-1 focus:ring-blue-600"
+                  />
+                  {sourceSearch && (
+                    <button
+                      type="button"
+                      onClick={() => setSourceSearch('')}
+                      title="Clear search"
+                      className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+                <span className="text-[10px] font-mono-num text-slate-500 whitespace-nowrap shrink-0">
+                  {sourceMode === 'demand'
+                    ? `${filteredDemandSummaries.length}/${demandSummaries.length}`
+                    : `${filteredVehicleOptions.length}/${vehicleOptions.length}T`}
+                </span>
+              </div>
+
+              {sourceMode === 'manual' && sourceSearch.trim() && (
+                <div className="space-y-1">
+                  {filteredVehicleOptions.length > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {filteredVehicleOptions.slice(0, 6).map((v) => (
+                        <button
+                          key={v.entryKey}
+                          type="button"
+                          onClick={() => {
+                            setSourceMode('vehicle');
+                            loadFromVehicleEntryKey(v.entryKey);
+                          }}
+                          className="px-1.5 py-0.5 text-[10px] font-mono-num rounded border bg-blue-50 text-blue-950 border-blue-200 hover:bg-blue-100 transition-colors"
+                        >
+                          {v.displayVehicleNo}
+                          {v.tripTotal > 1 ? ` · T${v.tripIndex}/${v.tripTotal}` : ''} ({v.totalBags}b
+                          {v.freightAmt > 0
+                            ? ` · ₹${v.freightAmt.toLocaleString('en-IN')}`
+                            : v.freightHint
+                            ? ` · ${v.freightHint}`
+                            : ''}
+                          )
+                        </button>
+                      ))}
+                    </div>
+                  ) : filteredDemandSummaries.length > 0 ? (
+                    <div className="flex flex-wrap gap-1">
+                      {filteredDemandSummaries.slice(0, 6).map((d) => (
+                        <button
+                          key={d.demandId}
+                          type="button"
+                          onClick={() => {
+                            setSourceMode('demand');
+                            loadFromDemandId(d.demandId);
+                          }}
+                          className="px-1.5 py-0.5 text-[10px] font-mono-num rounded border bg-slate-50 text-slate-800 border-slate-200 hover:bg-blue-50 transition-colors"
+                        >
+                          {d.vehicleNo} · {d.colorCode} ({d.totalQty}b)
+                        </button>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="text-[10px] text-slate-500">
+                      Koi matching Gaadi ya Demand nahi mili.
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             {sourceMode === 'demand' && (
-              <div className="flex items-center gap-1.5">
-                <select
-                  value={selectedDemandId}
-                  onChange={(e) => loadFromDemandId(e.target.value)}
-                  className="flex-1 min-w-0 px-2 py-1.5 text-[11px] font-medium border border-slate-300 rounded bg-white text-slate-900"
-                >
-                  <option value="">-- Choose Saved Demand --</option>
-                  {demandSummaries.map((d) => (
-                    <option key={d.demandId} value={d.demandId}>
-                      {d.colorCode} · {d.vehicleNo} ({d.totalQty} bags)
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <select
+                    value={selectedDemandId}
+                    onChange={(e) => loadFromDemandId(e.target.value)}
+                    className="flex-1 min-w-0 px-2 py-1.5 text-[11px] font-medium border border-slate-300 rounded bg-white text-slate-900"
+                  >
+                    <option value="">
+                      -- Choose Demand ({filteredDemandSummaries.length}) --
                     </option>
-                  ))}
-                </select>
-                {currentMatrix && !currentMatrix.isMultiDemand && (
-                  <button
-                    type="button"
-                    onClick={() => loadFromDemandId(currentMatrix.demandId)}
-                    title={`Load Active Demand (${currentMatrix.colorCode})`}
-                    className="px-2 py-1.5 text-[10px] font-semibold bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100 rounded whitespace-nowrap shrink-0"
-                  >
-                    Active
-                  </button>
-                )}
-                {selectedDemandId && (
-                  <button
-                    type="button"
-                    onClick={() => loadFromDemandId(selectedDemandId)}
-                    title="Reload from Demand"
-                    className="p-1.5 text-slate-600 hover:bg-slate-100 border border-slate-200 rounded shrink-0"
-                  >
-                    <RefreshCw className="w-3 h-3" />
-                  </button>
+                    {filteredDemandSummaries.map((d) => {
+                      const m = getDemandMetaEntry(demandMeta, d.demandId);
+                      const fAmt = Number(m?.freightAmount) || 0;
+                      return (
+                        <option key={d.demandId} value={d.demandId}>
+                          {d.colorCode} · {d.vehicleNo} ({d.totalQty}b
+                          {fAmt > 0 ? ` · ₹${fAmt.toLocaleString('en-IN')}` : ''})
+                        </option>
+                      );
+                    })}
+                  </select>
+                  {currentMatrix && !currentMatrix.isMultiDemand && (
+                    <button
+                      type="button"
+                      onClick={() => loadFromDemandId(currentMatrix.demandId)}
+                      title={`Load Active Demand (${currentMatrix.colorCode})`}
+                      className="px-2 py-1.5 text-[10px] font-semibold bg-blue-50 text-blue-800 border border-blue-200 hover:bg-blue-100 rounded whitespace-nowrap shrink-0"
+                    >
+                      Active
+                    </button>
+                  )}
+                  {selectedDemandId && (
+                    <button
+                      type="button"
+                      onClick={() => loadFromDemandId(selectedDemandId)}
+                      title="Reload from Demand"
+                      className="p-1.5 text-slate-600 hover:bg-slate-100 border border-slate-200 rounded shrink-0"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+                {sourceSearch.trim() && filteredDemandSummaries.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {filteredDemandSummaries.slice(0, 6).map((d) => (
+                      <button
+                        key={d.demandId}
+                        type="button"
+                        onClick={() => loadFromDemandId(d.demandId)}
+                        className={`px-1.5 py-0.5 text-[10px] font-mono-num rounded border transition-colors ${
+                          selectedDemandId === d.demandId
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-blue-50 hover:border-blue-300'
+                        }`}
+                      >
+                        {d.vehicleNo} · {d.colorCode} ({d.totalQty}b)
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
             )}
 
             {sourceMode === 'vehicle' && (
-              <div className="flex items-center gap-1.5">
-                <Truck className="w-3.5 h-3.5 text-slate-500 shrink-0" />
-                <select
-                  value={selectedVehicleNo}
-                  onChange={(e) => loadFromVehicleNo(e.target.value)}
-                  className="flex-1 min-w-0 px-2 py-1.5 text-[11px] font-mono-num font-semibold border border-slate-300 rounded bg-white text-slate-900"
-                >
-                  <option value="">-- Choose Vehicle No --</option>
-                  {vehicleOptions.map((v) => (
-                    <option key={v.vehicleNo} value={v.vehicleNo}>
-                      {v.vehicleNo} · {v.demandCount}d ({v.totalBags} bags
-                      {v.capacityMt > 0 ? ` / ${v.capacityMt}MT` : ''})
-                    </option>
-                  ))}
-                </select>
-                {selectedVehicleNo && (
-                  <button
-                    type="button"
-                    onClick={() => loadFromVehicleNo(selectedVehicleNo)}
-                    title="Reload Vehicle Totals"
-                    className="p-1.5 text-slate-600 hover:bg-slate-100 border border-slate-200 rounded shrink-0"
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-1.5">
+                  <Truck className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+                  <select
+                    value={selectedVehicleEntryKey}
+                    onChange={(e) => loadFromVehicleEntryKey(e.target.value)}
+                    className="flex-1 min-w-0 px-2 py-1.5 text-[11px] font-mono-num font-semibold border border-slate-300 rounded bg-white text-slate-900"
                   >
-                    <RefreshCw className="w-3 h-3" />
-                  </button>
+                    <option value="">
+                      -- Choose Vehicle / Trip ({filteredVehicleOptions.length}) --
+                    </option>
+                    {filteredVehicleOptions.map((v) => (
+                      <option key={v.entryKey} value={v.entryKey}>
+                        {v.displayVehicleNo}
+                        {v.tripTotal > 1 ? ` · Trip ${v.tripIndex}/${v.tripTotal}` : ''} · {v.colorCode}
+                        {v.transporterName ? ` · ${v.transporterName}` : ''} ({v.totalBags}b
+                        {v.capacityMt > 0 ? `/${v.capacityMt}MT` : ''}
+                        {v.freightAmt > 0
+                          ? ` · ₹${v.freightAmt.toLocaleString('en-IN')}`
+                          : v.freightHint
+                          ? ` · ${v.freightHint}`
+                          : ''}
+                        )
+                      </option>
+                    ))}
+                  </select>
+                  {selectedVehicleEntryKey && (
+                    <button
+                      type="button"
+                      onClick={() => loadFromVehicleEntryKey(selectedVehicleEntryKey)}
+                      title="Reload Trip Totals"
+                      className="p-1.5 text-slate-600 hover:bg-slate-100 border border-slate-200 rounded shrink-0"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+                {sourceSearch.trim() && filteredVehicleOptions.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {filteredVehicleOptions.slice(0, 6).map((v) => (
+                      <button
+                        key={v.entryKey}
+                        type="button"
+                        onClick={() => loadFromVehicleEntryKey(v.entryKey)}
+                        className={`px-1.5 py-0.5 text-[10px] font-mono-num rounded border transition-colors ${
+                          selectedVehicleEntryKey === v.entryKey
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-slate-50 text-slate-800 border-slate-200 hover:bg-blue-50 hover:border-blue-300'
+                        }`}
+                      >
+                        {v.displayVehicleNo}
+                        {v.tripTotal > 1 ? ` · T${v.tripIndex}/${v.tripTotal}` : ''} ({v.totalBags}b
+                        {v.freightAmt > 0 ? ` · ₹${v.freightAmt.toLocaleString('en-IN')}` : ''})
+                      </button>
+                    ))}
+                  </div>
                 )}
               </div>
             )}

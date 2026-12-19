@@ -98,7 +98,7 @@ self.addEventListener('activate', (event) => {
           skipWaiting: true,
           maximumFileSizeToCacheInBytes: 12 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
-          globIgnores: ['**/gaadidispatch-offline.html'],
+          globIgnores: ['**/gaadidispatch-offline.html', '**/assets/aistudio/**'],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,

@@ -1,4 +1,4 @@
-import React, { useDeferredValue, useEffect, useMemo, useState } from 'react';
+import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   BarChart3,
@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardCheck,
+  ClipboardPaste,
   Clock,
   Copy,
   DatabaseBackup,
@@ -15,9 +16,11 @@ import {
   Eye,
   FileSpreadsheet,
   FileText,
+  GitMerge,
   Keyboard,
   Layers,
   Lock,
+  MessageSquareText,
   MinusCircle,
   Pencil,
   Plus,
@@ -28,11 +31,13 @@ import {
   Sparkles,
   Trash2,
   Truck,
+  Undo2,
   Unlock,
   Upload,
   X,
 } from 'lucide-react';
 import {
+  ArchiveBackupSnapshot,
   ArchiveRecord,
   BulkObdPairMatch,
   CleanedOrderRow,
@@ -47,14 +52,18 @@ import {
   RemainingBalanceRow,
   SapPunchLine,
   ShortNameAliases,
+  ToastNotice,
   VehicleSummaryRow,
   WorkspaceBrandingConfig,
+  WorkspaceOpsConfig,
 } from '../types/demand';
+import { PendingOrderSummaryPanel } from './PendingOrderSummaryPanel';
 import { copyTextToClipboard, uniqueNonEmpty } from '../utils/clipboard';
 import { getDemandColorTheme } from '../utils/colorEngine';
 import {
   buildArchiveBatchBreakdown,
   buildDemandMatrixFromArchiveIds,
+  buildSapPunchList,
   buildSapVl01nGridText,
   buildSapVl01nVbsScript,
   computeOrderAgeDays,
@@ -76,6 +85,8 @@ import {
 } from '../utils/dispatchExtras';
 import {
   buildDailyPlanVsBillingReport,
+  buildPartyDispatchWhatsAppText,
+  buildWhatsAppShareUrl,
   computeSapCollectiveClusters,
   DAILY_VARIANCE_REASON_PRESETS,
 } from '../utils/opsEngine';
@@ -98,6 +109,8 @@ import { CopyableValue, QuickCopyButton } from './CopyableValue';
 interface SapPunchViewProps {
   lines: SapPunchLine[];
   currentMatrix: DemandMatrixData | null;
+  archive?: ArchiveRecord[];
+  cleanedData?: CleanedOrderRow[];
   materialSlocs?: Record<string, string>;
   onOpenBulkObdModal?: () => void;
   onOpenSapBillingReconciler?: () => void;
@@ -108,6 +121,8 @@ interface SapPunchViewProps {
 export const SapPunchView: React.FC<SapPunchViewProps> = ({
   lines,
   currentMatrix,
+  archive = [],
+  cleanedData = [],
   materialSlocs = {},
   onOpenBulkObdModal,
   onOpenSapBillingReconciler,
@@ -116,11 +131,124 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
 }) => {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
+  const [selectedDemandId, setSelectedDemandId] = useState<string>('');
   const [copiedMode, setCopiedMode] = useState<'none' | 'so' | 'mat' | 'sap_tsv' | 'vl01n' | 'full'>('none');
   const [groupBySloc, setGroupBySloc] = useState(false);
   const [stepperActive, setStepperActive] = useState(false);
   const [cursorIdx, setCursorIdx] = useState(0);
   const { copiedSos, markCopied, markManyCopied, resetCopied } = useCopiedSalesOrders();
+
+  useEffect(() => {
+    setSelectedDemandId('');
+  }, [currentMatrix?.demandId]);
+
+  const demandChoices = useMemo(() => {
+    const byId = new Map<
+      string,
+      {
+        demandId: string;
+        colorCode: string;
+        vehicleNo: string;
+        totalBags: number;
+        soSet: Set<string>;
+        punchedCount: number;
+        lineCount: number;
+      }
+    >();
+    const order: string[] = [];
+    for (const rec of archive) {
+      const did = (rec.demandId || '').trim();
+      if (!did) continue;
+      let e = byId.get(did);
+      if (!e) {
+        e = {
+          demandId: did,
+          colorCode: (rec.colorCode || '').trim().toUpperCase(),
+          vehicleNo: (rec.vehicleNo || '').trim().toUpperCase(),
+          totalBags: 0,
+          soSet: new Set<string>(),
+          punchedCount: 0,
+          lineCount: 0,
+        };
+        byId.set(did, e);
+        order.push(did);
+      }
+      e.totalBags += Number(rec.qty) || 0;
+      e.lineCount += 1;
+      const sk = normalizeSalesOrderKey(rec.salesOrder);
+      if (sk) e.soSet.add(sk);
+      if ((rec.sapObdNo || '').trim() || /SAP\s*PUNCHED|BILLED/i.test(rec.status || '')) {
+        e.punchedCount += 1;
+      }
+    }
+    const curId = currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId.trim() : '';
+    const list = order.map((did) => {
+      const e = byId.get(did)!;
+      return {
+        demandId: did,
+        colorCode: e.colorCode || '—',
+        vehicleNo: e.vehicleNo || '—',
+        totalBags: Math.round(e.totalBags * 100) / 100,
+        soCount: e.soSet.size,
+        obdTag: e.punchedCount === 0 ? 'Open' : e.punchedCount >= e.lineCount ? '✓ OBD' : 'Partial',
+        isCurrent: Boolean(curId && curId.toUpperCase() === did.toUpperCase()),
+      };
+    });
+    if (curId && !byId.has(curId)) {
+      list.push({
+        demandId: curId,
+        colorCode: (currentMatrix!.colorCode || 'DRAFT').trim().toUpperCase(),
+        vehicleNo: (currentMatrix!.vehicleNo || '—').trim().toUpperCase(),
+        totalBags: lines.reduce((s, l) => s + l.dispatchQty, 0),
+        soCount: new Set(lines.map((l) => normalizeSalesOrderKey(l.salesOrder)).filter(Boolean)).size,
+        obdTag: 'Draft',
+        isCurrent: true,
+      });
+    }
+    return list;
+  }, [archive, currentMatrix, lines]);
+
+  const effectiveDemandId = useMemo(() => {
+    if (selectedDemandId && demandChoices.some((d) => d.demandId === selectedDemandId)) {
+      return selectedDemandId;
+    }
+    if (currentMatrix && !currentMatrix.isMultiDemand && currentMatrix.demandId) {
+      return currentMatrix.demandId;
+    }
+    return '';
+  }, [selectedDemandId, demandChoices, currentMatrix]);
+
+  const activeDemandIdx = useMemo(
+    () => demandChoices.findIndex((d) => d.demandId === effectiveDemandId),
+    [demandChoices, effectiveDemandId]
+  );
+
+  const isViewingDifferentDemand = Boolean(
+    effectiveDemandId &&
+      currentMatrix &&
+      !currentMatrix.isMultiDemand &&
+      currentMatrix.demandId &&
+      effectiveDemandId.toUpperCase() !== currentMatrix.demandId.toUpperCase()
+  );
+
+  const effectiveMatrix = useMemo(() => {
+    if (!selectedDemandId) return currentMatrix;
+    if (
+      currentMatrix &&
+      !currentMatrix.isMultiDemand &&
+      currentMatrix.demandId.toUpperCase() === selectedDemandId.toUpperCase()
+    ) {
+      return currentMatrix;
+    }
+    const rebuilt = buildDemandMatrixFromArchiveIds(archive, [selectedDemandId]);
+    if (!rebuilt) return currentMatrix;
+    return enrichMatrixOrderMetadata(rebuilt, cleanedData, archive);
+  }, [selectedDemandId, currentMatrix, archive, cleanedData]);
+
+  const effectiveLines = useMemo(() => {
+    if (!selectedDemandId) return lines;
+    return buildSapPunchList(effectiveMatrix);
+  }, [selectedDemandId, lines, effectiveMatrix]);
 
   const getLineSloc = (materialCode: string) =>
     materialSlocs[materialCode.trim().toUpperCase()] ||
@@ -130,8 +258,8 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
   const filtered = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
     const base = !q
-      ? lines
-      : lines.filter(
+      ? effectiveLines
+      : effectiveLines.filter(
           (l) =>
             l.vehicleNo.toLowerCase().includes(q) ||
             l.drCode.toLowerCase().includes(q) ||
@@ -158,7 +286,7 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
       if (sa !== sb) return sa.localeCompare(sb);
       return a.salesOrder.localeCompare(b.salesOrder);
     });
-  }, [lines, deferredSearch, groupBySloc, materialSlocs]);
+  }, [effectiveLines, deferredSearch, groupBySloc, materialSlocs]);
 
   const collectiveClusters = useMemo(
     () => computeSapCollectiveClusters(filtered),
@@ -272,8 +400,8 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
   };
 
   const handleCopyVl01nGrid = () => {
-    const text = currentMatrix
-      ? buildSapVl01nGridText(currentMatrix, materialSlocs)
+    const text = effectiveMatrix
+      ? buildSapVl01nGridText(effectiveMatrix, materialSlocs)
       : filtered
           .map((l) => [l.salesOrder, l.materialCode, l.dispatchQty, getLineSloc(l.materialCode)].join('\t'))
           .join('\n');
@@ -281,13 +409,13 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
   };
 
   const handleDownloadSapVbs = () => {
-    if (!currentMatrix) return;
-    const script = buildSapVl01nVbsScript(currentMatrix, materialSlocs);
+    if (!effectiveMatrix) return;
+    const script = buildSapVl01nVbsScript(effectiveMatrix, materialSlocs);
     const blob = new Blob([script], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${currentMatrix.demandId}_${currentMatrix.vehicleNo || 'TRUCK'}_SAP_VL01N.vbs`;
+    a.download = `${effectiveMatrix.demandId}_${effectiveMatrix.vehicleNo || 'TRUCK'}_SAP_VL01N.vbs`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -334,38 +462,111 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
     void copyTextWithMode(`${header}\n${body}`, 'full', 'SAP Punch Table (TSV)');
   };
 
-  if (lines.length === 0) {
+  if (effectiveLines.length === 0) {
     return (
-      <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
-        <h2 className="text-lg font-semibold text-slate-900">No SAP Punch Lines Yet</h2>
-        <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto">
-          Generate or preview a demand first, then run SAP Punch List to flatten the demand matrix
-          into row-wise SAP OBD entry lines.
-        </p>
-        <button
-          type="button"
-          onClick={onGoToDemandView}
-          className="mt-5 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
-        >
-          Open Demand View
-        </button>
+      <div className="bg-white border border-slate-200 rounded-lg p-12 text-center space-y-4">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900">No SAP Punch Lines Yet</h2>
+          <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto">
+            Generate or preview a demand first, ya neeche se kisi purani demand ko select karke uska Sales Order copy karein.
+          </p>
+        </div>
+        {demandChoices.length > 0 && (
+          <div className="inline-flex flex-wrap items-center justify-center gap-2 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2">
+            <select
+              value={selectedDemandId}
+              onChange={(e) => setSelectedDemandId(e.target.value)}
+              className="px-2.5 py-1.5 text-xs font-mono-num font-semibold border border-slate-300 rounded bg-white text-slate-900"
+            >
+              <option value="">-- Demand Select Karein ({demandChoices.length}) --</option>
+              {demandChoices.map((d) => (
+                <option key={d.demandId} value={d.demandId}>
+                  {d.colorCode} · {d.vehicleNo} · {d.totalBags} bags ({d.soCount} SO · {d.obdTag})
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+        <div>
+          <button
+            type="button"
+            onClick={onGoToDemandView}
+            className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
+          >
+            Open Demand View
+          </button>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
-      <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-base font-semibold text-slate-900">OBD Punch Sheet (SAP Ready)</h1>
-          <p className="text-xs text-slate-500 mt-0.5">
-            {currentMatrix
-              ? `Source: ${currentMatrix.demandId} · Vehicle ${currentMatrix.vehicleNo} · ${lines.length} punch lines · ${uniqueSalesOrders.length} unique SOs`
-              : `${lines.length} punch lines · ${uniqueSalesOrders.length} unique SOs ready for SAP`}
-          </p>
-        </div>
+      <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-3 space-y-2.5">
+        {demandChoices.length > 1 && (
+          <div className="flex flex-wrap items-center gap-2 pb-2 border-b border-slate-200 text-xs">
+            <span className="font-semibold text-slate-700">Demand Switcher:</span>
+            <button
+              type="button"
+              onClick={() => {
+                const cur = activeDemandIdx >= 0 ? activeDemandIdx : 0;
+                const prevIdx = (cur - 1 + demandChoices.length) % demandChoices.length;
+                setSelectedDemandId(demandChoices[prevIdx].demandId);
+              }}
+              className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold"
+            >
+              <ChevronLeft className="w-3.5 h-3.5" />
+              <span>Pichla</span>
+            </button>
+            <select
+              value={effectiveDemandId}
+              onChange={(e) => setSelectedDemandId(e.target.value)}
+              className="px-2.5 py-1 rounded border border-slate-300 bg-white font-mono-num font-semibold text-slate-900 max-w-xs"
+            >
+              {demandChoices.map((d) => (
+                <option key={d.demandId} value={d.demandId}>
+                  {d.isCurrent ? '★ ' : ''}
+                  {d.colorCode} · {d.vehicleNo} · {d.totalBags}b ({d.soCount} SO · {d.obdTag})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              onClick={() => {
+                const cur = activeDemandIdx >= 0 ? activeDemandIdx : 0;
+                const nextIdx = (cur + 1) % demandChoices.length;
+                setSelectedDemandId(demandChoices[nextIdx].demandId);
+              }}
+              className="inline-flex items-center gap-0.5 px-2 py-1 rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold"
+            >
+              <span>Agla</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </button>
+            <span className="font-mono-num text-[11px] text-slate-500">
+              ({activeDemandIdx >= 0 ? activeDemandIdx + 1 : 1}/{demandChoices.length})
+            </span>
+            {isViewingDifferentDemand && (
+              <button
+                type="button"
+                onClick={() => setSelectedDemandId('')}
+                className="px-2 py-1 rounded bg-blue-50 border border-blue-300 text-blue-800 hover:bg-blue-100 font-semibold text-[11px]"
+              >
+                ↩ Current Demand
+              </button>
+            )}
+          </div>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h1 className="text-base font-semibold text-slate-900">OBD Punch Sheet (SAP Ready)</h1>
+            <p className="text-xs text-slate-500 mt-0.5">
+              {effectiveMatrix
+                ? `Source: ${effectiveMatrix.demandId} (${effectiveMatrix.colorCode}) · Vehicle ${effectiveMatrix.vehicleNo} · ${effectiveLines.length} punch lines · ${uniqueSalesOrders.length} unique SOs`
+                : `${effectiveLines.length} punch lines · ${uniqueSalesOrders.length} unique SOs ready for SAP`}
+            </p>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
@@ -548,6 +749,7 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
               Ctrl+Alt+E
             </kbd>
           </button>
+          </div>
         </div>
       </div>
 
@@ -809,16 +1011,32 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
    ========================================================= */
 interface DemandArchiveViewProps {
   archive: ArchiveRecord[];
+  backups?: ArchiveBackupSnapshot[];
+  inspectBackupId?: string | null;
+  onChangeInspectBackupId?: (id: string | null) => void;
+  ephemeralPeekBackup?: ArchiveBackupSnapshot | null;
+  onClearEphemeralPeek?: () => void;
+  onInspectBackupFileReadOnly?: (file: File) => void;
+  onReturnToLivePlanning?: () => void;
+  onLoadDateForEditing?: (dateIso: string, records: ArchiveRecord[], label?: string) => void;
   cleanedData?: CleanedOrderRow[];
   demandMeta?: Record<string, DemandLogisticsMeta>;
   branding?: WorkspaceBrandingConfig;
   shortNameAliases?: ShortNameAliases;
   pendingBatches?: PendingUploadBatch[];
   defaultBagWeightKg?: number;
+  hasLastSapReco?: boolean;
+  lastSapRecoMismatches?: number;
   onLoadDemand: (demandId: string) => void;
   onMarkObdForId: (demandId: string) => void;
   onBulkMarkObd?: (demandIds: string[], obdNo: string) => void;
   onBulkApplyObdPairs?: (pairs: BulkObdPairMatch[]) => void;
+  onMergeDemands?: (
+    demandIds: string[],
+    opts?: { openAfter?: boolean; preferredMasterDemandId?: string }
+  ) => void;
+  latestUndoSnapshot?: { id: string; label: string; detail: string } | null;
+  onUndoSnapshot?: (snapId: string) => void;
   onReassignHoldVehicle?: (demandId: string, newVehicleNo: string) => void;
   onOpenBulkObdModal?: () => void;
   onOpenSapBillingReconciler?: () => void;
@@ -842,16 +1060,29 @@ const toLocalYmd = (isoOrStr: string): string => {
 
 export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
   archive,
+  backups = [],
+  inspectBackupId = null,
+  onChangeInspectBackupId,
+  ephemeralPeekBackup = null,
+  onClearEphemeralPeek,
+  onInspectBackupFileReadOnly,
+  onReturnToLivePlanning,
+  onLoadDateForEditing,
   cleanedData = [],
   demandMeta = {},
   branding,
   shortNameAliases,
   pendingBatches = [],
   defaultBagWeightKg = 50,
+  hasLastSapReco = false,
+  lastSapRecoMismatches = 0,
   onLoadDemand,
   onMarkObdForId,
   onBulkMarkObd,
   onBulkApplyObdPairs,
+  onMergeDemands,
+  latestUndoSnapshot = null,
+  onUndoSnapshot,
   onReassignHoldVehicle,
   onOpenBulkObdModal,
   onOpenSapBillingReconciler,
@@ -861,10 +1092,108 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
   onGoToQuickInput,
   onToast,
 }) => {
+  const [localInspectId, setLocalInspectId] = useState<string | null>(null);
+  const readOnlyFileInputRef = useRef<HTMLInputElement | null>(null);
+  const effectiveInspectId = onChangeInspectBackupId ? inspectBackupId : localInspectId;
+  const setInspectId = (id: string | null) => {
+    if (onChangeInspectBackupId) onChangeInspectBackupId(id);
+    else setLocalInspectId(id);
+  };
+
+  const DATE_PEEK_PREFIX = 'date_peek::';
+
+  const dateSnapshotIndex = useMemo(() => {
+    const map = new Map<string, { dateIso: string; records: ArchiveRecord[]; demandCount: number }>();
+    const perDateSeenDemands = new Map<string, Set<string>>();
+    const sources: ArchiveRecord[][] = [
+      ...(ephemeralPeekBackup ? [ephemeralPeekBackup.records] : []),
+      ...backups.map((b) => b.records),
+      ...(archive.length > 0 ? [archive] : []),
+    ];
+    for (const recList of sources) {
+      const byDateDemand = new Map<string, Map<string, ArchiveRecord[]>>();
+      for (const rec of recList) {
+        const dIso = normalizeDateIso(rec.dateTime);
+        const did = (rec.demandId || '').trim().toUpperCase();
+        if (!dIso || !did) continue;
+        let dMap = byDateDemand.get(dIso);
+        if (!dMap) {
+          dMap = new Map();
+          byDateDemand.set(dIso, dMap);
+        }
+        const arr = dMap.get(did) || [];
+        arr.push(rec);
+        dMap.set(did, arr);
+      }
+      for (const [dIso, dMap] of byDateDemand.entries()) {
+        let seen = perDateSeenDemands.get(dIso);
+        if (!seen) {
+          seen = new Set<string>();
+          perDateSeenDemands.set(dIso, seen);
+        }
+        const bucket = map.get(dIso) || { dateIso: dIso, records: [], demandCount: 0 };
+        for (const [did, recs] of dMap.entries()) {
+          if (seen.has(did)) continue;
+          seen.add(did);
+          bucket.records.push(...recs);
+          bucket.demandCount += 1;
+        }
+        map.set(dIso, bucket);
+      }
+    }
+    return map;
+  }, [ephemeralPeekBackup, backups, archive]);
+
+  const availableBackupDates = useMemo(
+    () =>
+      Array.from(dateSnapshotIndex.values()).sort((a, b) =>
+        b.dateIso.localeCompare(a.dateIso)
+      ),
+    [dateSnapshotIndex]
+  );
+
+  const pickedCalendarDate = useMemo(
+    () =>
+      effectiveInspectId && effectiveInspectId.startsWith(DATE_PEEK_PREFIX)
+        ? effectiveInspectId.slice(DATE_PEEK_PREFIX.length)
+        : '',
+    [effectiveInspectId]
+  );
+
+  const activePeekBackup = useMemo<ArchiveBackupSnapshot | null>(() => {
+    if (!effectiveInspectId) return null;
+    if (ephemeralPeekBackup && effectiveInspectId === ephemeralPeekBackup.id) {
+      return ephemeralPeekBackup;
+    }
+    if (effectiveInspectId.startsWith(DATE_PEEK_PREFIX)) {
+      const targetIso = effectiveInspectId.slice(DATE_PEEK_PREFIX.length);
+      const hit = dateSnapshotIndex.get(targetIso);
+      const records = hit ? hit.records : [];
+      return {
+        id: effectiveInspectId,
+        name: `Date Peek · ${formatDisplayDate(targetIso)}`,
+        createdAt: `${targetIso}T00:00:00`,
+        recordCount: records.length,
+        demandCount: hit ? hit.demandCount : 0,
+        records,
+      };
+    }
+    return backups.find((b) => b.id === effectiveInspectId) || null;
+  }, [effectiveInspectId, ephemeralPeekBackup, dateSnapshotIndex, backups]);
+
+  const isPeekMode = Boolean(activePeekBackup);
+  const effectiveArchive = activePeekBackup ? activePeekBackup.records : archive;
+  const liveDemandCount = useMemo(
+    () => new Set(archive.map((r) => r.demandId.trim().toUpperCase()).filter(Boolean)).size,
+    [archive]
+  );
+
+  const [peekMatrixDemandId, setPeekMatrixDemandId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [viewMode, setViewMode] = useState<'demands' | 'lines' | 'calendar'>('demands');
   const [selectedBatchFilter, setSelectedBatchFilter] = useState<string>('ALL');
+  const [selectedDateFilter, setSelectedDateFilter] = useState<string>('ALL');
   const [selectedDemandIds, setSelectedDemandIds] = useState<Set<string>>(() => new Set());
   const [bulkObdNo, setBulkObdNo] = useState('');
   const [showBulkPairModal, setShowBulkPairModal] = useState(false);
@@ -880,9 +1209,40 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
   });
   const [selectedCalendarDay, setSelectedCalendarDay] = useState<string | null>(null);
 
+  useEffect(() => {
+    setSelectedDemandIds(new Set());
+    setSelectedDateFilter('ALL');
+    setSelectedBatchFilter('ALL');
+    setPeekMatrixDemandId(null);
+    setLinesPage(1);
+  }, [effectiveInspectId]);
+
+  const peekMatrix = useMemo(() => {
+    if (!isPeekMode || !peekMatrixDemandId) return null;
+    return buildDemandMatrixFromArchiveIds(effectiveArchive, [peekMatrixDemandId]);
+  }, [isPeekMode, peekMatrixDemandId, effectiveArchive]);
+
+  const peekMatrixTotals = useMemo(() => {
+    const rowTotals: Record<string, number> = {};
+    const columnTotals: Record<string, number> = {};
+    let grandTotal = 0;
+    if (!peekMatrix) return { rowTotals, columnTotals, grandTotal };
+    for (const row of peekMatrix.rows) {
+      let rSum = 0;
+      for (const p of peekMatrix.products) {
+        const q = Number(row.quantities[p.key]) || 0;
+        rSum += q;
+        columnTotals[p.key] = (columnTotals[p.key] || 0) + q;
+      }
+      rowTotals[row.orderKey] = rSum;
+      grandTotal += rSum;
+    }
+    return { rowTotals, columnTotals, grandTotal };
+  }, [peekMatrix]);
+
   const bulkPairPreview = useMemo(
-    () => (showBulkPairModal ? parseBulkObdPairLines(bulkPairText, archive) : []),
-    [showBulkPairModal, bulkPairText, archive]
+    () => (showBulkPairModal && !isPeekMode ? parseBulkObdPairLines(bulkPairText, archive) : []),
+    [showBulkPairModal, isPeekMode, bulkPairText, archive]
   );
 
   const handleDownloadSelectedBatchPdf = async (kind: 'a4' | 'thermal') => {
@@ -899,9 +1259,9 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
     try {
       const matrices: DemandMatrixData[] = [];
       for (const did of targetIds) {
-        const raw = buildDemandMatrixFromArchiveIds(archive, [did]);
+        const raw = buildDemandMatrixFromArchiveIds(effectiveArchive, [did]);
         if (!raw) continue;
-        matrices.push(enrichMatrixOrderMetadata(raw, cleanedData, archive));
+        matrices.push(enrichMatrixOrderMetadata(raw, cleanedData, effectiveArchive));
       }
       if (matrices.length === 0) {
         onToast?.('warning', 'Nothing to Export', 'Selected demands ka matrix data nahi mila.');
@@ -910,7 +1270,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
       if (kind === 'a4') {
         await exportBatchDemandsPdf({
           matrices,
-          archive,
+          archive: effectiveArchive,
           demandMeta,
           defaultBagWeightKg,
           branding,
@@ -919,7 +1279,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
       } else {
         await exportBatchThermalSlipsPdf({
           matrices,
-          archive,
+          archive: effectiveArchive,
           demandMeta,
           defaultBagWeightKg,
           branding,
@@ -939,8 +1299,18 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
   };
 
   const batchBreakdown = useMemo(
-    () => buildArchiveBatchBreakdown(archive, pendingBatches, defaultBagWeightKg),
-    [archive, pendingBatches, defaultBagWeightKg]
+    () =>
+      isPeekMode
+        ? {
+            items: [],
+            totalDemandsCount: 0,
+            totalArchivedBags: 0,
+            totalArchivedMt: 0,
+            totalPunchedBags: 0,
+            totalUnpunchedBags: 0,
+          }
+        : buildArchiveBatchBreakdown(effectiveArchive, pendingBatches, defaultBagWeightKg),
+    [isPeekMode, effectiveArchive, pendingBatches, defaultBagWeightKg]
   );
 
   useEffect(() => {
@@ -954,9 +1324,49 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
 
   useEffect(() => {
     setLinesPage(1);
-  }, [deferredSearch, viewMode, selectedBatchFilter]);
+  }, [deferredSearch, viewMode, selectedBatchFilter, selectedDateFilter]);
 
-  const demandSummaries = useMemo(() => getDistinctDemandSummaries(archive), [archive]);
+  const demandSummaries = useMemo(() => getDistinctDemandSummaries(effectiveArchive), [effectiveArchive]);
+
+  const dateBreakdownChips = useMemo(() => {
+    const todayIso = localDateIso();
+    const map = new Map<string, { dateIso: string; demandsCount: number; bags: number }>();
+    for (const d of demandSummaries) {
+      const iso = normalizeDateIso(d.dateTime) || 'UNDATED';
+      const entry = map.get(iso) || { dateIso: iso, demandsCount: 0, bags: 0 };
+      entry.demandsCount += 1;
+      entry.bags += Number(d.totalQty) || 0;
+      map.set(iso, entry);
+    }
+    return Array.from(map.values())
+      .sort((a, b) => {
+        if (a.dateIso === todayIso) return -1;
+        if (b.dateIso === todayIso) return 1;
+        return b.dateIso.localeCompare(a.dateIso);
+      })
+      .map((item) => ({
+        ...item,
+        label:
+          item.dateIso === todayIso
+            ? `Today (${formatDisplayDate(item.dateIso)})`
+            : item.dateIso === 'UNDATED'
+            ? 'Undated'
+            : item.dateIso > todayIso
+            ? `Kal / Next (${formatDisplayDate(item.dateIso)})`
+            : formatDisplayDate(item.dateIso),
+        isToday: item.dateIso === todayIso,
+        isFuture: item.dateIso !== 'UNDATED' && item.dateIso > todayIso,
+      }));
+  }, [demandSummaries]);
+
+  useEffect(() => {
+    if (
+      selectedDateFilter !== 'ALL' &&
+      !dateBreakdownChips.some((c) => c.dateIso === selectedDateFilter)
+    ) {
+      setSelectedDateFilter('ALL');
+    }
+  }, [dateBreakdownChips, selectedDateFilter]);
 
   useEffect(() => {
     const validSet = new Set(demandSummaries.map((d) => d.demandId));
@@ -976,6 +1386,10 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
           const itemBatch = (d.pendingBatchId || '').trim() || UNBATCHED_ARCHIVE_KEY;
           if (itemBatch !== selectedBatchFilter) return false;
         }
+        if (selectedDateFilter !== 'ALL') {
+          const itemDate = normalizeDateIso(d.dateTime) || 'UNDATED';
+          if (itemDate !== selectedDateFilter) return false;
+        }
         if (!q) return true;
         return (
           d.demandId.toLowerCase().includes(q) ||
@@ -989,14 +1403,18 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
           d.sapObdNo.toLowerCase().includes(q)
         );
       });
-  }, [demandSummaries, deferredSearch, selectedBatchFilter]);
+  }, [demandSummaries, deferredSearch, selectedBatchFilter, selectedDateFilter]);
 
   const filteredLines = useMemo(() => {
     const q = deferredSearch.trim().toLowerCase();
-    return archive.filter((r) => {
+    return effectiveArchive.filter((r) => {
       if (selectedBatchFilter !== 'ALL') {
         const recBatch = (r.pendingBatchId || '').trim() || UNBATCHED_ARCHIVE_KEY;
         if (recBatch !== selectedBatchFilter) return false;
+      }
+      if (selectedDateFilter !== 'ALL') {
+        const recDate = normalizeDateIso(r.dateTime) || 'UNDATED';
+        if (recDate !== selectedDateFilter) return false;
       }
       if (!q) return true;
       return (
@@ -1016,7 +1434,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
         r.sapObdNo.toLowerCase().includes(q)
       );
     });
-  }, [archive, deferredSearch, selectedBatchFilter]);
+  }, [effectiveArchive, deferredSearch, selectedBatchFilter, selectedDateFilter]);
 
   const ARCHIVE_PAGE_SIZE = 100;
   const totalLinesPages = Math.max(1, Math.ceil(filteredLines.length / ARCHIVE_PAGE_SIZE));
@@ -1038,6 +1456,80 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
   );
   const allVisibleSelected =
     visibleDemandIds.length > 0 && visibleDemandIds.every((id) => selectedDemandIds.has(id));
+
+  const sameVehicleMultiDemandGroups = useMemo(() => {
+    const byVehDate = new Map<
+      string,
+      {
+        key: string;
+        vehicleNo: string;
+        dateIso: string;
+        demands: typeof filteredSummaries;
+      }
+    >();
+    // filteredSummaries is reverse-chronological; iterate chronologically for predictable master order
+    for (const d of [...filteredSummaries].reverse()) {
+      const rawVeh = (d.vehicleNo || '').trim().toUpperCase();
+      if (
+        !rawVeh ||
+        isHoldPlaceholderVehicle(rawVeh) ||
+        rawVeh.startsWith('OBD-') ||
+        rawVeh.startsWith('SAP-') ||
+        rawVeh === 'UNASSIGNED'
+      ) {
+        continue;
+      }
+      const vehKey = rawVeh.replace(/[^A-Z0-9]/g, '');
+      if (!vehKey) continue;
+      const dateIso = normalizeDateIso(d.dateTime) || 'NODATE';
+      const bucketKey = `${vehKey}::${dateIso}`;
+      let grp = byVehDate.get(bucketKey);
+      if (!grp) {
+        grp = {
+          key: bucketKey,
+          vehicleNo: rawVeh,
+          dateIso,
+          demands: [],
+        };
+        byVehDate.set(bucketKey, grp);
+      }
+      grp.demands.push(d);
+    }
+
+    return Array.from(byVehDate.values())
+      .filter((g) => g.demands.length >= 2)
+      .map((g) => {
+        const totalBags = g.demands.reduce((s, d) => s + (Number(d.totalQty) || 0), 0);
+        const obdList = Array.from(
+          new Set(
+            g.demands
+              .flatMap((d) =>
+                String(d.sapObdNo || '')
+                  .split(/[,;\s]+/)
+                  .map((s) => s.trim().toUpperCase())
+                  .filter(Boolean)
+              )
+          )
+        );
+        return {
+          ...g,
+          demandIds: g.demands.map((d) => d.demandId),
+          totalBags: Math.round(totalBags * 100) / 100,
+          obdList,
+        };
+      });
+  }, [filteredSummaries]);
+
+  const selectedDistinctVehCount = useMemo(() => {
+    if (selectedDemandIds.size < 2) return 0;
+    const set = new Set<string>();
+    for (const d of demandSummaries) {
+      if (!selectedDemandIds.has(d.demandId)) continue;
+      const clean = (d.vehicleNo || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (clean) set.add(clean);
+    }
+    return set.size;
+  }, [selectedDemandIds, demandSummaries]);
 
   const toggleSelectDemand = (id: string) => {
     setSelectedDemandIds((prev) => {
@@ -1065,7 +1557,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
     const bagKg = defaultBagWeightKg > 0 ? defaultBagWeightKg : 50;
     let bags = 0;
     let totalKg = 0;
-    for (const r of archive) {
+    for (const r of effectiveArchive) {
       if (selectedDemandIds.has(r.demandId)) {
         const q = Number(r.qty) || 0;
         bags += q;
@@ -1077,7 +1569,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
       bags,
       mt: totalKg / 1000,
     };
-  }, [selectedDemandIds, archive, defaultBagWeightKg]);
+  }, [selectedDemandIds, effectiveArchive, defaultBagWeightKg]);
 
   const calendarGroupedByDay = useMemo(() => {
     const map = new Map<
@@ -1134,32 +1626,276 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
     setBulkObdNo('');
   };
 
-  if (archive.length === 0) {
-    return (
-      <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
-        <h2 className="text-lg font-semibold text-slate-900">Demand Archive Is Empty</h2>
-        <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto">
-          Generated vehicle demands are automatically recorded here with unique never-repeating
-          colour codes and SAP OBD tracking.
-        </p>
+  const readOnlyFilePicker = onInspectBackupFileReadOnly ? (
+    <input
+      ref={readOnlyFileInputRef}
+      type="file"
+      accept=".xlsx,.xls,.xlsm,.csv,.json"
+      className="hidden"
+      onChange={(ev) => {
+        const file = ev.target.files?.[0];
+        ev.target.value = '';
+        if (file) onInspectBackupFileReadOnly(file);
+      }}
+    />
+  ) : null;
+
+  const renderAnyDateAndFilePeekControls = () => (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <label className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-indigo-200 bg-indigo-50/60 text-indigo-950 text-[11px] font-semibold">
+        <Calendar className="w-3 h-3 text-indigo-700 shrink-0" />
+        <span>Any Date:</span>
+        <input
+          type="date"
+          aria-label="Pick any date to inspect backup read-only"
+          value={pickedCalendarDate}
+          onChange={(e) => {
+            const val = e.target.value;
+            if (val) setInspectId(`${DATE_PEEK_PREFIX}${val}`);
+          }}
+          className="bg-white border border-indigo-200 rounded px-1.5 py-0.5 text-[11px] font-mono-num text-slate-900 focus:outline-none focus:ring-1 focus:ring-indigo-600"
+        />
+      </label>
+      {availableBackupDates.slice(0, 4).map((dt) => (
+        <button
+          key={dt.dateIso}
+          type="button"
+          onClick={() => setInspectId(`${DATE_PEEK_PREFIX}${dt.dateIso}`)}
+          title={`${formatDisplayDate(dt.dateIso)} ka backup data read-only dekhein (${dt.demandCount} demands)`}
+          className={`gd-chip-btn px-2 py-0.5 rounded border font-mono-num text-[11px] font-semibold whitespace-nowrap transition-colors ${
+            pickedCalendarDate === dt.dateIso
+              ? 'border-indigo-700 bg-indigo-700 text-white'
+              : 'border-indigo-200 bg-indigo-50/80 hover:bg-indigo-100 text-indigo-950'
+          }`}
+        >
+          {formatDisplayDate(dt.dateIso)} ({dt.demandCount}T)
+        </button>
+      ))}
+      {onInspectBackupFileReadOnly && (
         <button
           type="button"
-          onClick={onGoToQuickInput}
-          className="mt-5 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
+          onClick={() => readOnlyFileInputRef.current?.click()}
+          title="Apne PC/Phone se kisi bhi date ki backup .xlsx ya .json file bina live planning change kiye Read-Only load karein"
+          className="gd-chip-btn inline-flex items-center gap-1 px-2.5 py-0.5 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-950 font-semibold text-[11px] whitespace-nowrap transition-colors"
         >
-          Generate First Demand
+          <Upload className="w-3 h-3 text-emerald-700" />
+          Load File (.xlsx/.json)
         </button>
+      )}
+    </div>
+  );
+
+  if (!isPeekMode && archive.length === 0) {
+    return (
+      <div className="space-y-4">
+        {readOnlyFilePicker}
+        <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-semibold text-slate-800 inline-flex items-center gap-1.5">
+              <Eye className="w-3.5 h-3.5 text-indigo-700" />
+              Any-Date / Backup Peek (Read-Only):
+            </span>
+            {renderAnyDateAndFilePeekControls()}
+            {backups.slice(0, 3).map((bkp) => (
+              <button
+                key={bkp.id}
+                type="button"
+                onClick={() => setInspectId(bkp.id)}
+                title="Aaj ka live planning bina touch kiye aur bina double backup banaye sirf dekhne ke liye kholein"
+                className="gd-chip-btn px-2.5 py-0.5 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-900 font-mono-num font-semibold text-[11px] whitespace-nowrap transition-colors"
+              >
+                {bkp.name} ({bkp.demandCount}T)
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onClick={onOpenBackupModal}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+          >
+            <DatabaseBackup className="w-3.5 h-3.5" />
+            All Backups ({backups.length})
+          </button>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
+          <h2 className="text-lg font-semibold text-slate-900">Demand Archive Is Empty</h2>
+          <p className="text-sm text-slate-500 mt-1.5 max-w-md mx-auto">
+            Generated vehicle demands are automatically recorded here, ya upar <strong>Any Date</strong> / <strong>Load File</strong> se kisi bhi purani date ka backup Read-Only dekhein.
+          </p>
+          <button
+            type="button"
+            onClick={onGoToQuickInput}
+            className="mt-5 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors"
+          >
+            Generate First Demand
+          </button>
+        </div>
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
+      {readOnlyFilePicker}
+      {/* Zero-Touch Read-Only Backup Switcher / Active Peek Banner */}
+      {isPeekMode && activePeekBackup ? (
+        <div className="no-print bg-amber-50 border border-amber-300 rounded-lg px-4 py-3 space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-amber-200 text-amber-950 font-mono-num text-[10px] font-bold uppercase tracking-wide">
+                  <Eye className="w-3 h-3" />
+                  Read-Only Backup Peek
+                </span>
+                <span className="font-mono-num text-sm font-bold text-slate-900">
+                  {activePeekBackup.name}
+                </span>
+                <span className="text-xs font-mono-num text-slate-600">
+                  {activePeekBackup.id.startsWith(DATE_PEEK_PREFIX)
+                    ? `${demandSummaries.length} demands · ${effectiveArchive.length} lines`
+                    : `${formatDisplayDateTime(activePeekBackup.createdAt)} · ${demandSummaries.length} demands · ${effectiveArchive.length} lines`}
+                </span>
+              </div>
+              <p className="text-xs text-amber-950/90 mt-1">
+                Aaj ka live planning (<strong>{liveDemandCount} active demands</strong>) bilkul safe aur untouched hai — koi merge ya double backup nahi banega.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              {backups.length > 0 && (
+                <select
+                  aria-label="Switch backup snapshot"
+                  value={backups.some((b) => b.id === activePeekBackup.id) ? activePeekBackup.id : ''}
+                  onChange={(e) => {
+                    if (e.target.value) setInspectId(e.target.value);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-mono-num bg-white border border-amber-400 rounded-md text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-600"
+                >
+                  <option value="">Switch Saved Snapshot...</option>
+                  {ephemeralPeekBackup && (
+                    <option value={ephemeralPeekBackup.id}>
+                      {ephemeralPeekBackup.name} ({ephemeralPeekBackup.demandCount}T)
+                    </option>
+                  )}
+                  {backups.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name} ({b.demandCount}T)
+                    </option>
+                  ))}
+                </select>
+              )}
+              {onLoadDateForEditing && effectiveArchive.length > 0 && (() => {
+                const resolvedDate =
+                  pickedCalendarDate ||
+                  normalizeDateIso(effectiveArchive[0]?.dateTime) ||
+                  localDateIso();
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInspectId(null);
+                      onClearEphemeralPeek?.();
+                      onLoadDateForEditing(resolvedDate, effectiveArchive, activePeekBackup.name);
+                    }}
+                    title="Aaj ka planning auto-save rakh kar is purani date ko edit aur naye truck plan karne ke liye kholein (baad mein Wapas Today daba sakte hain)"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md transition-colors whitespace-nowrap"
+                  >
+                    Edit &amp; Plan This Date (Today Safe)
+                  </button>
+                );
+              })()}
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectId(null);
+                  onClearEphemeralPeek?.();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Wapas Aaj Ke Live Archive Par ({liveDemandCount})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectId(null);
+                  onClearEphemeralPeek?.();
+                  if (onReturnToLivePlanning) onReturnToLivePlanning();
+                  else onGoToQuickInput();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-white border border-blue-300 hover:bg-blue-50 rounded-md transition-colors whitespace-nowrap"
+              >
+                Wapas Quick Input Par
+              </button>
+            </div>
+          </div>
+          <div className="pt-2 border-t border-amber-200/80 flex flex-wrap items-center justify-between gap-2">
+            {renderAnyDateAndFilePeekControls()}
+            {activePeekBackup.id.startsWith(DATE_PEEK_PREFIX) && effectiveArchive.length === 0 && (
+              <span className="text-[11px] font-medium text-amber-950">
+                Is date ka in-app backup nahi mila — &ldquo;Load File (.xlsx/.json)&rdquo; se us din ka backup Read-Only kholein.
+              </span>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div className="no-print bg-white border border-slate-200 rounded-lg px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 font-semibold text-slate-700 mr-1">
+              <Eye className="w-3.5 h-3.5 text-indigo-700" />
+              Backup Peek (Zero-Touch Read-Only):
+            </span>
+            <span className="px-2 py-0.5 rounded bg-slate-900 text-white font-mono-num text-[11px] font-semibold">
+              Live Today ({liveDemandCount}T)
+            </span>
+            {renderAnyDateAndFilePeekControls()}
+            {ephemeralPeekBackup && (
+              <button
+                type="button"
+                onClick={() => setInspectId(ephemeralPeekBackup.id)}
+                className="gd-chip-btn px-2.5 py-0.5 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-950 font-mono-num text-[11px] font-semibold whitespace-nowrap transition-colors"
+              >
+                {ephemeralPeekBackup.name} ({ephemeralPeekBackup.demandCount}T)
+              </button>
+            )}
+            {backups.slice(0, 3).map((bkp) => (
+              <button
+                key={bkp.id}
+                type="button"
+                onClick={() => setInspectId(bkp.id)}
+                title="Aaj ka planning bina touch kiye aur bina double backup banaye is backup ka data read-only dekhein"
+                className="gd-chip-btn px-2.5 py-0.5 rounded border border-slate-300 bg-slate-50 hover:bg-slate-100 text-slate-800 font-mono-num text-[11px] font-semibold whitespace-nowrap transition-colors"
+              >
+                {bkp.name} ({bkp.demandCount}T)
+              </button>
+            ))}
+            {backups.length > 3 && (
+              <select
+                aria-label="Inspect older backup snapshot"
+                value=""
+                onChange={(e) => {
+                  if (e.target.value) setInspectId(e.target.value);
+                }}
+                className="px-2 py-0.5 text-[11px] font-mono-num bg-slate-50 border border-slate-300 rounded text-slate-700"
+              >
+                <option value="">+{backups.length - 3} more snapshots...</option>
+                {backups.slice(3).map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.name} ({b.demandCount}T)
+                  </option>
+                ))}
+              </select>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="no-print bg-white border border-slate-200 rounded-lg px-4 py-3 flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-base font-semibold text-slate-900">Demand Archive</h1>
+          <h1 className="text-base font-semibold text-slate-900">
+            {isPeekMode ? `Backup Preview · ${activePeekBackup?.name}` : 'Demand Archive'}
+          </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            {demandSummaries.length} saved demands · {archive.length} archived material lines
+            {demandSummaries.length} {isPeekMode ? 'backup' : 'saved'} demands · {effectiveArchive.length} material lines
           </p>
         </div>
 
@@ -1168,7 +1904,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
             <button
               type="button"
               onClick={() => setViewMode('demands')}
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              className={`gd-subtab-btn px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                 viewMode === 'demands'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -1179,18 +1915,18 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
             <button
               type="button"
               onClick={() => setViewMode('lines')}
-              className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              className={`gd-subtab-btn px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                 viewMode === 'lines'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
               }`}
             >
-              All Lines ({archive.length})
+              All Lines ({effectiveArchive.length})
             </button>
             <button
               type="button"
               onClick={() => setViewMode('calendar')}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+              className={`gd-subtab-btn inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                 viewMode === 'calendar'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -1256,7 +1992,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
             toastLabel="Archive Table (TSV)"
           />
 
-          {onBulkApplyObdPairs && (
+          {!isPeekMode && onBulkApplyObdPairs && (
             <button
               type="button"
               onClick={() => setShowBulkPairModal(true)}
@@ -1267,7 +2003,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
               Paste Alag-Alag OBDs
             </button>
           )}
-          {onOpenBulkObdModal && (
+          {!isPeekMode && onOpenBulkObdModal && (
             <button
               type="button"
               onClick={onOpenBulkObdModal}
@@ -1277,22 +2013,32 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
               Paste Bulk OBDs
             </button>
           )}
-          {onOpenSapBillingReconciler && (
+          {!isPeekMode && onOpenSapBillingReconciler && (
             <button
               type="button"
               onClick={onOpenSapBillingReconciler}
               title="Reconcile SAP VL06O [Alt+V]"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-800 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap"
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap ${
+                hasLastSapReco
+                  ? 'text-emerald-950 bg-emerald-50 border-emerald-300 hover:bg-emerald-100'
+                  : 'text-blue-800 bg-blue-50 border-blue-300 hover:bg-blue-100'
+              }`}
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
-              <span>Reconcile SAP VL06O</span>
+              <span>
+                {hasLastSapReco
+                  ? lastSapRecoMismatches > 0
+                    ? `VL06O Result (${lastSapRecoMismatches} Diff)`
+                    : 'VL06O Result Ready'
+                  : 'Reconcile SAP VL06O'}
+              </span>
               <kbd className="hidden sm:inline-block px-1 text-[10px] font-mono-num opacity-75 bg-white border border-blue-200 rounded">
                 Alt+V
               </kbd>
             </button>
           )}
 
-          {onOpenBatchChallan && demandSummaries.length > 0 && (
+          {!isPeekMode && onOpenBatchChallan && demandSummaries.length > 0 && (
             <button
               type="button"
               onClick={onOpenBatchChallan}
@@ -1342,8 +2088,62 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
             <DatabaseBackup className="w-3.5 h-3.5" />
             Backups
           </button>
+
+          {!isPeekMode && latestUndoSnapshot && onUndoSnapshot && (
+            <button
+              type="button"
+              onClick={() => onUndoSnapshot(latestUndoSnapshot.id)}
+              title={`1-Click Undo: ${latestUndoSnapshot.label} (${latestUndoSnapshot.detail})`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-amber-950 bg-amber-100 border border-amber-400 hover:bg-amber-200 rounded-md transition-colors whitespace-nowrap"
+            >
+              <Undo2 className="w-3.5 h-3.5 text-amber-800" />
+              Undo: {latestUndoSnapshot.label}
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Multi-Date Archive Switcher (Today vs Kal/Next-Day vs Past Dates — zero overwrite!) */}
+      {dateBreakdownChips.length > 0 && (
+        <div className="no-print bg-white border border-slate-200 rounded-lg px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-xs">
+          <span className="font-semibold text-slate-700 inline-flex items-center gap-1 shrink-0">
+            <Calendar className="w-3.5 h-3.5 text-blue-700" />
+            Archive Date Filter:
+          </span>
+          <button
+            type="button"
+            onClick={() => setSelectedDateFilter('ALL')}
+            className={`gd-chip-btn px-2.5 py-1 rounded border text-[11px] font-semibold font-mono-num transition-colors whitespace-nowrap ${
+              selectedDateFilter === 'ALL'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
+            }`}
+          >
+            All Dates ({demandSummaries.length})
+          </button>
+          {dateBreakdownChips.map((chip) => {
+            const active = selectedDateFilter === chip.dateIso;
+            return (
+              <button
+                key={chip.dateIso}
+                type="button"
+                onClick={() => setSelectedDateFilter(active ? 'ALL' : chip.dateIso)}
+                className={`gd-chip-btn px-2.5 py-1 rounded border text-[11px] font-semibold font-mono-num transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-blue-700 text-white border-blue-700'
+                    : chip.isFuture
+                    ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                    : chip.isToday
+                    ? 'bg-blue-50 text-blue-900 border-blue-300 hover:bg-blue-100'
+                    : 'bg-amber-50 text-amber-950 border-amber-300 hover:bg-amber-100'
+                }`}
+              >
+                {chip.label} · {chip.demandsCount}T / {chip.bags.toLocaleString()}b
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Pending Upload Batch-Wise Archive Quantity + Combined Total Panel */}
       {batchBreakdown.items.length > 0 && (
@@ -1471,6 +2271,78 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
         </div>
       )}
 
+      {viewMode === 'demands' &&
+        !isPeekMode &&
+        onMergeDemands &&
+        sameVehicleMultiDemandGroups.length > 0 && (
+          <div className="no-print bg-indigo-50/90 border border-indigo-200 rounded-lg px-3.5 py-2.5 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="text-xs text-indigo-950">
+                <span className="font-bold inline-flex items-center gap-1.5">
+                  <GitMerge className="w-3.5 h-3.5 text-indigo-700" />
+                  Ek Hi Gaadi Ke Alag-Alag Demands Mile ({sameVehicleMultiDemandGroups.length} Gaadi)
+                </span>
+                <span className="text-[11px] text-indigo-800 ml-2">
+                  Alag SAP OBD ke wajah se split demands ko 1 click me single demand me merge karein (Undo se wapas alag ho jayega).
+                </span>
+              </div>
+              {latestUndoSnapshot && onUndoSnapshot && (
+                <button
+                  type="button"
+                  onClick={() => onUndoSnapshot(latestUndoSnapshot.id)}
+                  title={`Undo: ${latestUndoSnapshot.label} (${latestUndoSnapshot.detail})`}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold text-amber-950 bg-amber-100 hover:bg-amber-200 border border-amber-400 rounded-md whitespace-nowrap"
+                >
+                  <Undo2 className="w-3 h-3" />
+                  Undo Last ({latestUndoSnapshot.label})
+                </button>
+              )}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {sameVehicleMultiDemandGroups.map((grp) => (
+                <div
+                  key={grp.key}
+                  className="bg-white border border-indigo-200 rounded-md px-2.5 py-1.5 flex flex-wrap items-center gap-2 text-xs shadow-2xs"
+                >
+                  <span className="font-mono-num font-bold text-slate-900">
+                    {grp.vehicleNo}
+                  </span>
+                  <span className="text-[11px] font-mono-num text-indigo-800 font-semibold">
+                    {grp.demands.length} Demands · {grp.totalBags} Bags
+                  </span>
+                  {grp.obdList.length > 0 && (
+                    <span className="text-[10px] font-mono-num text-slate-500">
+                      OBD: {grp.obdList.slice(0, 3).join(', ')}
+                      {grp.obdList.length > 3 ? ` +${grp.obdList.length - 3}` : ''}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMergeDemands(grp.demandIds);
+                      setSelectedDemandIds(new Set());
+                    }}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded transition-colors whitespace-nowrap"
+                  >
+                    <GitMerge className="w-3 h-3" />
+                    Merge into 1 Demand
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onMergeDemands(grp.demandIds, { openAfter: true });
+                      setSelectedDemandIds(new Set());
+                    }}
+                    className="px-2 py-0.5 text-[11px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded transition-colors whitespace-nowrap"
+                  >
+                    Merge &amp; Open
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
       {viewMode === 'demands' && selectedDemandIds.size > 0 && (
         <form
           onSubmit={handleApplyBulkObd}
@@ -1480,6 +2352,21 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
             <span>
               <strong className="font-mono-num">{selectedDemandIds.size}</strong> demand(s) selected
             </span>
+            {!isPeekMode && onMergeDemands && selectedDemandIds.size >= 2 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onMergeDemands(Array.from(selectedDemandIds));
+                  setSelectedDemandIds(new Set());
+                }}
+                title="Selected demands ko ek single Demand ID me combine karein (Undo se wapas alag ho sakta hai)"
+                className="inline-flex items-center gap-1.5 px-3 py-1 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 rounded-md transition-colors whitespace-nowrap"
+              >
+                <GitMerge className="w-3.5 h-3.5" />
+                Merge into 1 Demand ({selectedDemandIds.size})
+                {selectedDistinctVehCount > 1 ? ' · Diff Gaadi' : ''}
+              </button>
+            )}
             <button
               type="button"
               disabled={batchPdfBusy}
@@ -1499,7 +2386,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
               Batch 80mm Gate Slips ({selectedDemandIds.size})
             </button>
           </div>
-          {onBulkMarkObd && (
+          {!isPeekMode && onBulkMarkObd && (
             <div className="flex flex-wrap items-center gap-2">
               <input
                 type="text"
@@ -1614,7 +2501,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
                       {formatDisplayDateTime(d.dateTime)}
                     </td>
                     <td className="px-3 py-2 font-mono-num font-semibold text-slate-900 whitespace-nowrap">
-                      {reassignDemandId === d.demandId && onReassignHoldVehicle ? (
+                      {!isPeekMode && reassignDemandId === d.demandId && onReassignHoldVehicle ? (
                         <form
                           onSubmit={(e) => {
                             e.preventDefault();
@@ -1651,7 +2538,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
                       ) : (
                         <div className="inline-flex items-center gap-1.5">
                           <CopyableValue value={d.vehicleNo} label="Vehicle No" nowrap />
-                          {isHoldPlaceholder && onReassignHoldVehicle && (
+                          {!isPeekMode && isHoldPlaceholder && onReassignHoldVehicle && (
                             <button
                               type="button"
                               onClick={() => {
@@ -1700,40 +2587,136 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
                             CF CLEARED
                           </span>
                         )}
+                        {meta?.createdShortVariants && meta.createdShortVariants.length > 0 && (() => {
+                          const isRowPunched =
+                            d.status.startsWith('SAP Punched') || Boolean((d.sapObdNo || '').trim());
+                          const summaryText = meta.createdShortVariants
+                            .map((sv) => `${sv.productDescription || sv.materialCode} (−${sv.shortQty})`)
+                            .join(', ');
+                          const firstSv = meta.createdShortVariants[0];
+                          const extraCount = meta.createdShortVariants.length - 1;
+                          return (
+                            <span
+                              title={
+                                isRowPunched
+                                  ? `OBD Cleared · Short at Creation Identity: ${summaryText}`
+                                  : `Created with FG Shortage: ${summaryText}`
+                              }
+                              className={`px-1.5 py-0.2 rounded border text-[9px] font-bold font-mono-num ${
+                                isRowPunched
+                                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                  : 'bg-red-50 border-red-300 text-red-800'
+                              }`}
+                            >
+                              {isRowPunched ? 'WAS SHORT: ' : 'SHORT: '}
+                              {firstSv.materialCode} −{firstSv.shortQty}
+                              {extraCount > 0 ? ` +${extraCount}` : ''}
+                            </span>
+                          );
+                        })()}
                       </div>
                     </td>
                     <td className="px-3 py-2 font-mono-num text-slate-700 whitespace-nowrap">
                       <CopyableValue value={d.sapObdNo} label="SAP OBD" nowrap />
                     </td>
                     <td className="no-print px-3 py-2 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5">
+                      {isPeekMode ? (
                         <button
                           type="button"
-                          onClick={() => onLoadDemand(d.demandId)}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded transition-colors"
-                          title="Open in editable Demand View"
+                          onClick={() => setPeekMatrixDemandId(d.demandId)}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded transition-colors"
+                          title="Read-only demand sheet dekhein (aaj ke active planning par koi asar nahi padega)"
                         >
                           <Eye className="w-3.5 h-3.5" />
-                          Edit
+                          View Sheet
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => onMarkObdForId(d.demandId)}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 rounded transition-colors"
-                          title="Mark SAP OBD / Billing No"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          OBD
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDeleteDemandId(d.demandId)}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 rounded transition-colors"
-                          title="Delete demand and sync sheets"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
+                      ) : (
+                        <div className="inline-flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onLoadDemand(d.demandId)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-blue-700 hover:bg-blue-50 rounded transition-colors"
+                            title="Open in editable Demand View"
+                          >
+                            <Eye className="w-3.5 h-3.5" />
+                            Edit
+                          </button>
+                          <a
+                            href={(() => {
+                              const dRecs = effectiveArchive.filter(
+                                (r) => r.demandId === d.demandId
+                              );
+                              const dMeta = getDemandMetaEntry(demandMeta, d.demandId);
+                              const parties = Array.from(
+                                new Set(dRecs.map((r) => r.partyName).filter(Boolean))
+                              );
+                              const drs = Array.from(
+                                new Set(dRecs.map((r) => r.drCode).filter(Boolean))
+                              );
+                              const itemMap = new Map<string, number>();
+                              let totalBags = 0;
+                              for (const r of dRecs) {
+                                const q = Number(r.qty) || 0;
+                                totalBags += q;
+                                const lbl = r.productDescription || r.materialCode;
+                                if (lbl && q > 0) {
+                                  itemMap.set(lbl, (itemMap.get(lbl) || 0) + q);
+                                }
+                              }
+                              const totalMt = (totalBags * (defaultBagWeightKg || 50)) / 1000;
+                              return buildWhatsAppShareUrl(
+                                '',
+                                buildPartyDispatchWhatsAppText({
+                                  companyName: branding?.companyLegalName || branding?.appName,
+                                  partyName:
+                                    parties.length > 1
+                                      ? `${parties[0]} + ${parties.length - 1} more`
+                                      : parties[0] || 'Dealer',
+                                  drCode: drs.slice(0, 3).join(', '),
+                                  vehicleNo: d.vehicleNo,
+                                  driverName: dMeta?.driverName,
+                                  driverMobile: dMeta?.driverMobile,
+                                  route: d.route,
+                                  totalBags,
+                                  totalMt,
+                                  dateTime: d.dateTime,
+                                  sapObdNo: d.sapObdNo,
+                                  items: Array.from(itemMap.entries()).map(
+                                    ([productDescription, qty]) => ({
+                                      productDescription,
+                                      qty,
+                                    })
+                                  ),
+                                })
+                              );
+                            })()}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 rounded transition-colors"
+                            title="Send 1-click WhatsApp Party Dispatch Update"
+                          >
+                            <MessageSquareText className="w-3 h-3" />
+                            WA Party
+                          </a>
+                          <button
+                            type="button"
+                            onClick={() => onMarkObdForId(d.demandId)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-emerald-700 hover:bg-emerald-50 rounded transition-colors"
+                            title="Mark SAP OBD / Billing No"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            OBD
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onDeleteDemandId(d.demandId)}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-red-700 hover:bg-red-50 rounded transition-colors"
+                            title="Delete demand and sync sheets"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 );
@@ -1840,7 +2823,8 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                onLoadDemand(d.demandId);
+                                if (isPeekMode) setPeekMatrixDemandId(d.demandId);
+                                else onLoadDemand(d.demandId);
                               }}
                               style={{ backgroundColor: th.rowFill, color: th.rowFont }}
                               title={`Load ${d.demandId} (${d.vehicleNo}) · ${d.totalQty} bags`}
@@ -1904,10 +2888,13 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
                         </div>
                         <button
                           type="button"
-                          onClick={() => onLoadDemand(d.demandId)}
+                          onClick={() => {
+                            if (isPeekMode) setPeekMatrixDemandId(d.demandId);
+                            else onLoadDemand(d.demandId);
+                          }}
                           className="px-2.5 py-1 text-[11px] font-semibold bg-blue-700 hover:bg-blue-800 text-white rounded shrink-0"
                         >
-                          Open
+                          {isPeekMode ? 'View Sheet' : 'Open'}
                         </button>
                       </div>
                     );
@@ -2001,15 +2988,27 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
                       <CopyableValue value={rec.sapObdNo} label="SAP OBD" nowrap />
                     </td>
                     <td className="no-print px-2 py-1.5 text-center whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => onLoadDemand(rec.demandId)}
-                        title={`Edit ${rec.demandId} in Demand View`}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-blue-800 bg-white hover:bg-blue-50 border border-blue-300 rounded transition-colors"
-                      >
-                        <Pencil className="w-3 h-3" />
-                        Edit
-                      </button>
+                      {isPeekMode ? (
+                        <button
+                          type="button"
+                          onClick={() => setPeekMatrixDemandId(rec.demandId)}
+                          title={`Preview ${rec.demandId} read-only`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-indigo-800 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 rounded transition-colors"
+                        >
+                          <Eye className="w-3 h-3" />
+                          View
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onLoadDemand(rec.demandId)}
+                          title={`Edit ${rec.demandId} in Demand View`}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 text-[11px] font-semibold text-blue-800 bg-white hover:bg-blue-50 border border-blue-300 rounded transition-colors"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          Edit
+                        </button>
+                      )}
                     </td>
                   </tr>
                 );
@@ -2194,6 +3193,161 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
           </div>
         </div>
       )}
+
+      {/* Read-Only Backup Demand Sheet Preview Modal (Zero Touch to Today's Live State) */}
+      {isPeekMode && peekMatrix && (
+        <div
+          className="no-print fixed inset-0 z-50 bg-slate-900/55 flex items-center justify-center p-4"
+          onClick={() => setPeekMatrixDemandId(null)}
+        >
+          <div
+            className="bg-white border border-slate-200 rounded-xl shadow-2xl w-full max-w-5xl overflow-hidden flex flex-col max-h-[88vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2 py-0.5 rounded bg-amber-400 text-slate-950 font-mono-num text-[10px] font-bold uppercase">
+                    Read-Only Backup Sheet
+                  </span>
+                  <span className="font-mono-num font-bold text-sm">
+                    {peekMatrix.colorCode} · {peekMatrix.vehicleNo}
+                  </span>
+                  <span className="font-mono-num text-xs text-slate-300">
+                    {peekMatrix.demandId}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-300 font-mono-num mt-0.5">
+                  {formatDisplayDateTime(peekMatrix.dateTime)} · Route: {peekMatrix.route || 'ALL'} · Grand Total: {peekMatrixTotals.grandTotal} bags
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <QuickCopyButton
+                  getText={() =>
+                    uniqueNonEmpty(peekMatrix.rows.map((r) => r.salesOrder)).join('\n')
+                  }
+                  label="Copy SOs"
+                  copiedLabel="Copied"
+                  toastLabel="Backup Demand SOs"
+                  tone="amber"
+                />
+                <QuickCopyButton
+                  getText={() => {
+                    const hdr = [
+                      'AG',
+                      'DR Code',
+                      'Sales Order',
+                      'Party Name',
+                      ...peekMatrix.products.map((p) => p.productDescription),
+                      'Row Total',
+                    ].join('\t');
+                    const rowsTxt = peekMatrix.rows
+                      .map((r) =>
+                        [
+                          r.agNo,
+                          r.drCode,
+                          r.salesOrder,
+                          r.partyName,
+                          ...peekMatrix.products.map((p) => r.quantities[p.key] || 0),
+                          peekMatrixTotals.rowTotals[r.orderKey] || 0,
+                        ].join('\t')
+                      )
+                      .join('\n');
+                    return `${hdr}\n${rowsTxt}`;
+                  }}
+                  label="Copy Sheet"
+                  copiedLabel="Copied"
+                  toastLabel="Backup Demand Matrix (TSV)"
+                  tone="blue"
+                />
+                <button
+                  type="button"
+                  onClick={() => setPeekMatrixDemandId(null)}
+                  className="p-1.5 text-slate-300 hover:text-white rounded"
+                  aria-label="Close backup sheet preview"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 overflow-auto flex-1">
+              <div className="border border-slate-200 rounded-lg overflow-x-auto">
+                <table className="w-full border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-[#1F4E78] text-white">
+                      <th className="px-2.5 py-2 text-center font-semibold border-r border-white/15">AG</th>
+                      <th className="px-2.5 py-2 text-left font-semibold border-r border-white/15 whitespace-nowrap">DR Code</th>
+                      <th className="px-2.5 py-2 text-left font-semibold border-r border-white/15 whitespace-nowrap">Sales Order</th>
+                      <th className="px-2.5 py-2 text-left font-semibold border-r border-white/15 min-w-[200px]">Party Name</th>
+                      {peekMatrix.products.map((p) => (
+                        <th
+                          key={p.key}
+                          className="px-2.5 py-2 text-right font-semibold border-r border-white/15 whitespace-nowrap"
+                          title={p.materialCode}
+                        >
+                          {p.productDescription}
+                        </th>
+                      ))}
+                      <th className="px-2.5 py-2 text-right font-semibold whitespace-nowrap">Total</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-200">
+                    {peekMatrix.rows.map((row) => (
+                      <tr key={row.orderKey} className="hover:bg-slate-50">
+                        <td className="px-2.5 py-1.5 text-center font-mono-num font-semibold">{row.agNo}</td>
+                        <td className="px-2.5 py-1.5 font-mono-num whitespace-nowrap">{row.drCode}</td>
+                        <td className="px-2.5 py-1.5 font-mono-num whitespace-nowrap">{row.salesOrder}</td>
+                        <td className="px-2.5 py-1.5 text-slate-900">{row.partyName}</td>
+                        {peekMatrix.products.map((p) => {
+                          const q = Number(row.quantities[p.key]) || 0;
+                          return (
+                            <td
+                              key={p.key}
+                              className={`px-2.5 py-1.5 text-right font-mono-num ${
+                                q > 0 ? 'font-semibold text-slate-900' : 'text-slate-300'
+                              }`}
+                            >
+                              {q > 0 ? q : '—'}
+                            </td>
+                          );
+                        })}
+                        <td className="px-2.5 py-1.5 text-right font-mono-num font-bold text-slate-900">
+                          {peekMatrixTotals.rowTotals[row.orderKey] || 0}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                  <tfoot>
+                    <tr className="bg-slate-100 font-bold text-slate-900 border-t-2 border-slate-300">
+                      <td colSpan={4} className="px-2.5 py-2 text-right uppercase text-[11px]">
+                        Grand Total
+                      </td>
+                      {peekMatrix.products.map((p) => (
+                        <td key={p.key} className="px-2.5 py-2 text-right font-mono-num">
+                          {peekMatrixTotals.columnTotals[p.key] || 0}
+                        </td>
+                      ))}
+                      <td className="px-2.5 py-2 text-right font-mono-num text-blue-900">
+                        {peekMatrixTotals.grandTotal}
+                      </td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            </div>
+            <div className="px-4 py-2.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between text-xs text-slate-600">
+              <span>Read-only preview from backup snapshot — aaj ka live planning untouched hai.</span>
+              <button
+                type="button"
+                onClick={() => setPeekMatrixDemandId(null)}
+                className="px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-md"
+              >
+                Close Preview
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -2229,6 +3383,7 @@ interface DailySummaryViewProps {
   ) => void;
   onUpdateLogisticsMeta?: (demandId: string, patch: Partial<DemandLogisticsMeta>) => void;
   onLoadDemand?: (demandId: string) => void;
+  onOpenDetailedMis?: () => void;
   onClearQuickInputAndGo: () => void;
   onExportWorkbook: () => void;
 }
@@ -2251,6 +3406,7 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
   onTogglePostponeDemand,
   onUpdateLogisticsMeta,
   onLoadDemand,
+  onOpenDetailedMis,
   onClearQuickInputAndGo,
   onExportWorkbook,
 }) => {
@@ -2404,7 +3560,7 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
             <button
               type="button"
               onClick={() => setSubTab('plan_vs_billing')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
+              className={`gd-subtab-btn px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
                 subTab === 'plan_vs_billing'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -2415,7 +3571,7 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
             <button
               type="button"
               onClick={() => setSubTab('vehicle_summary')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
+              className={`gd-subtab-btn px-3 py-1.5 text-xs font-semibold rounded transition-colors whitespace-nowrap ${
                 subTab === 'vehicle_summary'
                   ? 'bg-white text-slate-900 shadow-xs'
                   : 'text-slate-600 hover:text-slate-900'
@@ -2425,10 +3581,21 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
             </button>
           </div>
 
+          {onOpenDetailedMis && (
+            <button
+              type="button"
+              onClick={onOpenDetailedMis}
+              className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap"
+            >
+              <BarChart3 className="w-3.5 h-3.5 text-indigo-700" />
+              Detailed MIS &amp; 360° Reco
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onClearQuickInputAndGo}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap"
+            className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Clear Quick Input for Next Gaadi
@@ -4030,6 +5197,13 @@ interface CleanedDataViewProps {
   isDemoData: boolean;
   lastFileName?: string;
   pendingDiff?: PendingDiffSummary | null;
+  archive?: ArchiveRecord[];
+  effectiveFgStock?: FgStockItem[];
+  opsConfig?: WorkspaceOpsConfig;
+  fgDeductionMode?: FgDeductionMode;
+  defaultBagWeightKg?: number;
+  onJumpToRoutePlanner?: (route: string) => void;
+  onToast?: (tone: ToastNotice['type'], title: string, message?: string) => void;
   onOpenPendingDiff?: () => void;
   onTriggerImport: () => void;
   onDownloadTemplate: () => void;
@@ -4038,6 +5212,7 @@ interface CleanedDataViewProps {
   onDeductArchived: () => void;
   onManualCleanSalesOrders?: () => void;
   onOpenSapSummary?: (tab: 'routes' | 'summary' | 'mapping') => void;
+  onOpenPasteVa05?: () => void;
 }
 
 export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
@@ -4045,6 +5220,13 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
   isDemoData,
   lastFileName = '',
   pendingDiff = null,
+  archive = [],
+  effectiveFgStock = [],
+  opsConfig,
+  fgDeductionMode = 'UNPUNCHED',
+  defaultBagWeightKg = 50,
+  onJumpToRoutePlanner,
+  onToast,
   onOpenPendingDiff,
   onTriggerImport,
   onDownloadTemplate,
@@ -4053,16 +5235,28 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
   onDeductArchived,
   onManualCleanSalesOrders,
   onOpenSapSummary,
+  onOpenPasteVa05,
 }) => {
   const [search, setSearch] = useState('');
   const deferredSearch = useDeferredValue(search);
   const [routeSelected, setRouteSelected] = useState('ALL');
+  const [overdueOnly, setOverdueOnly] = useState(false);
   const [cleanPage, setCleanPage] = useState(1);
   const [showAllClean, setShowAllClean] = useState(false);
 
   useEffect(() => {
     setCleanPage(1);
-  }, [routeSelected, deferredSearch]);
+  }, [routeSelected, deferredSearch, overdueOnly]);
+
+  const overdue3PlusCount = useMemo(
+    () =>
+      rows.filter((r) => {
+        if ((Number(r.openQuantity) || 0) <= 0) return false;
+        const age = computeOrderAgeDays(r.orderDate);
+        return age !== null && age >= 3;
+      }).length,
+    [rows]
+  );
 
   const routes = useMemo(() => {
     const s = new Set<string>();
@@ -4076,6 +5270,10 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
     const q = deferredSearch.trim().toLowerCase();
     return rows.filter((r) => {
       if (routeSelected !== 'ALL' && r.route.trim() !== routeSelected) return false;
+      if (overdueOnly) {
+        const age = computeOrderAgeDays(r.orderDate);
+        if ((Number(r.openQuantity) || 0) <= 0 || age === null || age < 3) return false;
+      }
       if (!q) return true;
       return (
         r.salesOrder.toLowerCase().includes(q) ||
@@ -4093,7 +5291,7 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
         (r.channel || '').toLowerCase().includes(q)
       );
     });
-  }, [rows, deferredSearch, routeSelected]);
+  }, [rows, deferredSearch, routeSelected, overdueOnly]);
 
   const CLEAN_PAGE_SIZE = 100;
   const totalCleanPages = Math.max(1, Math.ceil(filtered.length / CLEAN_PAGE_SIZE));
@@ -4185,6 +5383,22 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
             ))}
           </select>
 
+          {overdue3PlusCount > 0 && (
+            <button
+              type="button"
+              onClick={() => setOverdueOnly((v) => !v)}
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold rounded-md border transition-colors whitespace-nowrap ${
+                overdueOnly
+                  ? 'bg-red-700 text-white border-red-700'
+                  : 'bg-amber-50 text-amber-950 border-amber-300 hover:bg-amber-100'
+              }`}
+              title="Filter pending sales orders older than 3+ days"
+            >
+              <Clock className="w-3.5 h-3.5" />
+              3+d Overdue ({overdue3PlusCount})
+            </button>
+          )}
+
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
@@ -4220,6 +5434,18 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
             toastLabel="Pending Orders Table (TSV)"
             disabled={filtered.length === 0}
           />
+
+          {onOpenPasteVa05 && (
+            <button
+              type="button"
+              onClick={onOpenPasteVa05}
+              title="SAP VA05 ya Excel se 1-20 nayi rows Ctrl+C karke seedhe paste & merge karein (bina poori file re-upload kiye)"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-900 bg-blue-50 border border-blue-300 hover:bg-blue-100 rounded-md transition-colors whitespace-nowrap"
+            >
+              <ClipboardPaste className="w-3.5 h-3.5 text-blue-700" />
+              Paste VA05 Rows
+            </button>
+          )}
 
           <button
             type="button"
@@ -4324,6 +5550,27 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
         </div>
       </div>
 
+      {rows.length > 0 && opsConfig && (
+        <PendingOrderSummaryPanel
+          allRows={rows}
+          filteredRows={filtered}
+          isFiltered={
+            filtered.length !== rows.length ||
+            routeSelected !== 'ALL' ||
+            overdueOnly ||
+            deferredSearch.trim() !== ''
+          }
+          archive={archive}
+          effectiveFgStock={effectiveFgStock}
+          opsConfig={opsConfig}
+          fgDeductionMode={fgDeductionMode}
+          defaultBagWeightKg={defaultBagWeightKg}
+          onSelectRouteFilter={(rt) => setRouteSelected((cur) => (cur === rt ? 'ALL' : rt))}
+          onJumpToRoutePlanner={onJumpToRoutePlanner}
+          onToast={onToast}
+        />
+      )}
+
       {rows.length === 0 ? (
         <div className="bg-white border border-slate-200 rounded-lg p-12 text-center">
           <h2 className="text-base font-semibold text-slate-900">Pending Orders List is Empty</h2>
@@ -4403,7 +5650,24 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
                     <CopyableValue value={row.salesOrder} label="Sales Order" iconAlwaysVisible nowrap className="font-semibold" />
                   </td>
                   <td className="px-2.5 py-2 text-center font-mono-num text-[11px] font-medium text-slate-700 whitespace-nowrap">
-                    {row.orderDate ? formatDisplayDate(row.orderDate) : '—'}
+                    <div className="inline-flex items-center gap-1">
+                      <span>{row.orderDate ? formatDisplayDate(row.orderDate) : '—'}</span>
+                      {(() => {
+                        const age = computeOrderAgeDays(row.orderDate);
+                        if (age === null || age < 3 || row.openQuantity <= 0) return null;
+                        return (
+                          <span
+                            className={`px-1 py-0.2 rounded text-[9px] font-bold ${
+                              age >= 7
+                                ? 'bg-red-100 text-red-800 border border-red-300'
+                                : 'bg-amber-100 text-amber-900 border border-amber-300'
+                            }`}
+                          >
+                            {age}d
+                          </span>
+                        );
+                      })()}
+                    </div>
                   </td>
                   <td className="px-2.5 py-2 text-center font-mono-num text-[11px] font-medium text-slate-700 whitespace-nowrap">
                     {row.distributionChannel || '—'}

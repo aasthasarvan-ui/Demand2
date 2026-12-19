@@ -15,6 +15,7 @@ import {
   Search,
   Sparkles,
   Stamp,
+  Terminal,
   Truck,
   Volume2,
   X,
@@ -47,6 +48,14 @@ export interface SpotlightActionItem {
   run: () => void;
 }
 
+export interface SpotlightTCodeItem {
+  tcode: string;
+  label: string;
+  module: string;
+  shortcut?: string;
+  run: () => void;
+}
+
 interface SpotlightCommandModalProps {
   open: boolean;
   onClose: () => void;
@@ -55,6 +64,8 @@ interface SpotlightCommandModalProps {
   cleanedData: CleanedOrderRow[];
   archive: ArchiveRecord[];
   actions: SpotlightActionItem[];
+  tcodeItems?: SpotlightTCodeItem[];
+  tcodeFocusHint?: boolean;
   onNavigateTab: (tab: SheetTabId) => void;
   onLoadDemand: (demandId: string) => void;
   onOpenPartyHistory: (partyKey: { drCode?: string; agNo?: string; partyName?: string }) => void;
@@ -63,7 +74,7 @@ interface SpotlightCommandModalProps {
 
 interface SpotlightResultRow {
   key: string;
-  group: 'Action' | 'Tab / Sheet' | 'Saved Demand' | 'Party / Dealer';
+  group: 'SAP T-Code' | 'Action' | 'Tab / Sheet' | 'Saved Demand' | 'Party / Dealer';
   title: string;
   subtitle: string;
   badge?: string;
@@ -78,6 +89,8 @@ export const SpotlightCommandModal: React.FC<SpotlightCommandModalProps> = ({
   cleanedData,
   archive,
   actions,
+  tcodeItems = [],
+  tcodeFocusHint = false,
   onNavigateTab,
   onLoadDemand,
   onOpenPartyHistory,
@@ -154,7 +167,38 @@ export const SpotlightCommandModal: React.FC<SpotlightCommandModalProps> = ({
 
   const results = useMemo<SpotlightResultRow[]>(() => {
     const q = query.trim().toLowerCase();
+    const qTCode = q.replace(/^\/[no]/i, '');
     const out: SpotlightResultRow[] = [];
+
+    if (tcodeItems.length > 0 && (tcodeFocusHint || qTCode.length > 0)) {
+      const exactMatches: SpotlightTCodeItem[] = [];
+      const partialMatches: SpotlightTCodeItem[] = [];
+      for (const tc of tcodeItems) {
+        const codeL = tc.tcode.toLowerCase();
+        const hay = `${codeL} ${tc.label} ${tc.module} ${tc.shortcut || ''}`.toLowerCase();
+        if (!qTCode) {
+          partialMatches.push(tc);
+        } else if (codeL === qTCode) {
+          exactMatches.push(tc);
+        } else if (hay.includes(qTCode) || hay.includes(q)) {
+          partialMatches.push(tc);
+        }
+      }
+      const orderedTCodes = [...exactMatches, ...partialMatches];
+      for (const tc of orderedTCodes.slice(0, tcodeFocusHint && !qTCode ? 14 : 8)) {
+        out.push({
+          key: `tc_${tc.tcode}`,
+          group: 'SAP T-Code',
+          title: `${tc.tcode} — ${tc.label}`,
+          subtitle: `SAP ${tc.module} Transaction${tc.shortcut ? ` · Shortcut: ${tc.shortcut}` : ''}`,
+          badge: tc.tcode,
+          run: () => {
+            onClose();
+            tc.run();
+          },
+        });
+      }
+    }
 
     for (const act of actions) {
       const hay = `${act.label} ${act.hint} ${act.keywords}`.toLowerCase();
@@ -259,6 +303,8 @@ export const SpotlightCommandModal: React.FC<SpotlightCommandModalProps> = ({
   }, [
     query,
     actions,
+    tcodeItems,
+    tcodeFocusHint,
     navTargets,
     demandSummaries,
     knownParties,
@@ -300,6 +346,7 @@ export const SpotlightCommandModal: React.FC<SpotlightCommandModalProps> = ({
   if (!open) return null;
 
   const renderGroupIcon = (group: SpotlightResultRow['group'], key: string) => {
+    if (group === 'SAP T-Code') return <Terminal className="w-4 h-4 text-[#0070f2] shrink-0" />;
     if (group === 'Saved Demand') return <Truck className="w-4 h-4 text-blue-600 shrink-0" />;
     if (group === 'Party / Dealer') return <History className="w-4 h-4 text-indigo-600 shrink-0" />;
     if (group === 'Tab / Sheet') return <Eye className="w-4 h-4 text-slate-500 shrink-0" />;
@@ -328,17 +375,25 @@ export const SpotlightCommandModal: React.FC<SpotlightCommandModalProps> = ({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="px-4 py-3 border-b border-slate-200 flex items-center gap-2.5 bg-slate-50">
-          <Search className="w-4 h-4 text-blue-700 shrink-0" />
+          {tcodeFocusHint ? (
+            <Terminal className="w-4 h-4 text-[#0070f2] shrink-0" />
+          ) : (
+            <Search className="w-4 h-4 text-blue-700 shrink-0" />
+          )}
           <input
             ref={inputRef}
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Command Palette: type Sheet name, Vehicle No, CLR, Party, DR, or Action (e.g. Balancer, Focus, Thermal, Theme)..."
+            placeholder={
+              tcodeFocusHint
+                ? 'Type SAP T-Code (ZQI01, VL01N, VL06O, VA05N, MB52, VF04, /n...) or Sheet name...'
+                : 'T-Code (/nVL06O, ZQI01) or Sheet, Vehicle No, CLR, Party, Action...'
+            }
             className="flex-1 text-sm bg-transparent text-slate-900 placeholder:text-slate-400 focus:outline-none"
           />
           <kbd className="hidden sm:inline-block px-1.5 py-0.5 text-[10px] font-mono-num bg-white border border-slate-300 rounded text-slate-500">
-            Ctrl+Space
+            {tcodeFocusHint ? '/ · Ctrl+/ · F9' : 'Ctrl+Space · /'}
           </kbd>
           <button
             type="button"
@@ -353,7 +408,7 @@ export const SpotlightCommandModal: React.FC<SpotlightCommandModalProps> = ({
         <div className="overflow-y-auto divide-y divide-slate-100 flex-1">
           {results.length === 0 ? (
             <div className="py-10 px-4 text-center text-xs text-slate-500">
-              No matching tabs, demands, parties, or actions for &ldquo;{query}&rdquo;.
+              No matching T-Codes, tabs, demands, parties, or actions for &ldquo;{query}&rdquo;.
             </div>
           ) : (
             results.map((item, idx) => {
@@ -377,7 +432,13 @@ export const SpotlightCommandModal: React.FC<SpotlightCommandModalProps> = ({
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
                     {item.badge && (
-                      <span className="px-1.5 py-0.5 text-[10px] font-mono-num font-semibold rounded bg-slate-100 border border-slate-200 text-slate-700">
+                      <span
+                        className={`px-1.5 py-0.5 text-[10px] font-mono-num font-semibold rounded border ${
+                          item.group === 'SAP T-Code'
+                            ? 'bg-[#ebf3ff] border-[#b6d4fe] text-[#0057c2]'
+                            : 'bg-slate-100 border-slate-200 text-slate-700'
+                        }`}
+                      >
                         {item.badge}
                       </span>
                     )}
@@ -396,7 +457,7 @@ export const SpotlightCommandModal: React.FC<SpotlightCommandModalProps> = ({
             <span>Esc Close</span>
           </div>
           <span className="font-mono-num">
-            {demandSummaries.length} Demands · {knownParties.length} Parties indexed
+            {tcodeItems.length} T-Codes · {demandSummaries.length} Demands · {knownParties.length} Parties
           </span>
         </div>
       </div>

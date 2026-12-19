@@ -762,6 +762,9 @@ interface DispatchRegisterViewProps {
   archive: ArchiveRecord[];
   defaultBagWeightKg: number;
   demandMeta?: Record<string, DemandLogisticsMeta>;
+  hasLastSapReco?: boolean;
+  lastSapRecoMismatches?: number;
+  onOpenLastSapReco?: (subTab?: 'matches' | 'mismatches' | 'unmatched' | 'date_summary') => void;
   onPlanRoute?: (route: string) => void;
   onLoadDemand: (demandId: string) => void;
   onExportRegisterExcel: (
@@ -877,6 +880,9 @@ export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
   archive,
   defaultBagWeightKg,
   demandMeta = {},
+  hasLastSapReco = false,
+  lastSapRecoMismatches = 0,
+  onOpenLastSapReco,
   onPlanRoute,
   onLoadDemand,
   onExportRegisterExcel,
@@ -1140,7 +1146,7 @@ export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
                 key={id}
                 type="button"
                 onClick={() => setSubTab(id)}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                className={`gd-subtab-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                   subTab === id
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -1152,10 +1158,34 @@ export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
             ))}
           </div>
 
+          {onOpenLastSapReco && (
+            <button
+              type="button"
+              onClick={() =>
+                onOpenLastSapReco(
+                  hasLastSapReco && lastSapRecoMismatches > 0 ? 'mismatches' : 'date_summary'
+                )
+              }
+              title="Saved / Background VL06O Match Result kholein (bina dobara Excel upload kiye)"
+              className={`gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold border rounded-md whitespace-nowrap ${
+                hasLastSapReco
+                  ? 'text-emerald-950 bg-emerald-50 border-emerald-300 hover:bg-emerald-100'
+                  : 'text-blue-800 bg-blue-50 border-blue-300 hover:bg-blue-100'
+              }`}
+            >
+              <FileSpreadsheet className="w-3.5 h-3.5" />
+              {hasLastSapReco
+                ? lastSapRecoMismatches > 0
+                  ? `VL06O Match (${lastSapRecoMismatches} Diff)`
+                  : 'VL06O Match Result'
+                : 'VL06O Reconciler'}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => window.print()}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+            className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
           >
             <Printer className="w-3.5 h-3.5" />
             Print
@@ -1164,7 +1194,7 @@ export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
           <button
             type="button"
             onClick={() => onExportRegisterExcel(register, filteredDetails)}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
+            className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5" />
             Export Register .xlsx
@@ -1173,7 +1203,7 @@ export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
           <button
             type="button"
             onClick={onExportWorkbook}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+            className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
             Full Workbook
@@ -1183,37 +1213,37 @@ export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
 
       {/* Top Executive KPI Bar (always visible on Dashboard & Summary) */}
       {subTab !== 'details' && (
-        <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
-          <div className="px-4 py-3">
-            <div className="text-[11px] font-medium text-slate-500">Total Order Qty</div>
-            <div className="text-lg font-bold font-mono-num text-slate-900">
+        <div className="gd-kpi-strip bg-white border border-slate-200 rounded-lg grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
+          <div className="gd-kpi-card px-4 py-3">
+            <div className="gd-kpi-label text-[11px] font-medium text-slate-500">Total Order Qty</div>
+            <div className="gd-kpi-val text-lg font-bold font-mono-num text-slate-900">
               {register.totalOrderQty.toLocaleString()}
             </div>
             <div className="text-[11px] font-mono-num text-slate-400">
               {register.totalOrderMt.toFixed(1)} MT
             </div>
           </div>
-          <div className="px-4 py-3">
-            <div className="text-[11px] font-medium text-slate-500">Dispatched / Planned</div>
-            <div className="text-lg font-bold font-mono-num text-emerald-700">
+          <div className="gd-kpi-card px-4 py-3">
+            <div className="gd-kpi-label text-[11px] font-medium text-slate-500">Dispatched / Planned</div>
+            <div className="gd-kpi-val text-lg font-bold font-mono-num text-emerald-700">
               {register.totalDispatchedQty.toLocaleString()}
             </div>
             <div className="text-[11px] font-mono-num text-emerald-600">
               {register.totalDispatchedMt.toFixed(1)} MT
             </div>
           </div>
-          <div className="px-4 py-3">
-            <div className="text-[11px] font-medium text-slate-500">Pending Order Bal</div>
-            <div className="text-lg font-bold font-mono-num text-amber-700">
+          <div className="gd-kpi-card px-4 py-3">
+            <div className="gd-kpi-label text-[11px] font-medium text-slate-500">Pending Order Bal</div>
+            <div className="gd-kpi-val text-lg font-bold font-mono-num text-amber-700">
               {register.totalPendingQty.toLocaleString()}
             </div>
             <div className="text-[11px] font-mono-num text-amber-600">
               {register.totalPendingMt.toFixed(1)} MT
             </div>
           </div>
-          <div className="px-4 py-3">
-            <div className="text-[11px] font-medium text-slate-500">Dispatch Fill Rate</div>
-            <div className="text-lg font-bold font-mono-num text-blue-700">
+          <div className="gd-kpi-card px-4 py-3">
+            <div className="gd-kpi-label text-[11px] font-medium text-slate-500">Dispatch Fill Rate</div>
+            <div className="gd-kpi-val text-lg font-bold font-mono-num text-blue-700">
               {register.overallDispatchPct}%
             </div>
             <div className="w-full h-1.5 bg-slate-100 rounded-full mt-1.5 overflow-hidden">
@@ -1223,35 +1253,35 @@ export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
               />
             </div>
           </div>
-          <div className="px-4 py-3">
-            <div className="text-[11px] font-medium text-slate-500">Active Vehicles</div>
-            <div className="text-lg font-bold font-mono-num text-slate-900">
+          <div className="gd-kpi-card px-4 py-3">
+            <div className="gd-kpi-label text-[11px] font-medium text-slate-500">Active Vehicles</div>
+            <div className="gd-kpi-val text-lg font-bold font-mono-num text-slate-900">
               {register.totalVehicles}
             </div>
             <div className="text-[11px] text-slate-400">
               {register.totalDemands} Demands
             </div>
           </div>
-          <div className="px-4 py-3">
-            <div className="text-[11px] font-medium text-slate-500">Avg Order-to-Dispatch TAT</div>
-            <div className="text-lg font-bold font-mono-num text-slate-900 flex items-center gap-1">
+          <div className="gd-kpi-card px-4 py-3">
+            <div className="gd-kpi-label text-[11px] font-medium text-slate-500">Avg Order-to-Dispatch TAT</div>
+            <div className="gd-kpi-val text-lg font-bold font-mono-num text-slate-900 flex items-center gap-1">
               <Clock className="w-4 h-4 text-slate-400" />
               {register.avgTatDays !== null ? `${register.avgTatDays}d` : '—'}
             </div>
             <div className="text-[11px] text-slate-400">Order vs Dispatch Date</div>
           </div>
-          <div className="px-4 py-3">
-            <div className="text-[11px] font-medium text-slate-500">Routes Covered</div>
-            <div className="text-lg font-bold font-mono-num text-slate-900">
+          <div className="gd-kpi-card px-4 py-3">
+            <div className="gd-kpi-label text-[11px] font-medium text-slate-500">Routes Covered</div>
+            <div className="gd-kpi-val text-lg font-bold font-mono-num text-slate-900">
               {register.routeSummary.length}
             </div>
             <div className="text-[11px] text-slate-400">
               {register.distributionSummary.length} Channels
             </div>
           </div>
-          <div className="px-4 py-3">
-            <div className="text-[11px] font-medium text-slate-500">Freight Est. (Rs)</div>
-            <div className="text-lg font-bold font-mono-num text-slate-900">
+          <div className="gd-kpi-card px-4 py-3">
+            <div className="gd-kpi-label text-[11px] font-medium text-slate-500">Freight Est. (Rs)</div>
+            <div className="gd-kpi-val text-lg font-bold font-mono-num text-slate-900">
               {freightSummary.totalFreight > 0
                 ? `₹${freightSummary.totalFreight.toLocaleString()}`
                 : '—'}

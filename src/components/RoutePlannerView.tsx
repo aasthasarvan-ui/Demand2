@@ -30,12 +30,14 @@ import {
 } from '../types/demand';
 import { copyTextToClipboard } from '../utils/clipboard';
 import {
+  buildCommittedFgBySku,
   buildSampleFgStockFromPending,
   computeAllRoutesOverview,
   computeOrderAgeDays,
   computeRoutePlanAllocation,
   computeRouteTruckSplitPlan,
   ComputeRoutePlanResult,
+  normalizeSkuKey,
 } from '../utils/demandEngine';
 import { CopyableValue } from './CopyableValue';
 import { TruckCostOptimizerCard } from './TruckCostOptimizerCard';
@@ -225,6 +227,38 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
   );
 
   const editableFgStock = openingFgStock ?? fgStock;
+
+  const committedFgBySku = useMemo(
+    () =>
+      buildCommittedFgBySku(archive, fgDeductionMode, undefined, {
+        fgStock,
+        fgBaselineAt,
+      }),
+    [archive, fgDeductionMode, fgStock, fgBaselineAt]
+  );
+
+  const fgSummaryTotals = useMemo(() => {
+    const physicalByNorm = new Map<string, number>();
+    let physicalTotal = 0;
+    for (const item of fgStock) {
+      const q = Math.max(0, Number(item.stockQty) || 0);
+      physicalTotal += q;
+      const norm = normalizeSkuKey(item.materialCode);
+      if (norm) physicalByNorm.set(norm, (physicalByNorm.get(norm) || 0) + q);
+    }
+    let committedAgainstFg = 0;
+    let liveReadyTotal = 0;
+    physicalByNorm.forEach((physQty, norm) => {
+      const comm = committedFgBySku.get(norm) || 0;
+      committedAgainstFg += comm;
+      liveReadyTotal += Math.max(0, physQty - comm);
+    });
+    return {
+      physicalTotal,
+      committedAgainstFg,
+      liveReadyTotal,
+    };
+  }, [fgStock, committedFgBySku]);
 
   const visibleFgItems = useMemo(() => {
     const q = deferredFgSearch.trim().toLowerCase();
@@ -522,13 +556,19 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
           </div>
         </div>
         <div className="p-4">
-          <div className="text-xs font-medium text-slate-500">Current FG Master</div>
-          <div className="mt-1 flex items-baseline gap-2">
+          <div className="text-xs font-medium text-slate-500">
+            {fgDeductionMode === 'NONE' ? 'FG Master (Deduction OFF)' : 'Live FG Stock (Avail)'}
+          </div>
+          <div className="mt-1 flex items-baseline gap-2 flex-wrap">
             <span className="text-2xl font-semibold text-sky-700 font-mono-num">
-              {fgStock.reduce((s, f) => s + (Number(f.stockQty) || 0), 0).toLocaleString()}
+              {fgSummaryTotals.liveReadyTotal.toLocaleString()}
             </span>
-            <span className="text-xs text-slate-500">
-              {fgStock.length > 0 ? `${fgStock.length} SKUs loaded` : 'No FG file yet'}
+            <span className="text-xs text-slate-500 font-mono-num">
+              {fgStock.length > 0
+                ? fgSummaryTotals.committedAgainstFg > 0
+                  ? `Phys ${fgSummaryTotals.physicalTotal.toLocaleString()} − ${fgSummaryTotals.committedAgainstFg.toLocaleString()} dem`
+                  : `${fgStock.length} SKUs loaded`
+                : 'No FG file yet'}
             </span>
           </div>
         </div>
@@ -591,9 +631,9 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
               onChange={(e) => onChangeFgDeductionMode(e.target.value as FgDeductionMode)}
               className="px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-md bg-white text-slate-700 focus:outline-none focus:ring-2 focus:ring-sky-600"
             >
-              <option value="UNPUNCHED">FG Stock minus Un-Punched Archive</option>
-              <option value="ALL_ARCHIVE">FG Stock minus All Archive Demands</option>
-              <option value="NONE">Use Raw FG Stock (No Deduction)</option>
+              <option value="UNPUNCHED">FG Stock minus Post-FG Un-Punched Archive</option>
+              <option value="ALL_ARCHIVE">FG Stock minus All Post-FG Archive</option>
+              <option value="NONE">Use Raw FG Stock (No Committed Deduction)</option>
             </select>
 
             <button
@@ -677,7 +717,14 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
             {(
               [
                 ['route_sheet', `1. Route Order Sheet (${currentPlan.lines.length})`],
-                ['fg_master', `2. Current FG Stock (${fgStock.length})`],
+                [
+                  'fg_master',
+                  `2. Current FG Stock (${fgStock.length}${
+                    fgSummaryTotals.committedAgainstFg > 0
+                      ? ` · ${fgSummaryTotals.liveReadyTotal.toLocaleString()} live`
+                      : ''
+                  })`,
+                ],
                 ['truck_split', `3. Truck Capacity Split (${truckTrips.length} trips)`],
               ] as const
             ).map(([id, lbl]) => (
@@ -685,7 +732,7 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
                 key={id}
                 type="button"
                 onClick={() => setSubTab(id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
+                className={`gd-subtab-btn px-3 py-1.5 text-xs font-medium rounded transition-colors whitespace-nowrap ${
                   subTab === id
                     ? 'bg-white text-slate-900 shadow-sm font-semibold'
                     : 'text-slate-600 hover:text-slate-900'
@@ -700,7 +747,7 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
             <button
               type="button"
               onClick={() => onExportRouteExcel('single', currentPlan)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+              className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-sky-700" />
               Export This Route .xlsx
@@ -708,7 +755,7 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
             <button
               type="button"
               onClick={() => onExportRouteExcel('all_routes_separate', currentPlan)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-md whitespace-nowrap"
+              className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-emerald-800 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded-md whitespace-nowrap"
             >
               <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
               All Routes Separate Sheets .xlsx
@@ -716,7 +763,7 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
             <button
               type="button"
               onClick={() => window.print()}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+              className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
               Print B&amp;W
@@ -1329,55 +1376,117 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
                   <th className="py-2.5 px-3 text-left font-semibold">Material Code</th>
                   <th className="py-2.5 px-3 text-left font-semibold">Product Description</th>
                   <th className="py-2.5 px-3 text-left font-semibold">Godown / Location</th>
-                  <th className="py-2.5 px-3 text-right font-semibold">Current FG Stock (Edit)</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">Opening / Physical (Edit)</th>
+                  <th className="py-2.5 px-3 text-right font-semibold">Demands (−)</th>
+                  <th className="py-2.5 px-3 text-right font-semibold bg-sky-900">Live FG Stock</th>
                   <th className="py-2.5 px-3 text-center font-semibold w-16">Delete</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200">
                 {visibleFgItems.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-10 text-center text-slate-500">
+                    <td colSpan={8} className="py-10 text-center text-slate-500">
                       No FG stock rows loaded yet. Import an Excel/CSV file or add a SKU above.
                     </td>
                   </tr>
                 ) : (
-                  visibleFgItems.map((item, idx) => (
-                    <tr key={item.id} className="hover:bg-slate-50">
-                      <td className="py-2 px-3 text-center font-mono-num text-slate-500">
-                        {idx + 1}
-                      </td>
-                      <td className="py-2 px-3 font-mono-num font-semibold text-slate-900">
-                        {item.materialCode}
-                      </td>
-                      <td className="py-2 px-3 text-slate-800">{item.productDescription}</td>
-                      <td className="py-2 px-3 font-mono-num text-slate-600">
-                        {item.batchOrLocation || 'FG-MAIN'}
-                      </td>
-                      <td className="py-1.5 px-3 text-right">
-                        <input
-                          type="number"
-                          min={0}
-                          value={item.stockQty}
-                          onChange={(e) => handleFgQtyEdit(item.id, Number(e.target.value))}
-                          className="w-28 px-2.5 py-1 text-right font-mono-num font-semibold border border-slate-300 rounded bg-amber-50/40 focus:outline-none focus:ring-2 focus:ring-sky-600"
-                        />
-                      </td>
-                      <td className="py-2 px-3 text-center">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            onUpdateFgStock(editableFgStock.filter((f) => f.id !== item.id))
-                          }
-                          aria-label={`Remove ${item.materialCode}`}
-                          className="p-1 text-slate-400 hover:text-red-700"
+                  visibleFgItems.map((item, idx) => {
+                    const norm = normalizeSkuKey(item.materialCode);
+                    const phys = Math.max(0, Number(item.stockQty) || 0);
+                    const committed = norm ? committedFgBySku.get(norm) || 0 : 0;
+                    const netBal = phys - committed;
+                    const liveAvail = Math.max(0, netBal);
+                    return (
+                      <tr key={item.id} className={netBal < 0 ? 'bg-red-50/40' : 'hover:bg-slate-50'}>
+                        <td className="py-2 px-3 text-center font-mono-num text-slate-500">
+                          {idx + 1}
+                        </td>
+                        <td className="py-2 px-3 font-mono-num font-semibold text-slate-900">
+                          {item.materialCode}
+                        </td>
+                        <td className="py-2 px-3 text-slate-800">{item.productDescription}</td>
+                        <td className="py-2 px-3 font-mono-num text-slate-600">
+                          {item.batchOrLocation || 'FG-MAIN'}
+                        </td>
+                        <td className="py-1.5 px-3 text-right">
+                          <input
+                            type="number"
+                            min={0}
+                            value={item.stockQty}
+                            onChange={(e) => handleFgQtyEdit(item.id, Number(e.target.value))}
+                            className="w-28 px-2.5 py-1 text-right font-mono-num font-semibold border border-slate-300 rounded bg-amber-50/40 focus:outline-none focus:ring-2 focus:ring-sky-600"
+                          />
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono-num font-semibold text-amber-800">
+                          {committed > 0 ? `−${committed.toLocaleString()}` : '0'}
+                        </td>
+                        <td
+                          className={`py-2 px-3 text-right font-mono-num font-bold ${
+                            netBal < 0
+                              ? 'text-red-700'
+                              : committed > 0
+                              ? 'text-sky-800'
+                              : 'text-emerald-800'
+                          }`}
                         >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </td>
-                    </tr>
-                  ))
+                          {liveAvail.toLocaleString()}
+                          {netBal < 0 && (
+                            <span className="ml-1 text-[10px] font-semibold text-red-700">
+                              ({netBal})
+                            </span>
+                          )}
+                        </td>
+                        <td className="py-2 px-3 text-center">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onUpdateFgStock(editableFgStock.filter((f) => f.id !== item.id))
+                            }
+                            aria-label={`Remove ${item.materialCode}`}
+                            className="p-1 text-slate-400 hover:text-red-700"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
+              {visibleFgItems.length > 0 && (
+                <tfoot>
+                  <tr className="bg-slate-100 border-t-2 border-slate-300 font-semibold text-slate-900">
+                    <td colSpan={4} className="py-2.5 px-3 text-right">
+                      TOTAL ({visibleFgItems.length} SKUs):
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono-num">
+                      {visibleFgItems
+                        .reduce((s, it) => s + Math.max(0, Number(it.stockQty) || 0), 0)
+                        .toLocaleString()}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono-num text-amber-800">
+                      −
+                      {visibleFgItems
+                        .reduce((s, it) => {
+                          const norm = normalizeSkuKey(it.materialCode);
+                          return s + (norm ? committedFgBySku.get(norm) || 0 : 0);
+                        }, 0)
+                        .toLocaleString()}
+                    </td>
+                    <td className="py-2.5 px-3 text-right font-mono-num font-bold text-sky-800">
+                      {visibleFgItems
+                        .reduce((s, it) => {
+                          const norm = normalizeSkuKey(it.materialCode);
+                          const phys = Math.max(0, Number(it.stockQty) || 0);
+                          const comm = norm ? committedFgBySku.get(norm) || 0 : 0;
+                          return s + Math.max(0, phys - comm);
+                        }, 0)
+                        .toLocaleString()}
+                    </td>
+                    <td />
+                  </tr>
+                </tfoot>
+              )}
             </table>
           </div>
         </div>

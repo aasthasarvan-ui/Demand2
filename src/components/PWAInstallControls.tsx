@@ -102,6 +102,20 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     needRefresh: [needRefresh],
     updateServiceWorker,
   } = useRegisterSW({
+    onRegisteredSW(_swUrl, registration) {
+      if (!registration) return;
+      const checkUpdate = () => {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        void registration.update().catch(() => {});
+      };
+      checkUpdate();
+      if (typeof document !== 'undefined') {
+        document.addEventListener('visibilitychange', () => {
+          if (document.visibilityState === 'visible') checkUpdate();
+        });
+      }
+      window.setInterval(checkUpdate, 5 * 60 * 1000);
+    },
     onRegisterError() {
       // Service worker registration handled gracefully when unsupported
     },
@@ -112,7 +126,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         type="button"
         onClick={() => void updateServiceWorker(true)}
-        className="no-print inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md whitespace-nowrap"
+        className="gd-action-btn no-print inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md whitespace-nowrap"
         title="New version downloaded — click to update"
       >
         <RefreshCw className="w-3.5 h-3.5" />
@@ -130,7 +144,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         type="button"
         onClick={() => void install()}
-        className="no-print inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md shadow-sm transition-colors whitespace-nowrap"
+        className="gd-action-btn no-print inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md shadow-sm transition-colors whitespace-nowrap"
         title={`Install ${brandName} as a Desktop / Offline App`}
       >
         <Download className="w-3.5 h-3.5" />
@@ -145,7 +159,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         <button
           type="button"
           onClick={() => setShowIOSGuide(true)}
-          className="no-print inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+          className="gd-action-btn no-print inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
         >
           <Download className="w-3.5 h-3.5 text-blue-700" />
           Install iOS
@@ -190,7 +204,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         type="button"
         onClick={() => setShowBrowserGuide(true)}
-        className="no-print hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
+        className="gd-action-btn no-print hidden xl:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md whitespace-nowrap"
         title="Install on Windows PC / Android for offline use"
       >
         <Download className="w-3.5 h-3.5 text-blue-700" />

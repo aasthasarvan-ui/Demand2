@@ -337,7 +337,7 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
                   setVehicleFilter('ALL');
                   setRouteFilter('ALL');
                 }}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap disabled:opacity-40 ${
+                className={`gd-subtab-btn px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap disabled:opacity-40 ${
                   effectiveScope === 'current'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -353,7 +353,7 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
                   setVehicleFilter('ALL');
                   setRouteFilter('ALL');
                 }}
-                className={`px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap disabled:opacity-40 ${
+                className={`gd-subtab-btn px-2.5 py-1 text-xs font-medium rounded transition-colors whitespace-nowrap disabled:opacity-40 ${
                   effectiveScope === 'all'
                     ? 'bg-white text-slate-900 shadow-xs'
                     : 'text-slate-600 hover:text-slate-900'
@@ -389,7 +389,7 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
               type="button"
               onClick={handleCopyTsv}
               title="Copy Rows as Excel TSV [Ctrl+Alt+C]"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
+              className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
             >
               {copiedTsv ? (
                 <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -402,7 +402,7 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
             <button
               type="button"
               onClick={handleCopySlip}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
+              className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
             >
               {copiedSlip ? (
                 <Check className="w-3.5 h-3.5 text-emerald-600" />
@@ -416,7 +416,7 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
               type="button"
               onClick={() => window.print()}
               title="Print B&W [Ctrl+P]"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
+              className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap"
             >
               <Printer className="w-3.5 h-3.5" />
               <span>Print B&amp;W</span>
@@ -436,7 +436,7 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
                 )
               }
               title="Export Row-Wise Excel [Ctrl+Alt+E]"
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors whitespace-nowrap"
+              className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 rounded-md transition-colors whitespace-nowrap"
             >
               <FileSpreadsheet className="w-3.5 h-3.5" />
               <span>Row-Wise .xlsx</span>
@@ -614,7 +614,7 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
       )}
 
       {/* High-Density Colour-Coded Row-Wise Table */}
-      <div className="print-bw gd-demand-matrix-print bg-white border border-slate-200 rounded-lg overflow-x-auto">
+      <div className="print-bw gd-demand-matrix-print gd-rowwise-print bg-white border border-slate-200 rounded-lg overflow-x-auto">
         <table className="w-full border-collapse text-xs">
           <thead>
             <tr className="bg-[#0F766E] text-white">

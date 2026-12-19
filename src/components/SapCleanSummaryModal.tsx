@@ -305,7 +305,7 @@ export const SapCleanSummaryModal: React.FC<SapCleanSummaryModalProps> = ({
             <button
               type="button"
               onClick={() => setActiveSubTab('summary')}
-              className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors ${
+              className={`gd-subtab-btn px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors ${
                 activeSubTab === 'summary'
                   ? 'bg-blue-700 text-white border-blue-700'
                   : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
@@ -316,7 +316,7 @@ export const SapCleanSummaryModal: React.FC<SapCleanSummaryModalProps> = ({
             <button
               type="button"
               onClick={() => setActiveSubTab('routes')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors ${
+              className={`gd-subtab-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors ${
                 activeSubTab === 'routes'
                   ? 'bg-amber-600 text-white border-amber-600'
                   : unresolvedItems.length > 0
@@ -330,7 +330,7 @@ export const SapCleanSummaryModal: React.FC<SapCleanSummaryModalProps> = ({
             <button
               type="button"
               onClick={() => setActiveSubTab('mapping')}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors ${
+              className={`gd-subtab-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors ${
                 activeSubTab === 'mapping'
                   ? 'bg-indigo-700 text-white border-indigo-700'
                   : activeOverrideCount > 0 || mappingErrorBanner
