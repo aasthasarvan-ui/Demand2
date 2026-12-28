@@ -5,6 +5,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -1584,6 +1585,225 @@ export function subscribeToCloudWorkspace(
     wsUnsub();
     shardUnsubs.forEach((unsub) => unsub());
     shardUnsubs.clear();
+  };
+}
+
+export interface PullWorkspaceResult {
+  workspace: CloudWorkspaceInfo;
+  meta: {
+    colorCounter: number;
+    defaultBagWeightKg: number;
+    pendingShardCount: number;
+    archiveShardCount: number;
+  };
+  data: {
+    cleanedData: CleanedOrderRow[];
+    archive: ArchiveRecord[];
+    demandMeta: Record<string, DemandLogisticsMeta>;
+    fgStock: FgStockItem[];
+    opsConfig?: WorkspaceOpsConfig;
+    initialHydrationComplete: boolean;
+  };
+}
+
+export async function pullWorkspaceStateFromCloud(
+  workspaceId: string
+): Promise<PullWorkspaceResult> {
+  const wsSnap = await withFirestoreRetry(() =>
+    getDocFromServer(doc(db, 'workspaces', workspaceId))
+  );
+  if (!wsSnap.exists()) {
+    throw new Error('Cloud workspace not found or access removed.');
+  }
+
+  const ws = wsSnap.data();
+  const pendingCount = Math.max(0, Math.min(MAX_SHARDS, Number(ws.pendingShardCount) || 0));
+  const archiveCount = Math.max(0, Math.min(MAX_SHARDS, Number(ws.archiveShardCount) || 0));
+  const wsColor = Math.max(0, Math.min(10000000, Math.floor(Number(ws.colorCounter) || 0)));
+  const wsBagWeight = Math.max(0.1, Math.min(5000, Number(ws.defaultBagWeightKg) || 50));
+
+  syncedWorkspaceHeaderCache.set(
+    workspaceId,
+    `${wsColor}:${wsBagWeight}:${pendingCount}:${archiveCount}`
+  );
+
+  const fetchShardJson = async (shardId: string): Promise<string | null> => {
+    try {
+      const snap = await withFirestoreRetry(() =>
+        getDocFromServer(doc(db, 'workspaces', workspaceId, 'shards', shardId))
+      );
+      const cacheKey = `${workspaceId}:${shardId}`;
+      if (!snap.exists()) {
+        syncedShardExistenceCache.delete(cacheKey);
+        syncedShardPayloadCache.delete(cacheKey);
+        return null;
+      }
+      const rawJson = String(snap.data().payloadJson || '');
+      syncedShardExistenceCache.add(cacheKey);
+      syncedShardPayloadCache.set(cacheKey, rawJson);
+      return rawJson;
+    } catch (err) {
+      if (isQuotaExceededFirestoreError(err)) {
+        await pauseCloudWritesOnQuotaAsync();
+        throw new CloudQuotaExceededError();
+      }
+      throw err;
+    }
+  };
+
+  const pendingIds = Array.from({ length: pendingCount }, (_, i) => `pending_${i}`);
+  const archiveIds = Array.from({ length: archiveCount }, (_, i) => `archive_${i}`);
+
+  const [meta0, meta1, meta2, meta3, meta4, pendingRawList, archiveRawList] = await Promise.all([
+    fetchShardJson('meta_0'),
+    fetchShardJson('meta_1'),
+    fetchShardJson('meta_2'),
+    fetchShardJson('meta_3'),
+    fetchShardJson('meta_4'),
+    Promise.all(pendingIds.map((id) => fetchShardJson(id))),
+    Promise.all(archiveIds.map((id) => fetchShardJson(id))),
+  ]);
+
+  const cleanedData: CleanedOrderRow[] = [];
+  for (const raw of pendingRawList) {
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as CleanedOrderRow[];
+      if (Array.isArray(parsed)) cleanedData.push(...parsed);
+    } catch {
+      // ignore malformed shard
+    }
+  }
+
+  const archive: ArchiveRecord[] = [];
+  for (const raw of archiveRawList) {
+    if (!raw) continue;
+    try {
+      const parsed = JSON.parse(raw) as ArchiveRecord[];
+      if (Array.isArray(parsed)) archive.push(...parsed);
+    } catch {
+      // ignore malformed shard
+    }
+  }
+
+  let demandMeta: Record<string, DemandLogisticsMeta> = {};
+  if (meta0) {
+    try {
+      const parsed = JSON.parse(meta0) as Record<string, DemandLogisticsMeta>;
+      if (parsed && typeof parsed === 'object') demandMeta = parsed;
+    } catch {
+      // ignore
+    }
+  }
+
+  let fgStock: FgStockItem[] = [];
+  if (meta1) {
+    try {
+      const parsed = JSON.parse(meta1) as FgStockItem[];
+      if (Array.isArray(parsed)) fgStock = parsed;
+    } catch {
+      // ignore
+    }
+  }
+
+  let opsConfig: WorkspaceOpsConfig | undefined = undefined;
+  if (meta2) {
+    try {
+      const base = createEmptyWorkspaceOpsConfig();
+      const parsed = JSON.parse(meta2) as Partial<WorkspaceOpsConfig>;
+      let parsedBranding: WorkspaceOpsConfig['branding'] | undefined =
+        parsed.branding && typeof parsed.branding === 'object' ? parsed.branding : undefined;
+      if (meta3) {
+        try {
+          const b = JSON.parse(meta3) as WorkspaceOpsConfig['branding'];
+          if (b && typeof b === 'object') parsedBranding = b;
+        } catch {
+          // ignore
+        }
+      }
+      let parsedActivity: WorkspaceOpsConfig['activityLog'] = Array.isArray(parsed.activityLog)
+        ? parsed.activityLog
+        : base.activityLog;
+      if (meta4) {
+        try {
+          const a = JSON.parse(meta4) as WorkspaceOpsConfig['activityLog'];
+          if (Array.isArray(a)) parsedActivity = a;
+        } catch {
+          // ignore
+        }
+      }
+      opsConfig = {
+        ...base,
+        ...parsed,
+        productionReceipts: Array.isArray(parsed.productionReceipts)
+          ? parsed.productionReceipts
+          : base.productionReceipts,
+        millPipeline: Array.isArray(parsed.millPipeline)
+          ? parsed.millPipeline
+          : base.millPipeline,
+        agencyRules:
+          parsed.agencyRules && typeof parsed.agencyRules === 'object'
+            ? parsed.agencyRules
+            : base.agencyRules,
+        vehicleDirectory: Array.isArray(parsed.vehicleDirectory)
+          ? parsed.vehicleDirectory
+          : base.vehicleDirectory,
+        skuSubstitutes: Array.isArray(parsed.skuSubstitutes)
+          ? parsed.skuSubstitutes
+          : base.skuSubstitutes,
+        materialSlocs:
+          parsed.materialSlocs && typeof parsed.materialSlocs === 'object'
+            ? parsed.materialSlocs
+            : base.materialSlocs,
+        adjacentRoutePairs: Array.isArray(parsed.adjacentRoutePairs)
+          ? parsed.adjacentRoutePairs
+          : base.adjacentRoutePairs,
+        milkRunTemplates: Array.isArray(parsed.milkRunTemplates)
+          ? parsed.milkRunTemplates
+          : base.milkRunTemplates,
+        activityLog: parsedActivity,
+        ...(parsedBranding ? { branding: parsedBranding } : {}),
+        billingSkuRates:
+          parsed.billingSkuRates && typeof parsed.billingSkuRates === 'object'
+            ? parsed.billingSkuRates
+            : base.billingSkuRates,
+        partyBillingDetails:
+          parsed.partyBillingDetails && typeof parsed.partyBillingDetails === 'object'
+            ? parsed.partyBillingDetails
+            : base.partyBillingDetails,
+        routeRateCards: Array.isArray(parsed.routeRateCards)
+          ? parsed.routeRateCards
+          : base.routeRateCards,
+      };
+    } catch {
+      // ignore
+    }
+  }
+
+  return {
+    workspace: {
+      workspaceId,
+      name: String(ws.name || 'Dispatch Desk'),
+      joinCode: String(ws.joinCode || ''),
+      ownerId: String(ws.ownerId || ''),
+      memberCount: Array.isArray(ws.memberUids) ? ws.memberUids.length : 1,
+      lastSyncedBy: String(ws.lastSyncedBy || ''),
+      updatedAtIso: timestampToIso(ws.updatedAt),
+    },
+    meta: {
+      colorCounter: wsColor,
+      defaultBagWeightKg: wsBagWeight,
+      pendingShardCount: pendingCount,
+      archiveShardCount: archiveCount,
+    },
+    data: {
+      cleanedData,
+      archive,
+      demandMeta,
+      fgStock,
+      ...(opsConfig ? { opsConfig } : {}),
+      initialHydrationComplete: true,
+    },
   };
 }
 

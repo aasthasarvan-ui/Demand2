@@ -77,9 +77,9 @@ const EXT_SYNC_MANIFEST_JSON = JSON.stringify(
   {
     manifest_version: 3,
     name: 'GaadiDispatch SAP Fiori Auto-Sync Bot (VA05/MB52/VL06O)',
-    version: '1.3.0',
+    version: '1.4.0',
     description:
-      'Edge & Chrome SAP HANA Fiori Auto-Sync Bot v1.3: Dual-Tab Hourly Cycle (Pending Order va05.xlsx + Stock Multiple Material stock.xlsx) with Reload -> Go -> 13s Wait -> Export -> D:/SAP_Sync Overwrite.',
+      'Edge & Chrome SAP HANA Fiori Auto-Sync Bot v1.4: Smart Dual-Tab Cycle (Stock Multiple Material stock.xlsx + Pending Order va05.xlsx) with AI Studio/Iframe Direct Sync + Filter-Safe Smart Go + Export Overflow Support.',
     icons: {
       '32': 'icon.png',
       '48': 'icon.png',
@@ -91,7 +91,7 @@ const EXT_SYNC_MANIFEST_JSON = JSON.stringify(
       service_worker: 'background.js',
     },
     action: {
-      default_title: 'GaadiDispatch SAP Auto-Sync Bot v1.3 (Alt+Shift+Y)',
+      default_title: 'GaadiDispatch SAP Auto-Sync Bot v1.4 (Alt+Shift+Y)',
       default_popup: 'popup.html',
     },
     commands: {
@@ -116,7 +116,7 @@ const EXT_SYNC_MANIFEST_JSON = JSON.stringify(
   2
 );
 
-const EXT_SYNC_BACKGROUND_JS = `// GaadiDispatch SAP Fiori Auto-Sync Bot v1.3 — Service Worker
+const EXT_SYNC_BACKGROUND_JS = `// GaadiDispatch SAP Fiori Auto-Sync Bot v1.4 — Service Worker
 const KEY_SLOTS = 'gd_sync_slots_v1';
 const KEY_SETTINGS = 'gd_sync_settings_v1';
 const KEY_HUD_TABS = 'gd_sync_hud_tabs_v1';
@@ -140,7 +140,8 @@ const DEFAULT_SETTINGS = {
 
 const DEFAULT_SCHEDULE = {
   intervalMinutes: 0, // 0 = off, 15, 30, 60
-  postGoWaitSec: 13, // 10 - 15s wait after clicking Go before opening Excel Export dropdown
+  postGoWaitSec: 13, // 10 - 20s wait after clicking Go before opening Excel Export dropdown
+  reloadBeforeGo: false, // false = Smart Mode (click Go directly if already loaded so filters stay intact; only reload if Go missing)
   // Job 1: Pending Order (VA05)
   targetTabId: 0,
   targetUrlHint: '',
@@ -205,7 +206,7 @@ function buildSyncLiveStatus(st, overrides) {
   const sch = st.schedule || DEFAULT_SCHEDULE;
   const base = {
     app: 'SAP_SYNC',
-    version: '1.3.0',
+    version: '1.4.0',
     scanning: false,
     phase: 'IDLE',
     scheduleMinutes: Number(sch.intervalMinutes) || 0,
@@ -321,15 +322,36 @@ function sleepMs(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function isNonSapOrAppTab(tab) {
+  if (!tab || !tab.url) return true;
+  const u = String(tab.url || '');
+  const t = String(tab.title || '');
+  if (/^(chrome|edge|about|devtools|chrome-extension|extension):/i.test(u)) return true;
+  if (/gaadidispatch|run\\.app|localhost|127\\.0\\.0\\.1|aistudio\\.google\\.com|firebaseapp\\.com|web\\.app/i.test(u + ' ' + t)) {
+    return !/s4hana|sap\\.com|sap\\.corp/i.test(u);
+  }
+  return false;
+}
+
+function isLikelySapTab(tab) {
+  if (!tab || !tab.url || isNonSapOrAppTab(tab)) return false;
+  return /s4hana|sap\\.com|sap\\.corp|fiori|webgui|nwbc/i.test((tab.url || '') + ' ' + (tab.title || ''));
+}
+
 function resolveJobTab(tabIdPref, urlHintPref, fallbackRegex, excludeTabId) {
   return new Promise((resolve) => {
     const tryById = Number(tabIdPref) || 0;
     const findByPattern = () => {
       chrome.tabs.query({}, (tabs) => {
         const hint = String(urlHintPref || '').toLowerCase();
-        if (hint) {
+        if (hint && hint.length >= 6 && !/^#?shell-home$/i.test(hint)) {
           const hit = tabs.find(
-            (t) => t && t.id !== excludeTabId && t.url && t.url.toLowerCase().includes(hint)
+            (t) =>
+              t &&
+              t.id !== excludeTabId &&
+              !isNonSapOrAppTab(t) &&
+              t.url &&
+              t.url.toLowerCase().includes(hint)
           );
           if (hit) {
             resolve(hit);
@@ -341,9 +363,9 @@ function resolveJobTab(tabIdPref, urlHintPref, fallbackRegex, excludeTabId) {
             (t) =>
               t &&
               t.id !== excludeTabId &&
+              !isNonSapOrAppTab(t) &&
               t.url &&
-              fallbackRegex.test((t.url || '') + ' ' + (t.title || '')) &&
-              !/gaadidispatch/i.test(t.title || '')
+              fallbackRegex.test((t.url || '') + ' ' + (t.title || ''))
           );
           if (sapHit) {
             resolve(sapHit);
@@ -356,7 +378,7 @@ function resolveJobTab(tabIdPref, urlHintPref, fallbackRegex, excludeTabId) {
 
     if (tryById > 0 && tryById !== excludeTabId) {
       chrome.tabs.get(tryById, (tab) => {
-        if (chrome.runtime.lastError || !tab) {
+        if (chrome.runtime.lastError || !tab || isNonSapOrAppTab(tab)) {
           findByPattern();
         } else {
           resolve(tab);
@@ -412,7 +434,7 @@ function pingFramesInTab(tabId, msgType, extra, waitMs) {
     setTimeout(() => {
       chrome.runtime.onMessage.removeListener(listener);
       resolve(hits);
-    }, waitMs || 450);
+    }, waitMs || 550);
   });
 }
 
@@ -455,39 +477,56 @@ async function executeSingleSapJob(jobSpec, sch) {
   const { label, reportType, tabId, filename, fallbackFilename, goCal, exportCal } = jobSpec;
   const calObj = { goBtn: goCal || null, exportBtn: exportCal || null };
 
-  updateSchedulePatch({
-    lastCycleMsg: '[' + label + '] 1/5 Tab reload ho raha hai...',
-  });
-  broadcastLiveStatus({ scanning: true, phase: 'RELOADING_TAB' });
-
-  await reloadTabAndWait(tabId);
-  await sleepMs(2200);
-
+  // Smart mode: first check if SAP tab is already loaded & Go button is live (keeps Fiori Plant/SLoc filters intact!)
   let goReady = false;
-  for (let attempt = 0; attempt < 35; attempt++) {
-    const hits = await pingFramesInTab(tabId, 'FRAME_PING_READY', { cal: calObj }, 550);
-    if (hits.some((h) => h.goFound)) {
-      goReady = true;
-      break;
+  if (!sch.reloadBeforeGo) {
+    updateSchedulePatch({
+      lastCycleMsg: '[' + label + '] 1/5 SAP tab check ho raha hai (Smart Go)...',
+    });
+    const quickHits = await pingFramesInTab(tabId, 'FRAME_PING_READY', { cal: calObj }, 650);
+    goReady = quickHits.some((h) => h.goFound);
+    if (quickHits.some((h) => h.dismissedError)) {
+      await sleepMs(1400);
+      const retryHits = await pingFramesInTab(tabId, 'FRAME_PING_READY', { cal: calObj }, 650);
+      goReady = retryHits.some((h) => h.goFound);
     }
-    if (hits.some((h) => h.dismissedError)) await sleepMs(1200);
-    else await sleepMs(750);
   }
 
-  if (!goReady) {
+  if (sch.reloadBeforeGo || !goReady) {
+    updateSchedulePatch({
+      lastCycleMsg: '[' + label + '] 1/5 SAP tab reload ho raha hai...',
+    });
+    broadcastLiveStatus({ scanning: true, phase: 'RELOADING_TAB' });
+
     await reloadTabAndWait(tabId);
-    await sleepMs(3000);
-    await pingFramesInTab(tabId, 'FRAME_PING_READY', { cal: calObj }, 600);
+    await sleepMs(2200);
+
+    for (let attempt = 0; attempt < 35; attempt++) {
+      const hits = await pingFramesInTab(tabId, 'FRAME_PING_READY', { cal: calObj }, 600);
+      if (hits.some((h) => h.goFound)) {
+        goReady = true;
+        break;
+      }
+      if (hits.some((h) => h.dismissedError)) await sleepMs(1200);
+      else await sleepMs(750);
+    }
+
+    if (!goReady) {
+      await reloadTabAndWait(tabId);
+      await sleepMs(3000);
+      const finalPing = await pingFramesInTab(tabId, 'FRAME_PING_READY', { cal: calObj }, 650);
+      goReady = finalPing.some((h) => h.goFound);
+    }
   }
 
-  const waitSec = Math.max(10, Math.min(25, Number(sch.postGoWaitSec) || 13));
+  const waitSec = Math.max(8, Math.min(25, Number(sch.postGoWaitSec) || 13));
   updateSchedulePatch({ lastCycleMsg: '[' + label + '] 2/5 Go click + ' + waitSec + 's load wait...' });
   broadcastLiveStatus({ scanning: true, phase: 'CLICKING_GO' });
 
   const goClicks = await pingFramesInTab(tabId, 'FRAME_CLICK_GO', { cal: calObj }, 650);
   const clickedGo = goClicks.some((h) => h.clicked);
 
-  const minWaitMs = waitSec * 1000;
+  const minWaitMs = (clickedGo ? waitSec : 3) * 1000;
   const waitStart = Date.now();
   while (true) {
     const elapsed = Date.now() - waitStart;
@@ -498,7 +537,7 @@ async function executeSingleSapJob(jobSpec, sch) {
     }
     await sleepMs(1000);
   }
-  await sleepMs(600);
+  await sleepMs(500);
 
   let syncedRowsCount = 0;
   if (sch.autoDirectSync) {
@@ -530,7 +569,7 @@ async function executeSingleSapJob(jobSpec, sch) {
     activeExportWindowMem = expWin;
     await new Promise((r) => chrome.storage.local.set({ [KEY_EXPORT_WIN]: expWin }, r));
 
-    const expHits = await pingFramesInTab(tabId, 'FRAME_CLICK_EXPORT', { cal: calObj }, 750);
+    const expHits = await pingFramesInTab(tabId, 'FRAME_CLICK_EXPORT', { cal: calObj }, 850);
     exportTriggered = expHits.some((h) => h.clicked);
 
     if (exportTriggered) {
@@ -587,6 +626,7 @@ async function executeSingleSapJob(jobSpec, sch) {
   return {
     label,
     displayPath,
+    goReady,
     clickedGo,
     syncedRowsCount,
     exportTriggered,
@@ -609,75 +649,85 @@ async function runFullSyncCycle(tabIdOverride) {
     updateSchedulePatch({ lastRunAt: Date.now(), nextRunAt });
 
     const jobs = [];
-    if (tabIdOverride > 0 && !sch.targetTabId && !sch.stockTabId) {
-      // Single active-tab test run before user has pinned tabs
-      const t = await new Promise((res) => chrome.tabs.get(tabIdOverride, (tab) => res(chrome.runtime.lastError ? null : tab)));
-      if (t && t.id) {
-        const isStockTab = /stock|multiple.?material|mb52|managestock|mmbe/i.test((t.url || '') + ' ' + (t.title || ''));
-        jobs.push({
-          label: isStockTab ? 'Stock' : 'VA05',
-          reportType: isStockTab ? 'fg_stock' : 'pending_orders',
-          tabId: t.id,
-          filename: isStockTab ? (sch.stockFilename || 'stock.xlsx') : (sch.overwriteFilename || 'va05.xlsx'),
-          fallbackFilename: isStockTab ? 'stock.xlsx' : 'va05.xlsx',
-          goCal: isStockTab ? (cal.stockGoBtn || cal.goBtn) : cal.goBtn,
-          exportCal: isStockTab ? (cal.stockExportBtn || cal.exportBtn) : cal.exportBtn,
-        });
-      }
-    } else {
-      // Resolve pinned tabs: run Stock FIRST, then Pending Order SECOND
-      let stockTab = null;
-      if (sch.stockTabId || sch.stockUrlHint) {
-        stockTab = await resolveJobTab(
-          sch.stockTabId,
-          sch.stockUrlHint,
-          /materialstock|multiple.?material|mb52|managestock|mmbe/i,
-          0
+    let stockTab = await resolveJobTab(
+      sch.stockTabId,
+      sch.stockUrlHint,
+      /materialstock|multiple.?material|mb52|managestock|mmbe|stock\\s*-\\s*multiple/i,
+      0
+    );
+    let pendingTab = await resolveJobTab(
+      sch.targetTabId,
+      sch.targetUrlHint,
+      /va05|pending.?order|salesorder|list.?of.?sales/i,
+      stockTab ? stockTab.id : 0
+    );
+
+    if (!stockTab && !pendingTab && tabIdOverride > 0) {
+      const candidateTab = await new Promise((res) =>
+        chrome.tabs.get(tabIdOverride, (tab) => res(chrome.runtime.lastError ? null : tab))
+      );
+      if (candidateTab && candidateTab.id && !isNonSapOrAppTab(candidateTab)) {
+        const isStockTab = /stock|multiple.?material|mb52|managestock|mmbe/i.test(
+          (candidateTab.url || '') + ' ' + (candidateTab.title || '')
         );
-      }
-      let pendingTab = null;
-      if (sch.targetTabId || sch.targetUrlHint) {
-        pendingTab = await resolveJobTab(
-          sch.targetTabId,
-          sch.targetUrlHint,
-          /va05|pending.?order|salesorder/i,
-          stockTab ? stockTab.id : 0
-        );
-      }
-      if (!stockTab && !pendingTab && tabIdOverride > 0) {
-        const fallbackTab = await new Promise((res) =>
-          chrome.tabs.get(tabIdOverride, (tab) => res(chrome.runtime.lastError ? null : tab))
-        );
-        if (fallbackTab && fallbackTab.id) {
-          pendingTab = fallbackTab;
-        }
-      }
-      if (stockTab && stockTab.id) {
-        jobs.push({
-          label: 'Stock',
-          reportType: 'fg_stock',
-          tabId: stockTab.id,
-          filename: sch.stockFilename || 'stock.xlsx',
-          fallbackFilename: 'stock.xlsx',
-          goCal: cal.stockGoBtn || cal.goBtn,
-          exportCal: cal.stockExportBtn || cal.exportBtn,
-        });
-      }
-      if (pendingTab && pendingTab.id) {
-        jobs.push({
-          label: 'VA05',
-          reportType: 'pending_orders',
-          tabId: pendingTab.id,
-          filename: sch.overwriteFilename || 'va05.xlsx',
-          fallbackFilename: 'va05.xlsx',
-          goCal: cal.goBtn,
-          exportCal: cal.exportBtn,
-        });
+        if (isStockTab) stockTab = candidateTab;
+        else pendingTab = candidateTab;
       }
     }
 
+    if (!stockTab && !pendingTab) {
+      // Auto-fallback: check any open SAP Fiori tab in browser
+      const allTabs = await new Promise((res) => chrome.tabs.query({}, (tabs) => res(tabs || [])));
+      const anySap = allTabs.filter(isLikelySapTab);
+      for (const stTab of anySap) {
+        const metaStr = (stTab.url || '') + ' ' + (stTab.title || '');
+        if (!stockTab && /stock|multiple.?material|mb52|managestock|mmbe/i.test(metaStr)) {
+          stockTab = stTab;
+        } else if (!pendingTab) {
+          pendingTab = stTab;
+        }
+      }
+    }
+
+    // Keep newly discovered/reassigned tab IDs fresh in schedule
+    const idPatch = {};
+    if (stockTab && stockTab.id && stockTab.id !== sch.stockTabId) {
+      idPatch.stockTabId = stockTab.id;
+      idPatch.stockTitle = stockTab.title || sch.stockTitle || '';
+    }
+    if (pendingTab && pendingTab.id && pendingTab.id !== sch.targetTabId) {
+      idPatch.targetTabId = pendingTab.id;
+      idPatch.targetTitle = pendingTab.title || sch.targetTitle || '';
+    }
+    if (Object.keys(idPatch).length > 0) {
+      updateSchedulePatch(idPatch);
+    }
+
+    if (stockTab && stockTab.id) {
+      jobs.push({
+        label: 'Stock',
+        reportType: 'fg_stock',
+        tabId: stockTab.id,
+        filename: sch.stockFilename || 'stock.xlsx',
+        fallbackFilename: 'stock.xlsx',
+        goCal: cal.stockGoBtn || cal.goBtn,
+        exportCal: cal.stockExportBtn || cal.exportBtn,
+      });
+    }
+    if (pendingTab && pendingTab.id) {
+      jobs.push({
+        label: 'VA05',
+        reportType: 'pending_orders',
+        tabId: pendingTab.id,
+        filename: sch.overwriteFilename || 'va05.xlsx',
+        fallbackFilename: 'va05.xlsx',
+        goCal: cal.goBtn,
+        exportCal: cal.exportBtn,
+      });
+    }
+
     if (jobs.length === 0) {
-      const msg = 'Koi SAP tab pin nahi hai — Pending ya Stock tab par Pin dabayein.';
+      const msg = 'Koi SAP Fiori tab open/pin nahi mila — Chrome/Edge me Stock/VA05 khol kar Pin dabayein.';
       updateSchedulePatch({ lastCycleMsg: msg });
       broadcastLiveStatus({ scanning: false, phase: 'ERR_NO_TAB', lastCycleMsg: msg });
       return { ok: false, error: msg };
@@ -688,12 +738,19 @@ async function runFullSyncCycle(tabIdOverride) {
     for (let i = 0; i < jobs.length; i++) {
       const r = await executeSingleSapJob(jobs[i], sch);
       if (r.syncedRowsCount > 0 || r.exportConfirmed) anySuccess = true;
-      parts.push(
-        r.label +
-          ': ' +
-          (r.syncedRowsCount > 0 ? r.syncedRowsCount + 'r' : r.clickedGo ? 'Go OK' : 'Manual') +
-          (r.exportConfirmed ? ' -> ' + r.displayPath : '')
-      );
+      const rowPart = r.syncedRowsCount > 0
+        ? r.syncedRowsCount + 'r synced'
+        : r.clickedGo
+        ? '0 rows captured'
+        : r.goReady
+        ? 'Go click fail'
+        : 'Go btn nahi mila';
+      const expPart = r.exportConfirmed
+        ? ' -> ' + r.displayPath
+        : r.exportTriggered
+        ? ' (Export clicked)'
+        : '';
+      parts.push(r.label + ': ' + rowPart + expPart);
       if (i < jobs.length - 1) await sleepMs(1400);
     }
 
@@ -701,11 +758,11 @@ async function runFullSyncCycle(tabIdOverride) {
     updateSchedulePatch({ nextRunAt, lastCycleMsg: summaryMsg });
     broadcastLiveStatus({
       scanning: false,
-      phase: anySuccess ? 'SYNCED' : 'DONE',
+      phase: anySuccess ? 'SYNCED' : 'NO_DATA',
       nextRunAt,
       lastCycleMsg: summaryMsg,
     });
-    return { ok: true, summaryMsg };
+    return { ok: anySuccess, summaryMsg };
   } catch (err) {
     const errMsg = 'Cycle error: ' + (err && err.message ? err.message : String(err));
     updateSchedulePatch({ lastCycleMsg: errMsg });
@@ -1041,19 +1098,19 @@ const EXT_SYNC_POPUP_HTML = `<!doctype html>
 <html>
   <head>
     <meta charset="utf-8" />
-    <title>GD SAP Sync Bot v1.3</title>
+    <title>GD SAP Sync Bot v1.4</title>
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
     <div class="wrap">
       <div class="hdr">
-        <div class="title">GD · SAP Fiori Auto-Sync Bot v1.3</div>
+        <div class="title">GD · SAP Fiori Auto-Sync Bot v1.4</div>
         <div class="sub">Dual-Tab: VA05 Pending (va05.xlsx) + Stock Multi-Mat (stock.xlsx)</div>
       </div>
       <div id="statusBox" class="card">Loading extension state...</div>
       <div class="actions">
         <button id="toggleHudBtn" class="btn primary">Open / Close HUD on Tab (Alt+Shift+Y)</button>
-        <button id="runCycleBtn" class="btn teal">Run Reload -> Go -> Export Now</button>
+        <button id="runCycleBtn" class="btn teal">Run Go -> Sync -> Export Now</button>
         <button id="clearSlotsBtn" class="btn secondary">Clear Captured Slots</button>
       </div>
       <div class="hint">
@@ -1154,8 +1211,8 @@ document.addEventListener('DOMContentLoaded', () => {
 `;
 
 const EXT_SYNC_CONTENT_JS = `(() => {
-  if (window.__GD_SAP_SYNC_BOT_V1_3__) return;
-  window.__GD_SAP_SYNC_BOT_V1_3__ = true;
+  if (window.__GD_SAP_SYNC_BOT_V1_4__) return;
+  window.__GD_SAP_SYNC_BOT_V1_4__ = true;
 
   const IS_TOP = window === window.top;
   const HOST_KEY = (() => {
@@ -1164,8 +1221,9 @@ const EXT_SYNC_CONTENT_JS = `(() => {
   const IS_SAP_HOST = /s4hana|sap\\.com|sap\\.corp/i.test(HOST_KEY);
   const CAN_BRIDGE_APP = !IS_SAP_HOST && (
     IS_TOP ||
-    /run\\.app|localhost|127\\.0\\.0\\.1|gaadidispatch|firebaseapp\\.com|web\\.app|pages\\.dev|vercel\\.app/i.test(HOST_KEY) ||
-    /GaadiDispatch/i.test(String(document.title || ''))
+    /run\\.app|localhost|127\\.0\\.0\\.1|gaadidispatch|firebaseapp\\.com|web\\.app|pages\\.dev|vercel\\.app|netlify\\.app|github\\.io/i.test(HOST_KEY) ||
+    /GaadiDispatch/i.test(String(document.title || '')) ||
+    Boolean(typeof document !== 'undefined' && document.querySelector('[data-gd-app-root], .gd-main-viewport'))
   );
   const KEY_APP_PAYLOAD = 'gd_sap_sync_bot_payload_v1';
   const KEY_APP_STATUS = 'gd_sync_bot_live_status_v1';
@@ -1184,6 +1242,7 @@ const EXT_SYNC_CONTENT_JS = `(() => {
   let schedule = {
     intervalMinutes: 0,
     postGoWaitSec: 13,
+    reloadBeforeGo: false,
     targetTabId: 0,
     targetUrlHint: '',
     targetTitle: '',
@@ -1237,16 +1296,33 @@ const EXT_SYNC_CONTENT_JS = `(() => {
 
   function isAppPage() {
     try {
+      if (IS_SAP_HOST) return false;
       const h = (location.hostname || '').toLowerCase();
       const t = (document.title || '').toLowerCase();
-      return t.includes('gaadidispatch') || Boolean(document.querySelector('[data-gd-app-root], .gd-main-viewport')) || (h === 'localhost' || h.includes('.run.app'));
+      if (t.includes('gaadidispatch') || Boolean(document.querySelector('[data-gd-app-root], .gd-main-viewport'))) {
+        return true;
+      }
+      if (location.protocol === 'file:' && Boolean(document.getElementById('root'))) {
+        return true;
+      }
+      return (
+        h === 'localhost' ||
+        h === '127.0.0.1' ||
+        h.includes('.run.app') ||
+        h.includes('.web.app') ||
+        h.includes('.firebaseapp.com') ||
+        h.includes('.pages.dev') ||
+        h.includes('.vercel.app') ||
+        h.includes('.netlify.app') ||
+        h.includes('.github.io')
+      );
     } catch {
       return false;
     }
   }
 
   function publishStatusToAppDom(st) {
-    if (!IS_TOP || !isAppPage() || !st) return;
+    if (!CAN_BRIDGE_APP || !isAppPage() || !st) return;
     try {
       localStorage.setItem(KEY_APP_STATUS, JSON.stringify(st));
     } catch { /* ignore */ }
@@ -1256,7 +1332,7 @@ const EXT_SYNC_CONTENT_JS = `(() => {
   }
 
   function deliverPayloadsToAppDom(payloads) {
-    if (!IS_TOP || !isAppPage() || !Array.isArray(payloads) || payloads.length === 0) return;
+    if (!CAN_BRIDGE_APP || !isAppPage() || !Array.isArray(payloads) || payloads.length === 0) return;
     try {
       localStorage.setItem(KEY_APP_PAYLOAD, JSON.stringify({ payloads, ts: Date.now() }));
     } catch { /* ignore */ }
@@ -1264,7 +1340,7 @@ const EXT_SYNC_CONTENT_JS = `(() => {
       window.postMessage({ source: 'GD_SYNC_BOT_PUSH_PAYLOAD', payloads }, '*');
     } catch { /* ignore */ }
     const batchIds = payloads.map((p) => p && p.batchId).filter(Boolean);
-    if (batchIds.length > 0) {
+    if (batchIds.length > 0 && document.querySelector('[data-gd-app-root], .gd-main-viewport')) {
       chrome.runtime.sendMessage({ type: 'ACK_PENDING_PUSH', batchIds }, () => {
         void chrome.runtime.lastError;
       });
@@ -1272,7 +1348,7 @@ const EXT_SYNC_CONTENT_JS = `(() => {
   }
 
   function pullPendingForAppPage() {
-    if (!IS_TOP || !isAppPage()) return;
+    if (!CAN_BRIDGE_APP || !isAppPage()) return;
     chrome.runtime.sendMessage({ type: 'APP_PULL_PENDING_PUSH' }, (res) => {
       void chrome.runtime.lastError;
       if (!res || !res.ok) return;
@@ -1423,7 +1499,7 @@ const EXT_SYNC_CONTENT_JS = `(() => {
     // Fallback for Data Analysis toolbar (Filter | Sort | Hierarchy | Navigate To | [Export Arrow v])
     const toolbars = Array.from(document.querySelectorAll('.sapMTB, [role="toolbar"]'));
     for (const tb of toolbars) {
-      if (hudRoot && hudRoot.contains(tb) || !isElementVisible(tb)) continue;
+      if ((hudRoot && hudRoot.contains(tb)) || !isElementVisible(tb)) continue;
       const tbTxt = normHdr(tb.textContent || '');
       if (tbTxt.includes('filter') && (tbTxt.includes('hierarchy') || tbTxt.includes('navigate'))) {
         const rightArrows = Array.from(tb.querySelectorAll('.sapMSBArrow, button[id$="-arrowButton"], button[aria-haspopup="menu"]')).filter((x) => isElementVisible(x));
@@ -1432,22 +1508,48 @@ const EXT_SYNC_CONTENT_JS = `(() => {
         }
       }
     }
+    // OverflowToolbar fallback: if Export icon collapsed under "..." on smaller browser windows
+    const overflowPopups = Array.from(document.querySelectorAll('.sapMOTAPopover, .sapMPopover')).filter(isElementVisible);
+    for (const pop of overflowPopups) {
+      const popBtns = Array.from(pop.querySelectorAll('button, [role="button"], [role="menuitem"]')).filter(isElementVisible);
+      for (const pb of popBtns) {
+        const pTxt = normHdr(pb.textContent || '');
+        const pMeta = normHdr((pb.getAttribute('title') || '') + ' ' + (pb.getAttribute('aria-label') || '') + ' ' + (pb.id || ''));
+        if (pTxt.includes('export') || pMeta.includes('export') || pMeta.includes('spreadsheet')) {
+          return resolveSplitArrowIfPresent(pb);
+        }
+      }
+    }
+    const overflowBtns = Array.from(document.querySelectorAll('button[id$="-overflowButton"], button[title*="Overflow" i], button[aria-label*="More" i]'));
+    for (const ob of overflowBtns) {
+      if ((hudRoot && hudRoot.contains(ob)) || !isElementVisible(ob)) continue;
+      const tb = ob.closest('.sapMTB, [role="toolbar"]');
+      if (tb) return ob;
+    }
     return null;
   }
 
   function clickExportAsMenuItemIfPresent() {
-    // 1. Check if the 2-option dropdown menu is open: pick "Export As..." (NOT option 1 "Export")
+    // 1. Check if dropdown/overflow menu is open: prefer "Export As...", fallback to "Export" / "Spreadsheet"
     const popups = Array.from(document.querySelectorAll('.sapMPopover, .sapUiMnu, .sapMMenu, [role="menu"], [role="listbox"]'));
+    let fallbackExportItem = null;
     for (const pop of popups) {
       if (!isElementVisible(pop)) continue;
       const items = Array.from(pop.querySelectorAll('[role="menuitem"], .sapUiMnuItm, .sapMMenuItem, .sapMSLI, li, [role="option"], button'));
       for (const it of items) {
         if (!isElementVisible(it)) continue;
-        const txt = normHdr(it.textContent || '').replace(/\.+$/, '').trim();
+        const txt = normHdr(it.textContent || '').replace(/\\.+$/, '').trim();
+        const meta = normHdr((it.getAttribute('title') || '') + ' ' + (it.getAttribute('aria-label') || ''));
         if (txt === 'export as' || txt.startsWith('export as')) {
           return { clickedMenu: realClickElement(it), dialogAlreadyOpen: false };
         }
+        if (!fallbackExportItem && (txt === 'export' || txt === 'export to spreadsheet' || txt === 'spreadsheet' || meta.includes('export to spreadsheet'))) {
+          fallbackExportItem = it;
+        }
       }
+    }
+    if (fallbackExportItem) {
+      return { clickedMenu: realClickElement(fallbackExportItem), dialogAlreadyOpen: false };
     }
     // 2. Fallback: if "Export As" dialog opened directly without menu
     const dlgs = Array.from(document.querySelectorAll('.sapMDialog, [role="dialog"]'));
@@ -1609,18 +1711,33 @@ const EXT_SYNC_CONTENT_JS = `(() => {
 
   function collectTableSnapshot(containerEl) {
     if (containerEl.classList && containerEl.classList.contains('sapUiTable')) {
-      const hdrCells = Array.from(
-        containerEl.querySelectorAll('.sapUiTableColHdrCnt .sapUiTableCol, .sapUiTableColHdrCnt [role="columnheader"]')
+      const fixedHdrs = Array.from(
+        containerEl.querySelectorAll('.sapUiTableColHdrFixed .sapUiTableCol, .sapUiTableColHdrFixed [role="columnheader"]')
       );
+      const mainHdrs = Array.from(
+        containerEl.querySelectorAll('.sapUiTableColHdr .sapUiTableCol, .sapUiTableColHdr [role="columnheader"]')
+      );
+      const combinedHdrEls = (fixedHdrs.length > 0 || mainHdrs.length > 0)
+        ? fixedHdrs.concat(mainHdrs)
+        : Array.from(containerEl.querySelectorAll('.sapUiTableColHdrCnt .sapUiTableCol, .sapUiTableColHdrCnt [role="columnheader"]'));
+      const seenHdr = new Set();
       const rawHeaders = [];
       const keepIndices = [];
-      hdrCells.forEach((hc, idx) => {
+      let colPos = 0;
+      for (let i = 0; i < combinedHdrEls.length; i++) {
+        const hc = combinedHdrEls[i];
+        if (!hc || seenHdr.has(hc)) continue;
+        seenHdr.add(hc);
+        if (hc.classList.contains('sapUiTableRowSelectionHeader') || hc.classList.contains('sapUiTableRowActionHeader')) {
+          continue;
+        }
         const txt = cleanText(hc.textContent || '');
         if (!isGarbageHeader(txt)) {
           rawHeaders.push(txt);
-          keepIndices.push(idx);
+          keepIndices.push(colPos);
         }
-      });
+        colPos += 1;
+      }
 
       const fixedRows = Array.from(containerEl.querySelectorAll('.sapUiTableCCntFixed .sapUiTableTr, .sapUiTableCtrlFixed tbody tr'));
       const mainRows = Array.from(containerEl.querySelectorAll('.sapUiTableCCnt .sapUiTableTr, .sapUiTableCtrlMain tbody tr, .sapUiTableCtrl tbody tr'));
@@ -1629,8 +1746,8 @@ const EXT_SYNC_CONTENT_JS = `(() => {
       for (let r = 0; r < rowCount; r++) {
         const fr = fixedRows[r];
         const mr = mainRows[r];
-        const fCells = fr ? Array.from(fr.querySelectorAll('td, [role="gridcell"]')) : [];
-        const mCells = mr ? Array.from(mr.querySelectorAll('td, [role="gridcell"]')) : [];
+        const fCells = fr ? Array.from(fr.querySelectorAll('td, [role="gridcell"]')).filter((c) => !c.classList.contains('sapUiTableRowSelectionCell')) : [];
+        const mCells = mr ? Array.from(mr.querySelectorAll('td, [role="gridcell"]')).filter((c) => !c.classList.contains('sapUiTableRowSelectionCell')) : [];
         const combined = fCells.concat(mCells);
         if (combined.length === 0) continue;
         const vals = (keepIndices.length > 0 ? keepIndices : combined.map((_, idx) => idx)).map((cIdx) =>
@@ -1764,6 +1881,18 @@ const EXT_SYNC_CONTENT_JS = `(() => {
     addBatch(best.snap.rows);
 
     if (opts && opts.autoScroll) {
+      // Expand Fiori Growing List "More" button up to 10 pages if present before virtual scroll
+      for (let g = 0; g < 10 && !stopScrollRequested; g++) {
+        const moreBtn = Array.from(
+          document.querySelectorAll('.sapMGrowingListTrigger, [id$="-trigger"].sapMSLI, button[id$="-trigger"]')
+        ).find((n) => isElementVisible(n));
+        if (!moreBtn) break;
+        realClickElement(moreBtn);
+        await new Promise((r) => setTimeout(r, 650));
+        const afterGrow = collectTableSnapshot(best.element);
+        if (addBatch(afterGrow.rows) === 0 && g > 0) break;
+      }
+
       const scroller = findScrollableContainer(best.element);
       if (scroller) {
         const origTop = scroller.scrollTop;
@@ -1937,7 +2066,7 @@ const EXT_SYNC_CONTENT_JS = `(() => {
       userSelect: 'none',
       flexShrink: '0',
     });
-    const titleSpan = el('span', { fontWeight: '700', fontSize: '12px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }, 'GD · SAP Sync Bot v1.3');
+    const titleSpan = el('span', { fontWeight: '700', fontSize: '12px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }, 'GD · SAP Sync Bot v1.4');
     const hdrBtns = el('div', { display: 'flex', alignItems: 'center', gap: '4px', flexShrink: '0' });
 
     const makeHdrBtn = (label, title, onClick) =>
@@ -2142,7 +2271,7 @@ const EXT_SYNC_CONTENT_JS = `(() => {
       intRow.appendChild(b);
     });
 
-    // Post-Go Wait (10-20s) + Shared Subfolder Path
+    // Post-Go Wait (10-20s) + Smart/Reload toggle + Shared Subfolder Path
     const waitPathRow = el('div', { display: 'flex', alignItems: 'center', gap: '4px', flexWrap: 'wrap' });
     waitPathRow.appendChild(el('span', { fontSize: '10px', color: pal.muted, whiteSpace: 'nowrap' }, 'Wait Go:'));
     const waitBtns = {};
@@ -2171,10 +2300,33 @@ const EXT_SYNC_CONTENT_JS = `(() => {
       waitBtns[sec] = wb;
       waitPathRow.appendChild(wb);
     });
-    waitPathRow.appendChild(el('span', { fontSize: '10px', color: pal.muted, marginLeft: '4px' }, 'Folder:'));
+    const reloadModeBtn = el(
+      'button',
+      {
+        padding: '2px 6px',
+        borderRadius: '4px',
+        border: '1px solid ' + pal.bdr,
+        background: pal.btnBg,
+        color: pal.btnTxt,
+        fontSize: '10px',
+        fontWeight: '700',
+        cursor: 'pointer',
+        whiteSpace: 'nowrap',
+      },
+      'Reload: Smart',
+      {
+        type: 'button',
+        title: 'Smart = Go button live hai to bina page reload Go dabaye (filters safe). Always = har baar F5 reload kare.',
+        onClick: () => {
+          chrome.runtime.sendMessage({ type: 'SET_SYNC_SCHEDULE', patch: { reloadBeforeGo: !Boolean(schedule.reloadBeforeGo) } });
+        },
+      }
+    );
+    waitPathRow.appendChild(reloadModeBtn);
+    waitPathRow.appendChild(el('span', { fontSize: '10px', color: pal.muted, marginLeft: '2px' }, 'Folder:'));
     const folderInput = el('input', {
       flex: '1',
-      minWidth: '80px',
+      minWidth: '72px',
       padding: '3px 6px',
       borderRadius: '5px',
       border: '1px solid ' + pal.bdr,
@@ -2482,6 +2634,7 @@ const EXT_SYNC_CONTENT_JS = `(() => {
       modeBtns,
       intBtns,
       waitBtns,
+      reloadModeBtn,
       folderInput,
       pinVaBtn,
       pickGoBtn,
@@ -2562,6 +2715,12 @@ const EXT_SYNC_CONTENT_JS = `(() => {
       btn.style.background = active ? '#0369a1' : pal.btnBg;
       btn.style.color = active ? '#ffffff' : pal.btnTxt;
     });
+    if (uiRefs.reloadModeBtn) {
+      const alwaysReload = Boolean(schedule.reloadBeforeGo);
+      uiRefs.reloadModeBtn.textContent = alwaysReload ? 'Reload: Always' : 'Reload: Smart';
+      uiRefs.reloadModeBtn.style.background = alwaysReload ? '#b45309' : '#0f766e';
+      uiRefs.reloadModeBtn.style.color = '#ffffff';
+    }
 
     if (uiRefs.folderInput && document.activeElement !== uiRefs.folderInput) {
       uiRefs.folderInput.value = schedule.subfolder !== undefined ? schedule.subfolder : 'SAP_Sync';
@@ -2931,14 +3090,19 @@ const EXT_SYNC_CONTENT_JS = `(() => {
         if (res.liveStatus) publishStatusToAppDom(res.liveStatus);
       }
       pullPendingForAppPage();
+      setTimeout(pullPendingForAppPage, 1600);
     });
 
     window.addEventListener('message', (ev) => {
       if (ev.source !== window || !ev.data || ev.data.source !== 'GD_APP_CMD') return;
       if (ev.data.action === 'REQUEST_SYNC_STATUS') {
         pullPendingForAppPage();
+      } else if (ev.data.action === 'ACK_SAP_SYNC_BATCH' && Array.isArray(ev.data.batchIds)) {
+        chrome.runtime.sendMessage({ type: 'ACK_PENDING_PUSH', batchIds: ev.data.batchIds }, () => {
+          void chrome.runtime.lastError;
+        });
       } else if (ev.data.action === 'REMOTE_RUN_SYNC_CYCLE') {
-        chrome.runtime.sendMessage({ type: 'RUN_FULL_HOURLY_CYCLE_NOW' }, () => {
+        chrome.runtime.sendMessage({ type: 'RUN_FULL_HOURLY_CYCLE_NOW', tabId: 0 }, () => {
           void chrome.runtime.lastError;
         });
       }
@@ -2951,7 +3115,7 @@ const EXT_SYNC_CONTENT_JS = `(() => {
 })();
 `;
 
-const EXT_SYNC_README_TXT = `GaadiDispatch SAP Fiori Auto-Sync Bot v1.3 (Dual-Tab: Pending Order + Stock Multiple Material)
+const EXT_SYNC_README_TXT = `GaadiDispatch SAP Fiori Auto-Sync Bot v1.4 (Dual-Tab: Pending Order + Stock Multiple Material)
 ================================================================================================
 
 EK HI BOT SE DONO SAP TABS AUTOMATICALLY CHALAYEIN:
@@ -2959,9 +3123,10 @@ EK HI BOT SE DONO SAP TABS AUTOMATICALLY CHALAYEIN:
    - "Pin VA05" dabayein, Go aur Exp v button sikhayein, filename: va05.xlsx
 2. Tab 2 (Stock - Multiple Materials) par Alt+Shift+Y dabayein:
    - "Pin Stock" dabayein, Go aur Exp button sikhayein, filename: stock.xlsx
-3. Timer "1 Hr (60m)" aur Wait Go "13s" chunein. Har ghante Bot:
-   - Pehle Stock tab: Reload -> Go -> 13s Wait -> Live Sync + D:\\SAP_Sync\\stock.xlsx overwrite
-   - Phir VA05 tab: Reload -> Go -> 13s Wait -> Live Sync + Export As -> D:\\SAP_Sync\\va05.xlsx overwrite
+3. Smart Mode (Default): Go button screen par alive ho to reload skip hota hai (filters safe rehte hain)!
+   Wait Go "13s" aur Timer "1 Hr (60m)" chunein. Har ghante Bot:
+   - Pehle Stock tab: Go -> 13s Wait -> Live Sync + D:\\SAP_Sync\\stock.xlsx overwrite
+   - Phir VA05 tab: Go -> 13s Wait -> Live Sync + Export As -> D:\\SAP_Sync\\va05.xlsx overwrite
 
 D:\\SAP_Sync ME SAVE KARNE KE LIYE BROWSER SETTING:
 - Edge/Chrome Settings -> Downloads me Location = "D:\\" (Folder = SAP_Sync)
@@ -2970,7 +3135,7 @@ D:\\SAP_Sync ME SAVE KARNE KE LIYE BROWSER SETTING:
 `;
 
 export async function downloadFioriSapSyncExtensionZip(): Promise<string> {
-  const fileName = 'GaadiDispatch_Fiori_SAP_Sync_Bot_v1_3.zip';
+  const fileName = 'GaadiDispatch_Fiori_SAP_Sync_Bot_v1_4.zip';
   const blob = await createZipArchiveBlob([
     { path: 'manifest.json', data: EXT_SYNC_MANIFEST_JSON },
     { path: 'background.js', data: EXT_SYNC_BACKGROUND_JS },

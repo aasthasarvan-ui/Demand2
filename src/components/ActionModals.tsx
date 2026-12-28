@@ -1590,6 +1590,7 @@ interface CloudSyncModalProps {
   onOpenAccountLogin?: () => void;
   onSignOut: () => Promise<void>;
   onPushNow: () => Promise<void>;
+  onPullNow?: () => Promise<void>;
   onJoinWorkspaceCode: (code: string) => Promise<void>;
 }
 
@@ -1606,6 +1607,7 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
   onOpenAccountLogin,
   onSignOut,
   onPushNow,
+  onPullNow,
   onJoinWorkspaceCode,
 }) => {
   const [joinInput, setJoinInput] = useState('');
@@ -1675,8 +1677,13 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
             </div>
             <p>
               Sign in with Google or Email/Password to automatically back up your workspace in real time. Log in with
-              the same account on another PC, or share your Workspace Join Code with a
+              the same account on another PC/Phone, or share your Workspace Join Code with a
               colleague so multiple operators can work together live.
+            </p>
+            <p className="text-blue-900 bg-blue-50 border border-blue-200 rounded px-2.5 py-1.5">
+              <b>Android Phone / APK User Tip:</b> Phone APK me Google Popup ki jagah{' '}
+              <b>Email / New User / Forgot</b> button se wahi Email ID sign in karein, fir neeche PC ka{' '}
+              <b>Join Code</b> daal kar 1-tap me live SAP data pull karein.
             </p>
             <p className="text-slate-500">
               Without sign-in, your data stays safely stored locally in this browser.
@@ -1778,15 +1785,29 @@ export const CloudSyncModal: React.FC<CloudSyncModalProps> = ({
                     Last synced by <strong>{workspace.lastSyncedBy || 'You'}</strong> ·{' '}
                     {formatDisplayDateTime(workspace.updatedAtIso)}
                   </span>
-                  <button
-                    type="button"
-                    disabled={syncBusy}
-                    onClick={() => void onPushNow()}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50"
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${syncBusy ? 'animate-spin' : ''}`} />
-                    {syncBusy ? 'Syncing...' : 'Sync Now'}
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {onPullNow && (
+                      <button
+                        type="button"
+                        disabled={syncBusy}
+                        onClick={() => void onPullNow()}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50"
+                        title="PC se Cloud par save latest Pending, FG Stock aur Demands seedha Phone par pull karein"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        {syncBusy ? 'Pulling...' : 'Pull from PC'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={syncBusy}
+                      onClick={() => void onPushNow()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncBusy ? 'animate-spin' : ''}`} />
+                      {syncBusy ? 'Syncing...' : 'Push / Sync Now'}
+                    </button>
+                  </div>
                 </div>
 
                 {onChangeSyncMode && (

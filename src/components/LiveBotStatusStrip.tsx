@@ -22,6 +22,7 @@ import {
   SAP_SYNC_LIVE_STATUS_KEY,
   SapSyncBotLiveStatus,
 } from '../utils/fioriSapSyncExtension';
+import { isAndroidMobileRuntime } from '../utils/watchFolderSync';
 
 export interface Vl01nBotLiveStatus {
   app: 'VL01N';
@@ -251,8 +252,12 @@ interface LiveBotStatusStripProps {
   onOpenSyncBot: () => void;
   onOpenStockView?: () => void;
   onRunVl01nBot?: (focusTab?: boolean) => void;
+  onRunSyncBot?: () => void;
   onStopVl01nBot: () => void;
   onStopBillBot: () => void;
+  watchNeedsResume?: boolean;
+  watchFolderLabel?: string;
+  onResumeWatchPermission?: () => void;
   inAppHudOpen?: boolean;
   onToggleInAppHud?: () => void;
 }
@@ -284,8 +289,12 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
   onOpenSyncBot,
   onOpenStockView,
   onRunVl01nBot,
+  onRunSyncBot,
   onStopVl01nBot,
   onStopBillBot,
+  watchNeedsResume,
+  watchFolderLabel,
+  onResumeWatchPermission,
   inAppHudOpen,
   onToggleInAppHud,
 }) => {
@@ -297,6 +306,7 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
     }
   });
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const isAndroidRuntime = isAndroidMobileRuntime();
 
   const anyRunning = Boolean(vl01nStatus?.running || billStatus?.running || sapSyncStatus?.scanning);
 
@@ -405,13 +415,29 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
               Stock
             </button>
           )}
+          {watchNeedsResume && watchFolderLabel && onResumeWatchPermission && (
+            <button
+              type="button"
+              onClick={onResumeWatchPermission}
+              className="px-2 py-0.5 rounded border border-amber-400 bg-amber-100 hover:bg-amber-200 text-amber-950 font-bold whitespace-nowrap"
+              title={`Browser refresh ke baad "${watchFolderLabel}" Watch Folder resume karein`}
+            >
+              Resume Watch
+            </button>
+          )}
           <button
             type="button"
-            onClick={onOpenSyncBot}
+            onClick={isAndroidRuntime && onRunSyncBot ? onRunSyncBot : onOpenSyncBot}
             className="px-2 py-0.5 rounded border border-sky-200 bg-white hover:bg-sky-50 text-sky-800 font-semibold whitespace-nowrap"
-            title={sapSyncStatus?.lastCycleMsg || 'SAP Auto-Sync Bot v1.3 (Pending + Stock)'}
+            title={
+              isAndroidRuntime
+                ? 'Android: PC Cloud Pull ya Phone SAP Excel Sync kholein'
+                : sapSyncStatus?.lastCycleMsg || 'SAP Auto-Sync Bot v1.4 (Pending + Stock)'
+            }
           >
-            SAP Sync v1.3{sapSyncStatus?.scheduleMinutes ? ` (${sapSyncStatus.scheduleMinutes}m)` : ''}
+            {isAndroidRuntime
+              ? 'SAP Sync (Android)'
+              : `SAP Sync v1.4${sapSyncStatus?.scheduleMinutes ? ` (${sapSyncStatus.scheduleMinutes}m)` : ''}`}
           </button>
           <button
             type="button"
@@ -734,10 +760,20 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
                   sapSyncStatus?.scanning ? 'animate-spin' : ''
                 }`}
               />
+              {watchNeedsResume && watchFolderLabel && onResumeWatchPermission && (
+                <button
+                  type="button"
+                  onClick={onResumeWatchPermission}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-400 bg-amber-100 hover:bg-amber-200 text-amber-950 text-[10px] font-bold whitespace-nowrap transition-colors"
+                  title={`Page reload ke baad "${watchFolderLabel}" folder auto-sync permission resume karein`}
+                >
+                  Resume Watch
+                </button>
+              )}
               {sapSyncStatus && (sapSyncStatus.scheduleMinutes || 0) > 0 && (
                 <span
                   className="hidden md:inline font-mono-num text-[10px] text-sky-700 font-semibold whitespace-nowrap"
-                  title={sapSyncStatus.lastCycleMsg || 'Hourly Tab Reload -> Go -> Export schedule active'}
+                  title={sapSyncStatus.lastCycleMsg || 'Hourly Tab Smart Go -> Export schedule active'}
                 >
                   Auto {sapSyncStatus.scheduleMinutes}m
                 </span>
@@ -752,14 +788,35 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
                   <strong className="text-sky-800">{sapSyncStatus.lastRowCount}r</strong>
                 </span>
               )}
+              {onRunSyncBot && !sapSyncStatus?.scanning && (
+                <button
+                  type="button"
+                  onClick={onRunSyncBot}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-sky-700 hover:bg-sky-800 text-white text-[10px] font-bold whitespace-nowrap transition-colors"
+                  title={
+                    isAndroidRuntime
+                      ? 'Android: Office PC Cloud se latest SAP data pull karein (ya Phone SAP Sync Center kholein)'
+                      : 'SAP tabs (Stock + VA05) par 1-click Live Sync + Export abhi chalayein'
+                  }
+                >
+                  <Play className="w-2.5 h-2.5 fill-current" />
+                  {isAndroidRuntime ? 'Cloud Pull' : 'Sync'}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={onOpenSyncBot}
-                className="px-2 py-0.5 rounded border border-sky-300 bg-white hover:bg-sky-50 text-sky-800 text-[10.5px] font-bold whitespace-nowrap transition-colors"
+                className={`px-2 py-0.5 rounded border text-[10.5px] font-bold whitespace-nowrap transition-colors ${
+                  sapSyncStatus?.phase === 'ERR_NO_TAB' || sapSyncStatus?.phase === 'NO_DATA'
+                    ? 'border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-900'
+                    : 'border-sky-300 bg-white hover:bg-sky-50 text-sky-800'
+                }`}
                 title={
-                  sapSyncStatus?.lastCycleMsg
-                    ? `SAP Auto-Sync Bot v1.3 — ${sapSyncStatus.lastCycleMsg}`
-                    : 'SAP Auto-Sync Bot v1.3 (Dual-Tab: Stock Multiple Material + Pending Order)'
+                  isAndroidRuntime
+                    ? 'Android SAP Sync Options: PC Cloud Pull ya Phone Excel (VA05/MB52/VL06O)'
+                    : sapSyncStatus?.lastCycleMsg
+                    ? `SAP Auto-Sync Bot v1.4 — ${sapSyncStatus.lastCycleMsg}`
+                    : 'SAP Auto-Sync Bot v1.4 (Dual-Tab: Stock Multiple Material + Pending Order)'
                 }
               >
                 {sapSyncStatus?.scanning
@@ -770,7 +827,13 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
                     : sapSyncStatus.phase === 'EXPORTING'
                     ? 'Exporting...'
                     : 'Scanning SAP...'
-                  : 'SAP Sync v1.3'}
+                  : isAndroidRuntime
+                  ? 'SAP Sync (Android)'
+                  : sapSyncStatus?.phase === 'ERR_NO_TAB'
+                  ? 'SAP Sync (No Tab)'
+                  : sapSyncStatus?.phase === 'NO_DATA'
+                  ? 'SAP Sync (0 Rows)'
+                  : 'SAP Sync v1.4'}
               </button>
             </div>
             {onToggleInAppHud && (

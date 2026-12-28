@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import {
   classifyWatchedSpreadsheet,
+  getSpreadsheetFileAccept,
   WatchDetectedFileType,
   WatchFolderConfig,
 } from '../utils/watchFolderSync';
@@ -158,7 +159,7 @@ export const MultiFileSapDropModal: React.FC<MultiFileSapDropModalProps> = ({
             ref={inputRef}
             type="file"
             multiple
-            accept=".xlsx,.xls,.xlsm,.csv"
+            accept={getSpreadsheetFileAccept()}
             onChange={(e) => {
               if (e.target.files && e.target.files.length > 0) {
                 void addFiles(e.target.files);

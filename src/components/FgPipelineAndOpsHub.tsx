@@ -57,6 +57,7 @@ import {
   parseWhatsAppOrderMessage,
   todayDateIso,
 } from '../utils/opsEngine';
+import { getSpreadsheetFileAccept } from '../utils/watchFolderSync';
 
 export type OpsHubSubTab =
   | 'fg_pipeline'
@@ -471,7 +472,7 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
       <input
         ref={fgUploadRef}
         type="file"
-        accept=".xlsx,.xls,.csv"
+        accept={getSpreadsheetFileAccept()}
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];

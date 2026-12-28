@@ -39,6 +39,7 @@ import {
 } from '../utils/dispatchExtras';
 import { exportMasterSheetExcel, parseMasterSheetImportFile } from '../utils/excelIO';
 import { CopyableValue } from './CopyableValue';
+import { getSpreadsheetFileAccept } from '../utils/watchFolderSync';
 
 interface MasterSheetViewProps {
   vehicleDirectory: VehicleDirectoryEntry[];
@@ -400,7 +401,7 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
       <input
         ref={importRef}
         type="file"
-        accept=".xlsx,.xls,.xlsm,.csv"
+        accept={getSpreadsheetFileAccept()}
         onChange={handleImportFile}
         className="hidden"
       />

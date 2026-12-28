@@ -61,6 +61,7 @@ import {
 import { PendingOrderSummaryPanel } from './PendingOrderSummaryPanel';
 import { copyTextToClipboard, uniqueNonEmpty } from '../utils/clipboard';
 import { getDemandColorTheme } from '../utils/colorEngine';
+import { getSpreadsheetFileAccept } from '../utils/watchFolderSync';
 import {
   buildArchiveBatchBreakdown,
   buildDemandMatrixFromArchiveIds,
@@ -1664,7 +1665,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
     <input
       ref={readOnlyFileInputRef}
       type="file"
-      accept=".xlsx,.xls,.xlsm,.csv,.json"
+      accept={getSpreadsheetFileAccept(true)}
       className="hidden"
       onChange={(ev) => {
         const file = ev.target.files?.[0];

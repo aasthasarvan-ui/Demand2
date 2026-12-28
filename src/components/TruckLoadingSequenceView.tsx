@@ -59,6 +59,7 @@ import { copyTextToClipboard } from '../utils/clipboard';
 
 import { WorkspaceBrandingConfig } from '../types/demand';
 import { getDisplayBrandName } from '../utils/documentBranding';
+import { getSpreadsheetFileAccept } from '../utils/watchFolderSync';
 
 interface TruckLoadingSequenceViewProps {
   currentMatrix: DemandMatrixData | null;
@@ -1146,7 +1147,7 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
             <input
               ref={excelInputRef}
               type="file"
-              accept=".xlsx,.xls,.csv"
+              accept={getSpreadsheetFileAccept()}
               onChange={handleUploadExcel}
               className="hidden"
             />

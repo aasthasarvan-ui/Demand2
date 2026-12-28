@@ -56,6 +56,7 @@ import {
 import { TruckCostOptimizerCard } from './TruckCostOptimizerCard';
 import { AnimatedNumber, TruckLoadGauge } from './VisualEffects';
 import { playSoundFx } from '../utils/soundFx';
+import { getSpreadsheetFileAccept } from '../utils/watchFolderSync';
 import {
   AdjacentRoutePair,
   AgencyRule,
@@ -9547,7 +9548,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                 <input
                   ref={batchExcelInputRef}
                   type="file"
-                  accept=".xlsx,.xls,.csv"
+                  accept={getSpreadsheetFileAccept()}
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0];

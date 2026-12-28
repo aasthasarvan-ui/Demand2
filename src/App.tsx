@@ -140,6 +140,7 @@ import {
   isCloudWritePaused,
   joinWorkspaceByCode,
   loadCloudSyncMode,
+  pullWorkspaceStateFromCloud,
   pushWorkspaceStateToCloud,
   saveCloudSyncMode,
   saveGlobalAuthPolicy,
@@ -417,6 +418,7 @@ import {
 import {
   buildCsvFileFromSapSyncPayload,
   SAP_SYNC_LIVE_STATUS_KEY,
+  SAP_SYNC_PAYLOAD_KEY,
   SapSyncBotLiveStatus,
   SapSyncDatasetPayload,
 } from './utils/fioriSapSyncExtension';
@@ -486,9 +488,11 @@ import {
   ensureBrowserDirPermission,
   FileSystemDirectoryHandleLike,
   filterEntriesMatchingModeKeywords,
+  getSpreadsheetFileAccept,
   getWatchProcessedHash,
   getWatchProcessedKind,
   getWatchProcessedName,
+  isAndroidMobileRuntime,
   isWatchFileStable,
   loadBrowserDirHandleFromIdb,
   loadProcessedWatchSignatures,
@@ -2257,7 +2261,22 @@ export function App() {
   const [sapSyncBotStatus, setSapSyncBotStatus] = useState<SapSyncBotLiveStatus | null>(() =>
     readCachedSapSyncLiveStatus()
   );
-  const processedSapSyncBatchIdsRef = useRef<Set<string>>(new Set());
+  const processedSapSyncBatchIdsRef = useRef<Set<string>>(
+    (() => {
+      try {
+        const raw = sessionStorage.getItem('gd_sap_sync_ack_batches_v1');
+        if (raw) {
+          const arr = JSON.parse(raw);
+          if (Array.isArray(arr)) {
+            return new Set<string>(arr.map((x) => String(x || '')).filter(Boolean));
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+      return new Set<string>();
+    })()
+  );
   const [liveBotSkuLedger, setLiveBotSkuLedger] = useState<Record<string, SkuLedgerEntry>>(() => {
     try {
       const raw = localStorage.getItem(SKU_LEDGER_MIRROR_KEY);
@@ -2338,7 +2357,76 @@ export function App() {
       cacheVl01nQueueForPull(latest);
     }
 
+    const ingestSapSyncPayloads = (rawPayloads: unknown) => {
+      if (!Array.isArray(rawPayloads) || rawPayloads.length === 0) return;
+      const incoming = (rawPayloads as SapSyncDatasetPayload[]).filter(
+        (p) =>
+          p &&
+          typeof p === 'object' &&
+          p.batchId &&
+          Array.isArray(p.rows) &&
+          p.rows.length > 0 &&
+          !processedSapSyncBatchIdsRef.current.has(p.batchId)
+      );
+      const ackIds = (rawPayloads as SapSyncDatasetPayload[])
+        .map((p) => (p && typeof p === 'object' && p.batchId ? String(p.batchId) : ''))
+        .filter(Boolean);
+      if (ackIds.length > 0) {
+        window.postMessage({ source: 'GD_APP_CMD', action: 'ACK_SAP_SYNC_BATCH', batchIds: ackIds }, '*');
+      }
+      if (incoming.length === 0) return;
+
+      incoming.forEach((p) => processedSapSyncBatchIdsRef.current.add(p.batchId));
+      try {
+        const recentIds = Array.from(processedSapSyncBatchIdsRef.current).slice(-80);
+        sessionStorage.setItem('gd_sap_sync_ack_batches_v1', JSON.stringify(recentIds));
+      } catch {
+        // ignore storage errors
+      }
+      try {
+        const rawStored = localStorage.getItem(SAP_SYNC_PAYLOAD_KEY);
+        if (rawStored) {
+          const parsedStored = JSON.parse(rawStored) as { payloads?: SapSyncDatasetPayload[]; ts?: number };
+          const remaining = Array.isArray(parsedStored?.payloads)
+            ? parsedStored.payloads.filter((p) => p?.batchId && !processedSapSyncBatchIdsRef.current.has(p.batchId))
+            : [];
+          if (remaining.length > 0) {
+            localStorage.setItem(SAP_SYNC_PAYLOAD_KEY, JSON.stringify({ payloads: remaining, ts: parsedStored?.ts || Date.now() }));
+          } else {
+            localStorage.removeItem(SAP_SYNC_PAYLOAD_KEY);
+          }
+        }
+      } catch {
+        // ignore storage errors
+      }
+
+      const items = incoming.map((p) => ({
+        file: buildCsvFileFromSapSyncPayload(p),
+        type: p.reportType,
+      }));
+      void syncMultiSapFilesRef.current?.(items);
+    };
+
+    const consumeLocalStorageSapSyncPayloads = () => {
+      try {
+        const raw = localStorage.getItem(SAP_SYNC_PAYLOAD_KEY);
+        if (!raw) return;
+        const parsed = JSON.parse(raw) as { payloads?: unknown; ts?: number };
+        const ts = Number(parsed?.ts || 0);
+        if (ts > 0 && Date.now() - ts > 6 * 60 * 60 * 1000) {
+          localStorage.removeItem(SAP_SYNC_PAYLOAD_KEY);
+          return;
+        }
+        if (Array.isArray(parsed?.payloads) && parsed.payloads.length > 0) {
+          ingestSapSyncPayloads(parsed.payloads);
+        }
+      } catch {
+        // ignore malformed cache
+      }
+    };
+
     const requestBotLiveStatuses = () => {
+      consumeLocalStorageSapSyncPayloads();
       window.postMessage({ source: 'GD_APP_QUEUE', action: 'REQUEST_LIVE_STATUS' }, '*');
       window.postMessage({ source: 'GD_APP_CMD', action: 'REQUEST_BILL_LIVE_STATUS' }, '*');
       window.postMessage({ source: 'GD_APP_CMD', action: 'REQUEST_SYNC_STATUS' }, '*');
@@ -2377,23 +2465,7 @@ export function App() {
         return;
       }
       if (ev.data.source === 'GD_SYNC_BOT_PUSH_PAYLOAD' && Array.isArray(ev.data.payloads)) {
-        const incoming = (ev.data.payloads as SapSyncDatasetPayload[]).filter(
-          (p) =>
-            p &&
-            typeof p === 'object' &&
-            p.batchId &&
-            Array.isArray(p.rows) &&
-            p.rows.length > 0 &&
-            !processedSapSyncBatchIdsRef.current.has(p.batchId)
-        );
-        if (incoming.length > 0) {
-          incoming.forEach((p) => processedSapSyncBatchIdsRef.current.add(p.batchId));
-          const items = incoming.map((p) => ({
-            file: buildCsvFileFromSapSyncPayload(p),
-            type: p.reportType,
-          }));
-          void syncMultiSapFilesRef.current?.(items);
-        }
+        ingestSapSyncPayloads(ev.data.payloads);
         return;
       }
       if (ev.data.source === 'GD_BOT_OPEN_VIEW') {
@@ -3672,214 +3744,332 @@ export function App() {
     };
   }, [isCheckingQrUrl, qrStandaloneMode, qrUrlError, pushToast, computeSyncDigest]);
 
+  const applyCloudWorkspaceInfo = useCallback(
+    (
+      info: CloudWorkspaceInfo,
+      meta: {
+        colorCounter: number;
+        defaultBagWeightKg: number;
+        pendingShardCount: number;
+        archiveShardCount: number;
+      }
+    ) => {
+      setCloudWorkspace(info);
+      lastWorkspaceServerUpdatedMsRef.current = Date.parse(info.updatedAtIso || '') || 0;
+      shardCountsRef.current = {
+        pending: meta.pendingShardCount,
+        archive: meta.archiveShardCount,
+      };
+      const resetWm = loadLocalResetWatermark();
+      const blockRemoteHardMeta =
+        Boolean(resetWm?.hardMetaAtMs) &&
+        (!lastWorkspaceServerUpdatedMsRef.current ||
+          lastWorkspaceServerUpdatedMsRef.current <= resetWm!.hardMetaAtMs!);
+      markApplyingRemote(1800);
+      const nextCounter = blockRemoteHardMeta
+        ? 0
+        : meta.colorCounter === 0 &&
+          meta.pendingShardCount === 0 &&
+          meta.archiveShardCount === 0
+        ? 0
+        : Math.max(colorCounterRef.current, meta.colorCounter);
+      colorCounterRef.current = nextCounter;
+      if (!blockRemoteHardMeta) {
+        bagWeightRef.current = meta.defaultBagWeightKg;
+        setDefaultBagWeightKg(meta.defaultBagWeightKg);
+      }
+      setColorCounter(nextCounter);
+      if (cloudReadyRef.current) {
+        lastCloudDigestRef.current = computeSyncDigest(
+          cleanedRef.current,
+          archiveRef.current,
+          nextCounter,
+          bagWeightRef.current,
+          demandMetaRef.current,
+          fgStockRef.current,
+          opsConfigRef.current
+        );
+      }
+    },
+    [computeSyncDigest, markApplyingRemote]
+  );
+
+  const applyCloudWorkspaceData = useCallback(
+    (data: {
+      cleanedData?: CleanedOrderRow[];
+      archive?: ArchiveRecord[];
+      demandMeta?: Record<string, DemandLogisticsMeta>;
+      fgStock?: FgStockItem[];
+      opsConfig?: WorkspaceOpsConfig;
+      initialHydrationComplete?: boolean;
+    }) => {
+      markApplyingRemote(1800);
+      const resetWm = loadLocalResetWatermark();
+      const isRemoteOlderThan = (cutMs?: number) =>
+        Boolean(cutMs) &&
+        (!lastWorkspaceServerUpdatedMsRef.current ||
+          lastWorkspaceServerUpdatedMsRef.current <= cutMs!);
+      const blockRemotePending = isRemoteOlderThan(resetWm?.pendingAtMs);
+      const blockRemoteArchive = isRemoteOlderThan(resetWm?.archiveAtMs);
+      const blockRemoteFg = isRemoteOlderThan(resetWm?.fgAtMs);
+      const blockRemoteHardMeta = isRemoteOlderThan(resetWm?.hardMetaAtMs);
+
+      const incomingCleaned =
+        !blockRemotePending && data.cleanedData !== undefined ? data.cleanedData : undefined;
+      const incomingArchive =
+        !blockRemoteArchive && data.archive !== undefined ? data.archive : undefined;
+      const incomingMeta =
+        !blockRemoteHardMeta && data.demandMeta !== undefined ? data.demandMeta : undefined;
+      const incomingFg =
+        !blockRemoteFg && data.fgStock !== undefined ? data.fgStock : undefined;
+      const incomingOps =
+        !blockRemoteHardMeta && data.opsConfig !== undefined ? data.opsConfig : undefined;
+
+      const nextCleaned =
+        incomingCleaned !== undefined
+          ? assignSalesOrderLineItems(incomingCleaned)
+          : cleanedRef.current;
+      const nextArchive = incomingArchive !== undefined ? incomingArchive : archiveRef.current;
+      const nextMeta = incomingMeta !== undefined ? incomingMeta : demandMetaRef.current;
+      const nextFg = incomingFg !== undefined ? incomingFg : fgStockRef.current;
+      let nextOps = opsConfigRef.current;
+      if (incomingOps !== undefined) {
+        const prevOps = opsConfigRef.current;
+        const mergedBranding = incomingOps.branding
+          ? incomingOps.branding
+          : prevOps.branding || loadBrandingLocalMirror() || undefined;
+        const remoteRates = incomingOps.billingSkuRates;
+        const mergedRates =
+          remoteRates && Object.keys(remoteRates).length > 0
+            ? remoteRates
+            : prevOps.billingSkuRates || {};
+        const remoteParties = incomingOps.partyBillingDetails;
+        const mergedParties =
+          remoteParties && Object.keys(remoteParties).length > 0
+            ? remoteParties
+            : prevOps.partyBillingDetails || {};
+
+        let persistedLocalCutoff = '';
+        try {
+          persistedLocalCutoff = localStorage.getItem(FG_BASELINE_AT_KEY) || '';
+        } catch {
+          // ignore
+        }
+        const localCutoffCandidate =
+          (Date.parse(prevOps.fgBaselineAt || '') || 0) >=
+          (Date.parse(persistedLocalCutoff || '') || 0)
+            ? prevOps.fgBaselineAt || ''
+            : persistedLocalCutoff;
+        const localCutoffMs = Date.parse(localCutoffCandidate || '') || 0;
+        const remoteCutoffMs = Date.parse(incomingOps.fgBaselineAt || '') || 0;
+        const mergedFgBaselineAt =
+          localCutoffMs > remoteCutoffMs
+            ? localCutoffCandidate
+            : incomingOps.fgBaselineAt || localCutoffCandidate || '';
+        const mergedOpeningSnapshotAt =
+          (Date.parse(incomingOps.openingFgSnapshotAt || '') || 0) >=
+          (Date.parse(mergedFgBaselineAt || '') || 0)
+            ? incomingOps.openingFgSnapshotAt
+            : mergedFgBaselineAt || prevOps.openingFgSnapshotAt || '';
+
+        nextOps = {
+          ...createEmptyWorkspaceOpsConfig(),
+          ...incomingOps,
+          fgBaselineAt: mergedFgBaselineAt,
+          openingFgSnapshotAt: mergedOpeningSnapshotAt,
+          ...(mergedBranding ? { branding: mergedBranding } : {}),
+          billingSkuRates: mergedRates,
+          partyBillingDetails: mergedParties,
+          customBuilder: normalizeCustomBuilderConfig(
+            incomingOps.customBuilder ?? prevOps.customBuilder
+          ),
+        };
+        if (mergedFgBaselineAt) {
+          persistFgBaselineAt(mergedFgBaselineAt);
+        }
+        if (mergedBranding) {
+          saveBrandingLocalMirror(mergedBranding);
+        }
+        try {
+          localStorage.setItem(STORAGE_KEYS.opsConfig, JSON.stringify(nextOps));
+        } catch {
+          // ignore storage quota errors
+        }
+      }
+
+      if (incomingCleaned !== undefined) {
+        cleanedRef.current = nextCleaned;
+        setCleanedData(nextCleaned);
+      }
+      if (incomingArchive !== undefined) {
+        archiveRef.current = incomingArchive;
+        setArchive(incomingArchive);
+        if (!hasUnsavedEditsRef.current) {
+          if (incomingArchive.length === 0) {
+            setCurrentMatrix(null);
+          } else {
+            const summaries = getDistinctDemandSummaries(incomingArchive);
+            if (summaries.length > 0) {
+              const latestId = summaries[summaries.length - 1].demandId;
+              setCurrentMatrix((prev) => {
+                if (prev && prev.isMultiDemand) return prev;
+                const prevIdUp = prev?.demandId.trim().toUpperCase() || '';
+                const matchedSummary = prevIdUp
+                  ? summaries.find((s) => s.demandId.trim().toUpperCase() === prevIdUp)
+                  : undefined;
+                const targetId = matchedSummary ? matchedSummary.demandId : latestId;
+                const rebuilt = buildDemandMatrixFromArchiveIds(incomingArchive, [targetId]);
+                return rebuilt
+                  ? enrichMatrixOrderMetadata(rebuilt, nextCleaned, incomingArchive)
+                  : null;
+              });
+            } else {
+              setCurrentMatrix(null);
+            }
+          }
+        }
+      }
+      if (incomingMeta !== undefined) {
+        demandMetaRef.current = incomingMeta;
+        setDemandMeta(incomingMeta);
+      }
+      if (incomingFg !== undefined) {
+        fgStockRef.current = incomingFg;
+        setFgStock(incomingFg);
+      }
+      if (incomingOps !== undefined) {
+        opsConfigRef.current = nextOps;
+        setOpsConfig(nextOps);
+      }
+
+      const wasHydrated = cloudReadyRef.current;
+      if (data.initialHydrationComplete) {
+        cloudReadyRef.current = true;
+        lastCloudDigestRef.current = computeSyncDigest(
+          nextCleaned,
+          nextArchive,
+          colorCounterRef.current,
+          bagWeightRef.current,
+          nextMeta,
+          nextFg,
+          nextOps
+        );
+        lastPushedPendingDigestRef.current = computePendingOrdersDigest(nextCleaned);
+      }
+
+      if (
+        wasHydrated &&
+        (incomingCleaned !== undefined ||
+          incomingArchive !== undefined ||
+          incomingMeta !== undefined ||
+          incomingFg !== undefined ||
+          incomingOps !== undefined)
+      ) {
+        playSoundFx('cloud_sync');
+      }
+    },
+    [computeSyncDigest, markApplyingRemote, persistFgBaselineAt]
+  );
+
+  const handlePullCloudNow = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      if (!firebaseUser || !cloudWorkspace?.workspaceId) {
+        if (!opts?.silent) {
+          pushToast(
+            'info',
+            'Cloud Sync Connect Nahi Hai',
+            'Pehle Cloud Sync me Email/Password se Sign In karke PC ka Join Code enter karein.'
+          );
+        }
+        return;
+      }
+      if (!opts?.silent) setSyncBusy(true);
+      try {
+        await resumeFirestoreNetwork(true);
+        const pulled = await pullWorkspaceStateFromCloud(cloudWorkspace.workspaceId);
+        applyCloudWorkspaceInfo(pulled.workspace, pulled.meta);
+        applyCloudWorkspaceData(pulled.data);
+        if (!opts?.silent) {
+          const fgSkus = pulled.data.fgStock.filter((f) => (Number(f.stockQty) || 0) > 0).length;
+          playSoundFx('cloud_sync');
+          pushToast(
+            'success',
+            'PC Cloud Synced to Phone',
+            `${pulled.data.cleanedData.length} Pending · ${fgSkus} FG SKUs · ${pulled.data.archive.length} Archive rows live load ho gaye.`
+          );
+        }
+      } catch (err) {
+        if (!opts?.silent) {
+          pushToast(
+            'error',
+            'Cloud Pull Failed',
+            err instanceof Error ? err.message : 'Unable to pull latest cloud workspace.'
+          );
+        }
+      } finally {
+        if (!opts?.silent) setSyncBusy(false);
+      }
+    },
+    [
+      firebaseUser,
+      cloudWorkspace?.workspaceId,
+      applyCloudWorkspaceInfo,
+      applyCloudWorkspaceData,
+      pushToast,
+    ]
+  );
+
+  const lastHiddenAtMsRef = useRef<number>(0);
+  useEffect(() => {
+    if (typeof window === 'undefined' || !isAndroidMobileRuntime()) return;
+    if (!firebaseUser || !cloudWorkspace?.workspaceId) return;
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') {
+        lastHiddenAtMsRef.current = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        const hiddenMs =
+          lastHiddenAtMsRef.current > 0 ? Date.now() - lastHiddenAtMsRef.current : 0;
+        if (hiddenMs >= 30_000) {
+          void handlePullCloudNow({ silent: true });
+        }
+      }
+    };
+    const onOnline = () => {
+      void handlePullCloudNow({ silent: true });
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('online', onOnline);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [firebaseUser, cloudWorkspace?.workspaceId, handlePullCloudNow]);
+
+  const handleRunSapSyncBot = useCallback(() => {
+    if (isAndroidMobileRuntime()) {
+      if (firebaseUser && cloudWorkspace?.workspaceId) {
+        void handlePullCloudNow({ silent: false });
+      } else {
+        setShowWatchFolderModal(true);
+        pushToast(
+          'info',
+          'Android SAP Sync Center',
+          'Phone par 1-tap PC Cloud Pull ya Phone Excel (VA05/MB52/VL06O) select karke sync karein.'
+        );
+      }
+      return;
+    }
+    window.postMessage({ source: 'GD_APP_CMD', action: 'REMOTE_RUN_SYNC_CYCLE' }, '*');
+  }, [firebaseUser, cloudWorkspace?.workspaceId, handlePullCloudNow, pushToast]);
+
   // Live Firestore real-time subscription whenever connected to a workspace
   useEffect(() => {
     if (!firebaseUser || !cloudWorkspace?.workspaceId) return;
     const unsub = subscribeToCloudWorkspace(cloudWorkspace.workspaceId, {
-      onWorkspaceInfo: (info, meta) => {
-        setCloudWorkspace(info);
-        lastWorkspaceServerUpdatedMsRef.current = Date.parse(info.updatedAtIso || '') || 0;
-        shardCountsRef.current = {
-          pending: meta.pendingShardCount,
-          archive: meta.archiveShardCount,
-        };
-        const resetWm = loadLocalResetWatermark();
-        const blockRemoteHardMeta =
-          Boolean(resetWm?.hardMetaAtMs) &&
-          (!lastWorkspaceServerUpdatedMsRef.current ||
-            lastWorkspaceServerUpdatedMsRef.current <= resetWm!.hardMetaAtMs!);
-        markApplyingRemote(1800);
-        const nextCounter = blockRemoteHardMeta
-          ? 0
-          : meta.colorCounter === 0 &&
-            meta.pendingShardCount === 0 &&
-            meta.archiveShardCount === 0
-          ? 0
-          : Math.max(colorCounterRef.current, meta.colorCounter);
-        colorCounterRef.current = nextCounter;
-        if (!blockRemoteHardMeta) {
-          bagWeightRef.current = meta.defaultBagWeightKg;
-          setDefaultBagWeightKg(meta.defaultBagWeightKg);
-        }
-        setColorCounter(nextCounter);
-        if (cloudReadyRef.current) {
-          lastCloudDigestRef.current = computeSyncDigest(
-            cleanedRef.current,
-            archiveRef.current,
-            nextCounter,
-            bagWeightRef.current,
-            demandMetaRef.current,
-            fgStockRef.current,
-            opsConfigRef.current
-          );
-        }
-      },
-      onDataLoaded: (data) => {
-        markApplyingRemote(1800);
-        const resetWm = loadLocalResetWatermark();
-        const isRemoteOlderThan = (cutMs?: number) =>
-          Boolean(cutMs) &&
-          (!lastWorkspaceServerUpdatedMsRef.current ||
-            lastWorkspaceServerUpdatedMsRef.current <= cutMs!);
-        const blockRemotePending = isRemoteOlderThan(resetWm?.pendingAtMs);
-        const blockRemoteArchive = isRemoteOlderThan(resetWm?.archiveAtMs);
-        const blockRemoteFg = isRemoteOlderThan(resetWm?.fgAtMs);
-        const blockRemoteHardMeta = isRemoteOlderThan(resetWm?.hardMetaAtMs);
-
-        const incomingCleaned =
-          !blockRemotePending && data.cleanedData !== undefined ? data.cleanedData : undefined;
-        const incomingArchive =
-          !blockRemoteArchive && data.archive !== undefined ? data.archive : undefined;
-        const incomingMeta =
-          !blockRemoteHardMeta && data.demandMeta !== undefined ? data.demandMeta : undefined;
-        const incomingFg =
-          !blockRemoteFg && data.fgStock !== undefined ? data.fgStock : undefined;
-        const incomingOps =
-          !blockRemoteHardMeta && data.opsConfig !== undefined ? data.opsConfig : undefined;
-
-        const nextCleaned =
-          incomingCleaned !== undefined
-            ? assignSalesOrderLineItems(incomingCleaned)
-            : cleanedRef.current;
-        const nextArchive = incomingArchive !== undefined ? incomingArchive : archiveRef.current;
-        const nextMeta = incomingMeta !== undefined ? incomingMeta : demandMetaRef.current;
-        const nextFg = incomingFg !== undefined ? incomingFg : fgStockRef.current;
-        let nextOps = opsConfigRef.current;
-        if (incomingOps !== undefined) {
-          const prevOps = opsConfigRef.current;
-          const mergedBranding = incomingOps.branding
-            ? incomingOps.branding
-            : prevOps.branding || loadBrandingLocalMirror() || undefined;
-          const remoteRates = incomingOps.billingSkuRates;
-          const mergedRates =
-            remoteRates && Object.keys(remoteRates).length > 0
-              ? remoteRates
-              : prevOps.billingSkuRates || {};
-          const remoteParties = incomingOps.partyBillingDetails;
-          const mergedParties =
-            remoteParties && Object.keys(remoteParties).length > 0
-              ? remoteParties
-              : prevOps.partyBillingDetails || {};
-
-          let persistedLocalCutoff = '';
-          try {
-            persistedLocalCutoff = localStorage.getItem(FG_BASELINE_AT_KEY) || '';
-          } catch {
-            // ignore
-          }
-          const localCutoffCandidate =
-            (Date.parse(prevOps.fgBaselineAt || '') || 0) >=
-            (Date.parse(persistedLocalCutoff || '') || 0)
-              ? prevOps.fgBaselineAt || ''
-              : persistedLocalCutoff;
-          const localCutoffMs = Date.parse(localCutoffCandidate || '') || 0;
-          const remoteCutoffMs = Date.parse(incomingOps.fgBaselineAt || '') || 0;
-          const mergedFgBaselineAt =
-            localCutoffMs > remoteCutoffMs
-              ? localCutoffCandidate
-              : incomingOps.fgBaselineAt || localCutoffCandidate || '';
-          const mergedOpeningSnapshotAt =
-            (Date.parse(incomingOps.openingFgSnapshotAt || '') || 0) >=
-            (Date.parse(mergedFgBaselineAt || '') || 0)
-              ? incomingOps.openingFgSnapshotAt
-              : mergedFgBaselineAt || prevOps.openingFgSnapshotAt || '';
-
-          nextOps = {
-            ...createEmptyWorkspaceOpsConfig(),
-            ...incomingOps,
-            fgBaselineAt: mergedFgBaselineAt,
-            openingFgSnapshotAt: mergedOpeningSnapshotAt,
-            ...(mergedBranding ? { branding: mergedBranding } : {}),
-            billingSkuRates: mergedRates,
-            partyBillingDetails: mergedParties,
-            customBuilder: normalizeCustomBuilderConfig(
-              incomingOps.customBuilder ?? prevOps.customBuilder
-            ),
-          };
-          if (mergedFgBaselineAt) {
-            persistFgBaselineAt(mergedFgBaselineAt);
-          }
-          if (mergedBranding) {
-            saveBrandingLocalMirror(mergedBranding);
-          }
-          try {
-            localStorage.setItem(STORAGE_KEYS.opsConfig, JSON.stringify(nextOps));
-          } catch {
-            // ignore storage quota errors
-          }
-        }
-
-        if (incomingCleaned !== undefined) {
-          cleanedRef.current = nextCleaned;
-          setCleanedData(nextCleaned);
-        }
-        if (incomingArchive !== undefined) {
-          archiveRef.current = incomingArchive;
-          setArchive(incomingArchive);
-          if (!hasUnsavedEditsRef.current) {
-            if (incomingArchive.length === 0) {
-              setCurrentMatrix(null);
-            } else {
-              const summaries = getDistinctDemandSummaries(incomingArchive);
-              if (summaries.length > 0) {
-                const latestId = summaries[summaries.length - 1].demandId;
-                setCurrentMatrix((prev) => {
-                  if (prev && prev.isMultiDemand) return prev;
-                  const prevIdUp = prev?.demandId.trim().toUpperCase() || '';
-                  const matchedSummary = prevIdUp
-                    ? summaries.find((s) => s.demandId.trim().toUpperCase() === prevIdUp)
-                    : undefined;
-                  const targetId = matchedSummary ? matchedSummary.demandId : latestId;
-                  const rebuilt = buildDemandMatrixFromArchiveIds(incomingArchive, [targetId]);
-                  return rebuilt
-                    ? enrichMatrixOrderMetadata(rebuilt, nextCleaned, incomingArchive)
-                    : null;
-                });
-              } else {
-                setCurrentMatrix(null);
-              }
-            }
-          }
-        }
-        if (incomingMeta !== undefined) {
-          demandMetaRef.current = incomingMeta;
-          setDemandMeta(incomingMeta);
-        }
-        if (incomingFg !== undefined) {
-          fgStockRef.current = incomingFg;
-          setFgStock(incomingFg);
-        }
-        if (incomingOps !== undefined) {
-          opsConfigRef.current = nextOps;
-          setOpsConfig(nextOps);
-        }
-
-        const wasHydrated = cloudReadyRef.current;
-        if (data.initialHydrationComplete) {
-          cloudReadyRef.current = true;
-          lastCloudDigestRef.current = computeSyncDigest(
-            nextCleaned,
-            nextArchive,
-            colorCounterRef.current,
-            bagWeightRef.current,
-            nextMeta,
-            nextFg,
-            nextOps
-          );
-          lastPushedPendingDigestRef.current = computePendingOrdersDigest(nextCleaned);
-        }
-
-        if (
-          wasHydrated &&
-          (incomingCleaned !== undefined ||
-            incomingArchive !== undefined ||
-            incomingMeta !== undefined ||
-            incomingFg !== undefined ||
-            incomingOps !== undefined)
-        ) {
-          playSoundFx('cloud_sync');
-        }
-      },
+      onWorkspaceInfo: applyCloudWorkspaceInfo,
+      onDataLoaded: applyCloudWorkspaceData,
       onError: (err) => {
         if (isQuotaExceededFirestoreError(err)) {
           setCloudQuotaPausedUntilMs(getCloudWritePausedUntilMs());
@@ -3904,7 +4094,7 @@ export function App() {
       },
     });
     return () => unsub();
-  }, [firebaseUser, cloudWorkspace?.workspaceId, pushToast, computeSyncDigest, markApplyingRemote, persistFgBaselineAt]);
+  }, [firebaseUser, cloudWorkspace?.workspaceId, pushToast, applyCloudWorkspaceInfo, applyCloudWorkspaceData]);
 
   // Debounced auto-push local edits to Cloud Firestore when signed in
   useEffect(() => {
@@ -15663,7 +15853,7 @@ export function App() {
       <input
         ref={fileInputRef}
         type="file"
-        accept=".xlsx,.xls,.xlsm,.csv"
+        accept={getSpreadsheetFileAccept()}
         onChange={handleFileChange}
         className="hidden"
       />
@@ -15671,7 +15861,7 @@ export function App() {
       <input
         ref={backupFileInputRef}
         type="file"
-        accept=".xlsx,.xls,.xlsm"
+        accept={getSpreadsheetFileAccept()}
         onChange={handleImportArchiveBackupFile}
         className="hidden"
       />
@@ -15680,7 +15870,7 @@ export function App() {
       <input
         ref={readonlyPeekFileInputRef}
         type="file"
-        accept=".xlsx,.xls,.xlsm,.csv,.json,application/json"
+        accept={getSpreadsheetFileAccept(true)}
         onChange={(e) => {
           const f = e.target.files?.[0];
           e.target.value = '';
@@ -18478,8 +18668,14 @@ export function App() {
               setActiveTab('fg_pipeline');
             }}
             onRunVl01nBot={handleRunVl01nBot}
+            onRunSyncBot={handleRunSapSyncBot}
             onStopVl01nBot={handleStopVl01nBot}
             onStopBillBot={handleStopBillBot}
+            watchNeedsResume={watchNeedsPermissionResume}
+            watchFolderLabel={watchConfig.folderLabel}
+            onResumeWatchPermission={() => {
+              void handleResumeBrowserWatchPermission();
+            }}
             inAppHudOpen={inAppHudOpen}
             onToggleInAppHud={() => toggleInAppHud()}
           />
@@ -19715,6 +19911,7 @@ export function App() {
           }}
           onSignOut={handleSignOutCloud}
           onPushNow={handleManualPushCloud}
+          onPullNow={() => handlePullCloudNow({ silent: false })}
           onJoinWorkspaceCode={handleJoinWorkspaceCode}
         />
       )}
@@ -20271,6 +20468,53 @@ export function App() {
         scanHint={watchScanHint}
         logs={watchLogs}
         lastSapRecoSnapshot={lastSapRecoSnapshot}
+        cloudConnected={Boolean(firebaseUser && cloudWorkspace)}
+        cloudWorkspaceName={cloudWorkspace?.name || ''}
+        syncBusy={syncBusy}
+        onPullCloudNow={() => {
+          void handlePullCloudNow({ silent: false });
+        }}
+        onOpenCloudSync={() => {
+          setShowWatchFolderModal(false);
+          setShowCloudModal(true);
+        }}
+        onOpenMultiSapDrop={() => {
+          setShowWatchFolderModal(false);
+          setShowMultiSapDropModal(true);
+        }}
+        onImportAndroidDirectoryFiles={async (files) => {
+          const list = Array.from(files).filter(
+            (f) => /\.(xlsx|xls|xlsm|csv)$/i.test(f.name) && !f.name.startsWith('~$')
+          );
+          if (list.length === 0) {
+            pushToast(
+              'warning',
+              'No Excel Files Found',
+              'Selected phone folder me koi .xlsx/.xls/.csv SAP file nahi mili.'
+            );
+            return;
+          }
+          const classified = await Promise.all(
+            list.map(async (file) => {
+              const det = await classifyWatchedSpreadsheet(file, watchConfigRef.current);
+              const mapped: 'fg_stock' | 'pending_orders' | 'billing_obd' =
+                det === 'fg_stock'
+                  ? 'fg_stock'
+                  : det === 'billing_obd'
+                  ? 'billing_obd'
+                  : 'pending_orders';
+              return { file, type: mapped };
+            })
+          );
+          const orderWeight: Record<'fg_stock' | 'pending_orders' | 'billing_obd', number> = {
+            fg_stock: 1,
+            pending_orders: 2,
+            billing_obd: 3,
+          };
+          classified.sort((a, b) => orderWeight[a.type] - orderWeight[b.type]);
+          await handleSyncMultiSapFiles(classified);
+          setShowWatchFolderModal(false);
+        }}
         onOpenLastSapReco={openSapBillingWithTab}
         onClose={() => setShowWatchFolderModal(false)}
         onUpdateConfig={updateWatchConfigSafe}
@@ -20811,6 +21055,19 @@ export function App() {
         archive={archive}
         cleanedData={cleanedData}
         materialSlocs={opsConfig.materialSlocs}
+        cloudConnected={Boolean(firebaseUser && cloudWorkspace)}
+        syncBusy={syncBusy}
+        onPullCloudNow={() => {
+          void handlePullCloudNow({ silent: false });
+        }}
+        onOpenMultiSapDrop={() => {
+          setShowFioriBotGlobal(false);
+          setShowMultiSapDropModal(true);
+        }}
+        onOpenAndroidSyncCenter={() => {
+          setShowFioriBotGlobal(false);
+          setShowWatchFolderModal(true);
+        }}
         onApplyCapturedObds={(pairs) => handleApplyBulkObdMatches(pairs)}
         onApplyPrintedBills={(entries) => handleApplyPrintedBills(entries)}
         onOpenBulkObdModal={() => {

@@ -59,6 +59,7 @@ import {
   parseWhatsAppOrderMessage,
   reconcileSapBillingAgainstArchive,
 } from '../utils/opsEngine';
+import { getSpreadsheetFileAccept } from '../utils/watchFolderSync';
 
 /* =========================================================
    1. WHATSAPP ORDER-TEXT AUTO-PARSER MODAL (QUICK INPUT DIRECT)
@@ -982,7 +983,7 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
       <input
         ref={fileRef}
         type="file"
-        accept=".xlsx,.xls,.xlsm,.csv"
+        accept={getSpreadsheetFileAccept()}
         onChange={handleUploadFile}
         className="hidden"
       />

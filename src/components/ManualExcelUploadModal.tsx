@@ -27,6 +27,7 @@ import {
   downloadManualExcelSampleTemplate,
   parseManualDemandExcelFile,
 } from '../utils/excelIO';
+import { getSpreadsheetFileAccept } from '../utils/watchFolderSync';
 
 export type ManualExcelPlanTarget = 'create_demand' | 'append_demand' | 'add_pending';
 
@@ -389,7 +390,7 @@ export const ManualExcelUploadModal: React.FC<ManualExcelUploadModalProps> = ({
           <input
             ref={fileInputRef}
             type="file"
-            accept=".xlsx,.xls,.xlsm,.csv"
+            accept={getSpreadsheetFileAccept()}
             className="hidden"
             onChange={(e) => {
               const f = e.target.files?.[0];

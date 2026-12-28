@@ -1,18 +1,23 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Cloud,
+  Download,
+  FileSpreadsheet,
   FolderOpen,
   FolderSync,
   Pause,
   Play,
   RefreshCw,
+  Smartphone,
   Trash2,
   X,
 } from 'lucide-react';
 import { PersistedSapBillingRecoSnapshot } from '../types/demand';
 import { formatDisplayDateTime } from '../utils/demandEngine';
 import {
+  isAndroidMobileRuntime,
   WatchBackendKind,
   WatchFolderConfig,
   WatchMode,
@@ -30,6 +35,13 @@ interface WatchFolderModalProps {
   scanHint?: string;
   logs: WatchSyncLogEntry[];
   lastSapRecoSnapshot?: PersistedSapBillingRecoSnapshot | null;
+  cloudConnected?: boolean;
+  cloudWorkspaceName?: string;
+  syncBusy?: boolean;
+  onPullCloudNow?: () => void;
+  onOpenCloudSync?: () => void;
+  onOpenMultiSapDrop?: () => void;
+  onImportAndroidDirectoryFiles?: (files: FileList | File[]) => Promise<void>;
   onOpenLastSapReco?: (subTab?: 'matches' | 'mismatches' | 'unmatched' | 'date_summary') => void;
   onClose: () => void;
   onUpdateConfig: (patch: Partial<WatchFolderConfig>) => void;
@@ -54,6 +66,13 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
   scanHint,
   logs,
   lastSapRecoSnapshot = null,
+  cloudConnected = false,
+  cloudWorkspaceName = '',
+  syncBusy = false,
+  onPullCloudNow,
+  onOpenCloudSync,
+  onOpenMultiSapDrop,
+  onImportAndroidDirectoryFiles,
   onOpenLastSapReco,
   onClose,
   onUpdateConfig,
@@ -66,8 +85,12 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
   onClearLogs,
   onSaveBackupToWatchFolder,
 }) => {
+  const androidFolderInputRef = useRef<HTMLInputElement | null>(null);
+  const [androidFolderBusy, setAndroidFolderBusy] = useState(false);
+
   if (!open) return null;
 
+  const isAndroidRuntime = isAndroidMobileRuntime();
   const hasFolderSelected =
     backend === 'electron'
       ? Boolean(config.electronFolderPath)
@@ -77,6 +100,7 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
 
   const isUnsupported =
     backend === 'unsupported_file_protocol' || backend === 'unsupported_browser';
+  const showAndroidSyncCenter = isAndroidRuntime || backend === 'unsupported_browser';
 
   const modeCards: Array<{
     id: WatchMode;
@@ -141,16 +165,24 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-base font-bold text-slate-900">
-                  SAP Fiori PC Watch Folder
+                  {isAndroidRuntime ? 'Android SAP Sync Center' : 'SAP Fiori PC Watch Folder'}
                 </h2>
                 <span
                   className={`px-2 py-0.5 text-[11px] font-bold rounded border ${
                     watching
                       ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
+                      : isAndroidRuntime && cloudConnected
+                      ? 'bg-blue-50 text-blue-800 border-blue-200'
                       : 'bg-slate-100 text-slate-700 border-slate-300'
                   }`}
                 >
-                  {watching ? 'WATCHING LIVE' : 'PAUSED / OFF'}
+                  {watching
+                    ? 'WATCHING LIVE'
+                    : isAndroidRuntime
+                    ? cloudConnected
+                      ? 'ANDROID CLOUD READY'
+                      : 'ANDROID MANUAL / CLOUD'
+                    : 'PAUSED / OFF'}
                 </span>
                 {backend === 'electron' && (
                   <span className="px-2 py-0.5 text-[10px] font-semibold bg-indigo-50 text-indigo-800 border border-indigo-200 rounded">
@@ -159,7 +191,9 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
                 )}
               </div>
               <p className="text-xs text-slate-500 mt-0.5 truncate">
-                SAP Fiori / Excel VBA export save hote hi bina manual Upload dabaye auto-sync karein
+                {isAndroidRuntime
+                  ? 'Office PC ka live SAP data Cloud se pull karein ya Phone me rakhi VA05 / MB52 / VL06O Excel files sync karein'
+                  : 'SAP Fiori / Excel VBA export save hote hi bina manual Upload dabaye auto-sync karein'}
               </p>
             </div>
           </div>
@@ -176,6 +210,105 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
 
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4 text-xs">
+          {/* Android SAP Sync Center (Replaces blocked desktop showDirectoryPicker controls on Android) */}
+          {showAndroidSyncCenter && (
+            <div className="p-4 rounded-xl border border-sky-300 bg-sky-50/70 space-y-3">
+              <input
+                ref={androidFolderInputRef}
+                type="file"
+                multiple
+                accept="*/*"
+                {...({ webkitdirectory: '', directory: '' } as Record<string, string>)}
+                className="hidden"
+                onChange={(e) => {
+                  const files = e.target.files;
+                  if (files && files.length > 0 && onImportAndroidDirectoryFiles) {
+                    setAndroidFolderBusy(true);
+                    void onImportAndroidDirectoryFiles(files).finally(() => {
+                      setAndroidFolderBusy(false);
+                    });
+                  }
+                  e.target.value = '';
+                }}
+              />
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Smartphone className="w-4 h-4 text-sky-700 shrink-0" />
+                  <span className="font-bold text-slate-900 text-sm">
+                    Android SAP Live Sync Options (Phone / APK Ready)
+                  </span>
+                </div>
+                <span
+                  className={`px-2 py-0.5 text-[10px] font-bold rounded border ${
+                    cloudConnected
+                      ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                      : 'bg-amber-100 text-amber-950 border-amber-300'
+                  }`}
+                >
+                  {cloudConnected
+                    ? `Cloud Connected: ${cloudWorkspaceName || 'Workspace'}`
+                    : 'Cloud Not Connected'}
+                </span>
+              </div>
+
+              <div className="text-[11.5px] text-slate-700 leading-relaxed">
+                Android WebView/Chrome me PC wala <b>D:\SAP_Sync</b> live folder watch aur Chrome extension allow nahi hota — isliye phone par neeche diye <b>3 fast ways</b> se SAP data 1-tap me sync hota hai:
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                {cloudConnected && onPullCloudNow ? (
+                  <button
+                    type="button"
+                    disabled={syncBusy}
+                    onClick={onPullCloudNow}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-bold bg-blue-700 hover:bg-blue-800 disabled:opacity-50 text-white rounded-lg shadow-sm"
+                  >
+                    <Download className={`w-3.5 h-3.5 ${syncBusy ? 'animate-bounce' : ''}`} />
+                    {syncBusy ? 'Pulling PC Data...' : '1. Pull Latest from PC Cloud'}
+                  </button>
+                ) : (
+                  onOpenCloudSync && (
+                    <button
+                      type="button"
+                      onClick={onOpenCloudSync}
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-bold bg-blue-700 hover:bg-blue-800 text-white rounded-lg shadow-sm"
+                    >
+                      <Cloud className="w-3.5 h-3.5" />
+                      1. Connect PC Cloud Sync
+                    </button>
+                  )
+                )}
+
+                {onOpenMultiSapDrop && (
+                  <button
+                    type="button"
+                    onClick={onOpenMultiSapDrop}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-bold bg-emerald-700 hover:bg-emerald-800 text-white rounded-lg shadow-sm"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5" />
+                    2. Pick SAP Excel Files (VA05/MB52/VL06O)
+                  </button>
+                )}
+
+                {onImportAndroidDirectoryFiles && (
+                  <button
+                    type="button"
+                    disabled={androidFolderBusy}
+                    onClick={() => androidFolderInputRef.current?.click()}
+                    className="inline-flex items-center justify-center gap-1.5 px-3 py-2.5 text-xs font-bold bg-white hover:bg-slate-100 text-slate-900 border border-slate-300 rounded-lg disabled:opacity-50"
+                  >
+                    <FolderOpen className="w-3.5 h-3.5 text-sky-700" />
+                    {androidFolderBusy ? 'Scanning Folder...' : '3. Pick Phone Folder (Download / SAP)'}
+                  </button>
+                )}
+              </div>
+
+              <div className="text-[11px] text-slate-600 bg-white/90 border border-sky-200 rounded-md px-2.5 py-2 leading-relaxed">
+                <b>Best Zero-Effort Setup:</b> Office PC par <b>SAP Auto-Sync Bot</b> aur <b>Cloud Sync</b> ON rakhein → Phone par <b>Cloud Sync</b> me same <b>Email/Password + PC Join Code</b> lagayein. PC par jo bhi VA05/MB52/VL06O sync hoga wo phone par automatic (aur screen unlock/Pull tap par turant) aa jayega.
+              </div>
+            </div>
+          )}
+
           {/* Runtime Capability Notice */}
           {backend === 'unsupported_file_protocol' && (
             <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 flex items-start gap-2.5">
@@ -193,11 +326,11 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
             </div>
           )}
 
-          {backend === 'unsupported_browser' && (
+          {backend === 'unsupported_browser' && !isAndroidRuntime && (
             <div className="p-3.5 rounded-lg bg-amber-50 border border-amber-300 text-amber-950 flex items-start gap-2.5">
               <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
               <div className="leading-relaxed">
-                Is browser me File System Access API available nahi hai. Kripya Google Chrome, Microsoft Edge, ya Portable Desktop `.exe` use karein.
+                Is browser me File System Access API available nahi hai. Kripya Google Chrome, Microsoft Edge, ya Portable Desktop `.exe` use karein — ya upar <b>Pick SAP Excel Files</b> use karein.
               </div>
             </div>
           )}
@@ -231,7 +364,8 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
             </div>
           )}
 
-          {/* Selected Folder & Primary Action Bar */}
+          {/* Selected Folder & Primary Action Bar (hidden on Android when unsupported) */}
+          {!(isAndroidRuntime && backend === 'unsupported_browser') && (
           <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="min-w-0 flex-1">
@@ -367,6 +501,7 @@ export const WatchFolderModal: React.FC<WatchFolderModalProps> = ({
               )}
             </div>
           </div>
+          )}
 
           {/* Watch Mode Selector */}
           <div>

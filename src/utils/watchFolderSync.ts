@@ -387,6 +387,19 @@ export function detectWatchBackend(): WatchBackendKind {
   return 'unsupported_browser';
 }
 
+export function isAndroidMobileRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  if ((window as unknown as { GaadiAndroidBridge?: unknown }).GaadiAndroidBridge) return true;
+  return /Android/i.test(navigator.userAgent || '');
+}
+
+export function getSpreadsheetFileAccept(includeJson = false): string {
+  if (isAndroidMobileRuntime()) {
+    return '*/*';
+  }
+  return includeJson ? '.xlsx,.xls,.xlsm,.csv,.json,application/json' : '.xlsx,.xls,.xlsm,.csv';
+}
+
 export async function saveBrowserDirHandleToIdb(
   handle: FileSystemDirectoryHandleLike | null
 ): Promise<void> {

@@ -7,9 +7,12 @@ import {
   Check,
   CheckCircle2,
   ClipboardCheck,
+  Cloud,
   Copy,
   Download,
   ExternalLink,
+  FileSpreadsheet,
+  FolderOpen,
   PauseCircle,
   Play,
   Plus,
@@ -87,6 +90,7 @@ import {
   Vl02nQueuePayload,
 } from '../utils/fioriVl02nExtension';
 import { normalizeSalesOrderKey } from '../utils/soCopyTracker';
+import { isAndroidMobileRuntime } from '../utils/watchFolderSync';
 
 interface FioriVl01nBotModalProps {
   open: boolean;
@@ -96,6 +100,11 @@ interface FioriVl01nBotModalProps {
   archive: ArchiveRecord[];
   cleanedData: CleanedOrderRow[];
   materialSlocs: Record<string, string>;
+  cloudConnected?: boolean;
+  syncBusy?: boolean;
+  onPullCloudNow?: () => void;
+  onOpenMultiSapDrop?: () => void;
+  onOpenAndroidSyncCenter?: () => void;
   onApplyCapturedObds?: (
     pairs: Array<{ demandId: string; obdNo: string }>
   ) => void;
@@ -114,11 +123,17 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
   archive,
   cleanedData,
   materialSlocs,
+  cloudConnected = false,
+  syncBusy = false,
+  onPullCloudNow,
+  onOpenMultiSapDrop,
+  onOpenAndroidSyncCenter,
   onApplyCapturedObds,
   onApplyPrintedBills,
   onOpenBulkObdModal,
   onOpenDemo,
 }) => {
+  const isAndroidRuntime = isAndroidMobileRuntime();
   const [activeBotTab, setActiveBotTab] = useState<
     'vl01n' | 'vl02n' | 'billing' | 'delivery_print' | 'sap_sync' | 'cheatsheet'
   >(initialMode);
@@ -1516,7 +1531,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                   : activeBotTab === 'delivery_print'
                   ? 'Edge & Chrome SAP Fiori Delivery Note Print Bot v1.6'
                   : activeBotTab === 'sap_sync'
-                  ? 'Edge & Chrome SAP Fiori Auto-Sync Bot v1.3 (Pending + Stock Multi-Material)'
+                  ? 'Edge & Chrome SAP Fiori Auto-Sync Bot v1.4 (Pending + Stock Multi-Material)'
                   : activeBotTab === 'vl02n'
                   ? 'Edge & Chrome SAP Fiori VL02N Bulk Edit & Vehicle Swap Bot v1.0'
                   : activeBotTab === 'cheatsheet'
@@ -1608,7 +1623,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
             }`}
           >
             <RefreshCw className="w-3.5 h-3.5" />
-            5. SAP Auto-Sync (v1.3)
+            5. SAP Auto-Sync (v1.4)
           </button>
           <button
             type="button"
@@ -2116,13 +2131,69 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
             </div>
           ) : activeBotTab === 'sap_sync' ? (
             <div className="space-y-4">
+              {isAndroidRuntime && (
+                <div className="p-4 rounded-xl border border-sky-300 bg-sky-50/80 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-bold text-slate-900 text-sm flex items-center gap-2">
+                      <Cloud className="w-4 h-4 text-sky-700" />
+                      Android Phone SAP Sync Mode
+                    </div>
+                    <span
+                      className={`px-2 py-0.5 text-[10px] font-bold rounded border ${
+                        cloudConnected
+                          ? 'bg-emerald-100 text-emerald-900 border-emerald-300'
+                          : 'bg-amber-100 text-amber-950 border-amber-300'
+                      }`}
+                    >
+                      {cloudConnected ? 'PC Cloud Connected' : 'Use Phone Sync / Cloud'}
+                    </span>
+                  </div>
+                  <p className="text-[11.5px] text-slate-700 leading-relaxed">
+                    Edge/Chrome Extension (.zip) aur <b>D:\SAP_Sync</b> sirf Windows/Mac Desktop browser par chalte hain. Android phone par SAP data laane ke liye neeche ke direct options use karein:
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {onPullCloudNow && (
+                      <button
+                        type="button"
+                        disabled={syncBusy}
+                        onClick={onPullCloudNow}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-blue-700 hover:bg-blue-800 rounded-md disabled:opacity-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        {syncBusy ? 'Pulling...' : 'Pull SAP from PC Cloud'}
+                      </button>
+                    )}
+                    {onOpenMultiSapDrop && (
+                      <button
+                        type="button"
+                        onClick={onOpenMultiSapDrop}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md"
+                      >
+                        <FileSpreadsheet className="w-3.5 h-3.5" />
+                        Pick SAP Excel Files (Phone)
+                      </button>
+                    )}
+                    {onOpenAndroidSyncCenter && (
+                      <button
+                        type="button"
+                        onClick={onOpenAndroidSyncCenter}
+                        className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-bold text-slate-800 bg-white hover:bg-slate-100 border border-slate-300 rounded-md"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5 text-sky-700" />
+                        Android Sync Center
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
               {/* SAP Auto-Sync 4-Step Flow Strip */}
               <div className="grid grid-cols-1 sm:grid-cols-4 gap-2">
                 {[
-                  { n: '1', title: 'Stock Multi-Mat Tab', sub: 'Reload → Go 13s → stock.xlsx' },
-                  { n: '2', title: 'Pending Order Tab', sub: 'Reload → Go 13s → va05.xlsx' },
-                  { n: '3', title: 'Export As / 1-Click', sub: 'Dropdown + Direct Export dono' },
-                  { n: '4', title: 'D:\\SAP_Sync Overwrite', sub: 'Dono file replace + Live Sync' },
+                  { n: '1', title: 'Stock Multi-Mat Tab', sub: 'Smart Go 13s → stock.xlsx' },
+                  { n: '2', title: 'Pending Order Tab', sub: 'Smart Go 13s → va05.xlsx' },
+                  { n: '3', title: 'Export / Overflow Menu', sub: 'Direct + Export As + More...' },
+                  { n: '4', title: 'Direct Live + D:\\SAP_Sync', sub: 'Iframe-safe sync + Overwrite' },
                 ].map((s, idx) => (
                   <div
                     key={s.n}
@@ -2146,7 +2217,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div className="p-3.5 rounded-lg border border-sky-200 bg-sky-50/50 space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="font-bold text-sky-950">Step 1 · SAP Auto-Sync Extension v1.3</div>
+                    <div className="font-bold text-sky-950">Step 1 · SAP Auto-Sync Extension v1.4</div>
                     <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-white border border-sky-200 text-sky-800">
                       Edge + Chrome · Alt+Shift+Y
                     </span>
@@ -2166,10 +2237,10 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                     <Download className="w-3.5 h-3.5" />
                     {syncDownloading
                       ? 'Preparing SAP Auto-Sync ZIP...'
-                      : 'Download SAP Auto-Sync Bot v1.3 (.zip)'}
+                      : 'Download SAP Auto-Sync Bot v1.4 (.zip)'}
                   </button>
                   <div className="text-[10.5px] text-sky-950 bg-white/80 border border-sky-200 rounded px-2.5 py-1.5">
-                    <strong>Dual-Tab Sequence:</strong> Har ghante bot pehle <strong>Stock Multiple Material</strong> tab (<strong className="font-mono">stock.xlsx</strong>) aur uske baad <strong>Pending Order</strong> tab (<strong className="font-mono">va05.xlsx</strong>) dono ko reload, Go + 13s wait, live sync aur overwrite karta hai!
+                    <strong>Smart Dual-Tab Sequence:</strong> Jab SAP page par Go button alive ho to Bot bina page reload kiye (unsaved Plant/Filter safe rakhkar) seedha <strong>Go + 13s wait</strong>, Table scrape/live sync aur <strong className="font-mono">stock.xlsx / va05.xlsx</strong> overwrite karta hai!
                   </div>
                   {syncDownloadMsg && (
                     <div className="text-[11px] font-medium text-sky-900 bg-white border border-sky-200 rounded px-2.5 py-1.5">

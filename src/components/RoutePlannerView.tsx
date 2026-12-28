@@ -41,6 +41,7 @@ import {
 } from '../utils/demandEngine';
 import { CopyableValue } from './CopyableValue';
 import { TruckCostOptimizerCard } from './TruckCostOptimizerCard';
+import { getSpreadsheetFileAccept } from '../utils/watchFolderSync';
 
 interface RoutePlannerViewProps {
   cleanedData: CleanedOrderRow[];
@@ -505,7 +506,7 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
       <input
         ref={fgFileRef}
         type="file"
-        accept=".xlsx,.xls,.xlsm,.csv"
+        accept={getSpreadsheetFileAccept()}
         onChange={(e) => {
           const f = e.target.files?.[0];
           e.target.value = '';

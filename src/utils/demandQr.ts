@@ -243,16 +243,36 @@ async function encodePayloadToToken(payload: AnyCompactQrPayload): Promise<{
   };
 }
 
+const DEFAULT_SHARED_WEB_APP_URL =
+  'https://ais-pre-mwonmevymlsjxslzd7paa3-13228595520.asia-southeast1.run.app/';
+const PUBLIC_APP_URL_CACHE_KEY = 'gd_public_app_url_v1';
+
 export function getAppBaseUrlForQr(): string {
-  if (typeof window === 'undefined') return 'https://gaadidispatch.app/';
-  if (
+  if (typeof window === 'undefined') return DEFAULT_SHARED_WEB_APP_URL;
+  const origin = String(window.location.origin || '');
+  const host = String(window.location.hostname || '').toLowerCase();
+  const isLocalOrFileOrigin =
     window.location.protocol === 'file:' ||
-    !window.location.origin ||
-    window.location.origin === 'null'
-  ) {
-    return 'https://gaadidispatch.app/';
+    !origin ||
+    origin === 'null' ||
+    host === 'localhost' ||
+    host === '127.0.0.1';
+  if (isLocalOrFileOrigin) {
+    try {
+      const cached = window.localStorage.getItem(PUBLIC_APP_URL_CACHE_KEY);
+      if (cached && cached.startsWith('http')) return cached;
+    } catch {
+      // ignore storage error
+    }
+    return DEFAULT_SHARED_WEB_APP_URL;
   }
-  return `${window.location.origin}${window.location.pathname}`;
+  const liveUrl = `${origin}${window.location.pathname}`;
+  try {
+    window.localStorage.setItem(PUBLIC_APP_URL_CACHE_KEY, liveUrl);
+  } catch {
+    // ignore storage error
+  }
+  return liveUrl;
 }
 
 function renderModulesToPngDataUrl(modules: boolean[][], targetPx = 480, margin = 2): string {

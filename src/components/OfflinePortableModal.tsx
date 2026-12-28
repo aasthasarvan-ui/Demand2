@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { usePWAInstall } from './PWAInstallControls';
+import { getAppBaseUrlForQr } from '../utils/demandQr';
 
 interface OfflinePortableModalProps {
   open: boolean;
@@ -49,7 +50,7 @@ export const OfflinePortableModal: React.FC<OfflinePortableModalProps> = ({
   if (!open) return null;
 
   const isBusy = Boolean(busyAction);
-  const appUrl = typeof window !== 'undefined' ? window.location.origin : '';
+  const appUrl = getAppBaseUrlForQr().replace(/\/$/, '');
 
   const handleCopyMobileUrl = async () => {
     try {

@@ -256,6 +256,14 @@ export function installAndroidDownloadBridge(): void {
   if (window.__GD_ANDROID_BRIDGE_INSTALLED__) return;
   window.__GD_ANDROID_BRIDGE_INSTALLED__ = true;
 
+  try {
+    if (window.navigator?.storage && typeof window.navigator.storage.persist === 'function') {
+      void window.navigator.storage.persist().catch(() => {});
+    }
+  } catch {
+    // ignore storage persist unsupported
+  }
+
   const origCreateObjectUrl = URL.createObjectURL.bind(URL);
   const origRevokeObjectUrl = URL.revokeObjectURL.bind(URL);
 
@@ -420,14 +428,27 @@ export function installAndroidDownloadBridge(): void {
   if (window.navigator?.mediaDevices?.getUserMedia) {
     const origGetUserMedia = window.navigator.mediaDevices.getUserMedia.bind(window.navigator.mediaDevices);
     window.navigator.mediaDevices.getUserMedia = async (constraints) => {
+      let askedAndroidCamera = false;
       if (constraints && typeof constraints === 'object' && 'video' in constraints && constraints.video) {
         try {
-          window.GaadiAndroidBridge?.requestCameraPermission?.();
+          if (window.GaadiAndroidBridge?.requestCameraPermission) {
+            window.GaadiAndroidBridge.requestCameraPermission();
+            askedAndroidCamera = true;
+          }
         } catch {
           // ignore
         }
       }
-      return origGetUserMedia(constraints);
+      try {
+        return await origGetUserMedia(constraints);
+      } catch (err) {
+        const errName = err && typeof err === 'object' && 'name' in err ? String((err as { name?: string }).name || '') : '';
+        if (askedAndroidCamera && /NotAllowedError|PermissionDismissedError|SecurityError/i.test(errName)) {
+          await new Promise((resolve) => window.setTimeout(resolve, 1100));
+          return origGetUserMedia(constraints);
+        }
+        throw err;
+      }
     };
   }
 

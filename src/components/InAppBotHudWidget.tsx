@@ -663,7 +663,7 @@ export const InAppBotHudWidget: React.FC<InAppBotHudWidgetProps> = ({
               : 'Sync & Delivery HUD'}
           </span>
           <span className="px-1.5 py-0.5 rounded bg-sky-500 text-slate-950 font-mono font-extrabold text-[9.5px] leading-none shrink-0">
-            {activeTab === 'vl01n' ? 'v8.8' : activeTab === 'billing' ? 'v3.3' : 'v1.3'}
+            {activeTab === 'vl01n' ? 'v8.8' : activeTab === 'billing' ? 'v3.3' : 'v1.4'}
           </span>
         </div>
 
@@ -1653,12 +1653,12 @@ export const InAppBotHudWidget: React.FC<InAppBotHudWidgetProps> = ({
 
         {activeTab === 'sync_notes' && (
           <>
-            {/* SAP Auto-Sync Bot v1.3 Card */}
+            {/* SAP Auto-Sync Bot v1.4 Card */}
             <div className="rounded-lg border border-sky-200 bg-white p-2.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <RefreshCw className={`w-3.5 h-3.5 text-sky-700 ${syncScanning ? 'animate-spin' : ''}`} />
-                  <span className="font-extrabold text-[11px] text-slate-900">SAP Auto-Sync Bot v1.3</span>
+                  <span className="font-extrabold text-[11px] text-slate-900">SAP Auto-Sync Bot v1.4</span>
                 </div>
                 <span
                   className={`px-1.5 py-0.5 rounded text-[9.5px] font-bold border ${
