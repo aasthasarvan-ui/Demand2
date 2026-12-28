@@ -682,6 +682,13 @@ jobs:
       - name: Checkout kit
         uses: actions/checkout@v4
 
+      - name: Verify Capacitor files at repo root
+        run: |
+          if [ ! -f "package.json" ] || [ ! -f "www/index.html" ]; then
+            echo "ERROR: package.json ya www/index.html repo root par nahi mile! GaadiDispatch_Android_APK_Builder folder ke ANDAR ki files root par upload karein."
+            exit 1
+          fi
+
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
@@ -693,8 +700,11 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
+      - name: Setup Android SDK & Accept Licenses
+        uses: android-actions/setup-android@v3
+
       - name: Install Capacitor dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Add Android platform & sync assets
         run: |
@@ -710,7 +720,7 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug
+          ./gradlew assembleDebug --no-daemon
           cp app/build/outputs/apk/debug/app-debug.apk ../GaadiDispatch_Android_1.0.0.apk
 
       - name: Upload GaadiDispatch_Android_1.0.0.apk
@@ -718,6 +728,7 @@ jobs:
         with:
           name: GaadiDispatch_Android_APK
           path: GaadiDispatch_Android_1.0.0.apk
+          retention-days: 30
 `;
 
   const readmeTxt = toCrlf(`GaadiDispatch — Android App (.apk) Builder Kit
