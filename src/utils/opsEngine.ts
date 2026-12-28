@@ -4015,6 +4015,31 @@ export function reconcileSapBillingAgainstArchive(
     return [];
   });
 
+  // PASS 7: Backdated Material Avail. Date / Planned GI recovery for Partial SOs
+  // In SAP S/4HANA Cloud VL06O, a partial delivery created today (e.g. 100 bags of a 200-bag SO)
+  // often carries the original Sales Order's older Material Avail. Date / Planned GI (e.g. 17.12 vs 19.12).
+  // Runs LAST so all same/future-date demands claim their OBDs first; requires exact Vehicle + Material
+  // + (SO or DR/AG/POS or Party) and an unconsumed bucket so double-trips are never falsely merged.
+  runGlobalPass((ds, lg, effectiveSo) => {
+    if (!ds.b.normVeh || !lg.normMat) return [];
+    const base = allBuckets.filter((sb) => {
+      if (sb.consumed || !sb.normVeh) return false;
+      if (!vehMatchesForSapReco(sb.normVeh, ds.b.normVeh)) return false;
+      if (!materialsMatchForSapReco(lg.normMat, sb.normMat)) return false;
+      if (!isObdTripCompatibleForLine(ds, sb, lg)) return false;
+      const partyOrSo =
+        (Boolean(effectiveSo) && Boolean(sb.normSo) && sb.normSo === effectiveSo) ||
+        drOrAgMatches(lg, sb) ||
+        partyNameMatches(lg, sb);
+      if (!partyOrSo) return false;
+      if (effectiveSo && sb.normSo && sb.normSo !== effectiveSo) return false;
+      return true;
+    });
+    if (base.length === 0) return [];
+    const exactQty = obdGroupSumMatchesQty(base, lg.plannedQty);
+    return exactQty.length > 0 ? exactQty : base;
+  });
+
   // =========================================================================
   // EXTRA / UNPLANNED SAP ATTRIBUTION (SAME MATCHED OBD OR UNIQUE SAME-DATE TRUCK)
   // Captures cases where Planned Demand was 86 bags but SAP billed 91 bags across

@@ -186,6 +186,8 @@ export interface ArchiveRecord {
   qty: number;
   status: DemandStatus | string;
   sapObdNo: string;
+  sapBillNo?: string;
+  billPrintedAt?: string;
   obdDateIso?: string;
   obdPunchedAt?: string;
   colorCode: string;
@@ -422,6 +424,7 @@ export interface RowWiseDemandLine {
   qty: number;
   status: string;
   sapObdNo: string;
+  sapBillNo?: string;
   channel?: DispatchChannel;
   posCode?: string;
   isManual?: boolean;

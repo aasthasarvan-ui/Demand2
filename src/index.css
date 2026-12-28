@@ -1991,10 +1991,10 @@ html.dark thead tr.bg-\[\#1F4E78\] {
   position: relative;
 }
 
-.gd-universal-grid-surface [data-gd-flex-box-sized="1"] table thead th {
+.gd-universal-grid-surface [data-gd-flex-box-sized="1"] table thead {
   position: sticky;
   top: 0;
-  z-index: 5;
+  z-index: 12;
 }
 
 .gd-universal-grid-surface [data-gd-flex-box] {
@@ -2218,10 +2218,15 @@ html.dark thead tr.bg-\[\#1F4E78\] {
     line-height: 1.32 !important;
   }
 
-  html[data-sap-mode="1"] .gd-universal-grid-surface .gd-freeze-panes thead th {
+  html[data-sap-mode="1"] .gd-universal-grid-surface .gd-freeze-panes thead {
     position: sticky;
     top: 0;
-    z-index: 12;
+    z-index: 30;
+  }
+
+  html[data-sap-mode="1"] .gd-universal-grid-surface .gd-freeze-panes thead th:not(.gd-col-sr):not(.gd-col-party):not(.gd-col-total) {
+    position: static;
+    top: auto;
   }
 
   html[data-sap-mode="1"] main table tbody tr:hover:not([data-demand-row="true"]) td {

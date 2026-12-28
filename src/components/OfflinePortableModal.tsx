@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import {
+  Check,
   CheckCircle2,
+  Copy,
   Download,
   FileArchive,
   FileCode2,
@@ -9,8 +11,10 @@ import {
   HardDrive,
   Laptop,
   PackageCheck,
+  Smartphone,
   X,
 } from 'lucide-react';
+import { usePWAInstall } from './PWAInstallControls';
 
 interface OfflinePortableModalProps {
   open: boolean;
@@ -21,6 +25,7 @@ interface OfflinePortableModalProps {
   onDownloadOfflineHtml: (includeData: boolean) => void;
   onDownloadWindowsPortableKit: (includeData: boolean) => void;
   onDownloadExeBuilderKit: (includeData: boolean) => void;
+  onDownloadAndroidApkBuilderKit?: (includeData: boolean) => void;
   onDownloadOfflineExcelSoftwareZip?: () => void;
 }
 
@@ -33,13 +38,30 @@ export const OfflinePortableModal: React.FC<OfflinePortableModalProps> = ({
   onDownloadOfflineHtml,
   onDownloadWindowsPortableKit,
   onDownloadExeBuilderKit,
+  onDownloadAndroidApkBuilderKit,
   onDownloadOfflineExcelSoftwareZip,
 }) => {
   const [includeCurrentData, setIncludeCurrentData] = useState(true);
+  const [copiedUrl, setCopiedUrl] = useState(false);
+  const [showMobileHint, setShowMobileHint] = useState(false);
+  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
 
   if (!open) return null;
 
   const isBusy = Boolean(busyAction);
+  const appUrl = typeof window !== 'undefined' ? window.location.origin : '';
+
+  const handleCopyMobileUrl = async () => {
+    try {
+      if (navigator.clipboard && appUrl) {
+        await navigator.clipboard.writeText(appUrl);
+        setCopiedUrl(true);
+        window.setTimeout(() => setCopiedUrl(false), 2000);
+      }
+    } catch {
+      // ignore clipboard restriction
+    }
+  };
 
   return (
     <div className="no-print fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5">
@@ -52,10 +74,10 @@ export const OfflinePortableModal: React.FC<OfflinePortableModalProps> = ({
             </div>
             <div className="min-w-0">
               <h2 className="text-sm sm:text-base font-semibold text-slate-900 truncate">
-                Offline App, Windows Portable Launcher &amp; Portable .exe Builder
+                Offline App, Windows .exe &amp; Android App (.apk) Kits
               </h2>
               <p className="text-[11px] text-slate-500">
-                Bina internet &amp; bina installation ke local PC data storage ke saath chalayein
+                Windows PC (.exe), Android Phone (.apk / Install App) aur offline HTML storage ke saath chalayein
               </p>
             </div>
           </div>
@@ -181,6 +203,100 @@ export const OfflinePortableModal: React.FC<OfflinePortableModalProps> = ({
                   : 'Download .exe Builder (.zip)'}
               </button>
             </div>
+          </div>
+
+          {/* Option 5: Android App (.apk Builder Kit + Instant Android Install) */}
+          <div className="p-4 rounded-xl border border-violet-200 bg-violet-50/55 space-y-2.5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide bg-violet-700 text-white rounded">
+                    Option 5 · Android Phone (.apk + Instant App)
+                  </span>
+                  <h3 className="text-sm font-bold text-violet-950 flex items-center gap-1.5">
+                    <Smartphone className="w-4 h-4 text-violet-700 shrink-0" />
+                    Android App (.apk Builder Kit &amp; 1-Tap Phone Install)
+                  </h3>
+                </div>
+                <p className="text-[11px] text-slate-700 mt-1.5 leading-relaxed">
+                  <strong>Same Tested GaadiDispatch Engine + Firebase Sync:</strong> Demand,
+                  Allocation, Balance Ledger, Archive, Excel &amp; PDF reports Android phone par
+                  100% chalte hain{' '}
+                  <span className="text-violet-900 font-medium">
+                    (SAP Chrome Bot Extensions sirf PC Edge/Chrome par chalti hain)
+                  </span>
+                  . <strong>Instant Phone Install</strong> se bina PC ke turant install karein, ya{' '}
+                  <strong className="font-mono-num">.apk Builder (.zip)</strong> se{' '}
+                  <strong className="font-mono-num">BUILD_ANDROID_APK.cmd</strong> / included GitHub
+                  Cloud Builder se shareable <strong className="font-mono-num">.apk</strong> banayein.
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row lg:flex-col gap-2 shrink-0">
+                {isInstallable ? (
+                  <button
+                    type="button"
+                    onClick={() => void install()}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg shadow-xs whitespace-nowrap"
+                  >
+                    <Smartphone className="w-4 h-4" />
+                    Install Android App Now
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setShowMobileHint((v) => !v)}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-semibold text-violet-900 bg-white border border-violet-300 hover:bg-violet-100 rounded-lg whitespace-nowrap"
+                  >
+                    <Smartphone className="w-4 h-4 text-violet-700" />
+                    {isInstalled ? 'Phone App Installed ✓' : 'Instant Phone Install Steps'}
+                  </button>
+                )}
+
+                {onDownloadAndroidApkBuilderKit && (
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => onDownloadAndroidApkBuilderKit(includeCurrentData)}
+                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 text-xs font-semibold text-white bg-violet-700 hover:bg-violet-800 rounded-lg shadow-xs disabled:opacity-50 whitespace-nowrap"
+                  >
+                    <Download className="w-4 h-4" />
+                    {busyAction === 'android'
+                      ? 'Building APK Kit...'
+                      : includeCurrentData
+                      ? 'Download .apk Builder (+ Data)'
+                      : 'Download .apk Builder (.zip)'}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {showMobileHint && (
+              <div className="p-2.5 rounded-lg bg-white border border-violet-200 text-[11px] text-slate-700 flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  {isIOS ? (
+                    <span>
+                      iPhone Safari me <strong>Share → Add to Home Screen</strong> tap karein.
+                    </span>
+                  ) : (
+                    <span>
+                      Android phone Chrome me ye link kholkar <strong>Menu (⋮) → Install App</strong>{' '}
+                      tap karein: <strong className="font-mono-num text-violet-950">{appUrl}</strong>
+                    </span>
+                  )}
+                </div>
+                {appUrl && (
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyMobileUrl()}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-violet-100 hover:bg-violet-200 text-violet-950 font-semibold"
+                  >
+                    {copiedUrl ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedUrl ? 'Copied!' : 'Copy Phone Link'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Option 1: Single-File HTML (Already available) */}

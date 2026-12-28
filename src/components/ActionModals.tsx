@@ -304,6 +304,16 @@ export const MarkObdModal: React.FC<MarkObdModalProps> = ({
     return match?.sapObdNo || '';
   });
 
+  const selectedSummary = useMemo(
+    () => summaries.find((s) => s.demandId === selectedId),
+    [summaries, selectedId]
+  );
+  const hasExistingObd = Boolean(
+    selectedSummary &&
+      (selectedSummary.sapObdNo?.trim() ||
+        /SAP\s*PUNCHED|BILLED/i.test(selectedSummary.status || ''))
+  );
+
   const handleSelectChange = (newId: string) => {
     setSelectedId(newId);
     const match = summaries.find((s) => s.demandId === newId);
@@ -313,7 +323,7 @@ export const MarkObdModal: React.FC<MarkObdModalProps> = ({
   return (
     <ModalShell
       title="9. Mark SAP OBD / Billing Punched"
-      subtitle="Update archive status to SAP Punched and record the SAP OBD / Billing document number"
+      subtitle="Update archive status to SAP Punched, or clear a cancelled OBD to auto-activate Re-OBD"
       onClose={onClose}
       maxWidth="max-w-lg"
     >
@@ -337,7 +347,8 @@ export const MarkObdModal: React.FC<MarkObdModalProps> = ({
           >
             {summaries.map((s) => (
               <option key={s.demandId} value={s.demandId}>
-                [{s.colorCode}] {s.vehicleNo} — {s.demandId} (Qty {s.totalQty})
+                [{s.colorCode}] {s.vehicleNo} — {s.demandId} (Qty {s.totalQty}
+                {s.sapObdNo ? ` · OBD ${s.sapObdNo}` : ''})
               </option>
             ))}
           </select>
@@ -357,22 +368,41 @@ export const MarkObdModal: React.FC<MarkObdModalProps> = ({
           />
         </div>
 
-        <div className="flex items-center justify-end gap-2 pt-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50"
-          >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={!selectedId}
-            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50"
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            Mark SAP Punched
-          </button>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+          <div>
+            {hasExistingObd && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!selectedId) return;
+                  onConfirm(selectedId, '__CLEAR_OBD__');
+                  onClose();
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-300 hover:bg-amber-100 rounded-md"
+                title="Clear punched OBD (if cancelled in SAP) and activate Re-OBD in bot"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Cancel / Clear OBD (Re-OBD)
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-xs font-medium text-slate-700 border border-slate-300 rounded-md hover:bg-slate-50"
+            >
+              Close
+            </button>
+            <button
+              type="submit"
+              disabled={!selectedId}
+              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md disabled:opacity-50"
+            >
+              <CheckCircle2 className="w-3.5 h-3.5" />
+              Mark SAP Punched
+            </button>
+          </div>
         </div>
       </form>
     </ModalShell>

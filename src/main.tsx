@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import { SapVl01nDemoSandbox } from './components/SapVl01nDemoSandbox.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { idbSetJson } from './utils/localDbStorage';
 import './index.css';
@@ -101,8 +102,12 @@ if (import.meta.env.DEV && typeof window !== 'undefined' && 'serviceWorker' in n
   });
 }
 
+const isStandaloneSapVl01nDemo =
+  typeof window !== 'undefined' &&
+  new URLSearchParams(window.location.search).get('sap-vl01n-demo') === '1';
+
 createRoot(document.getElementById('root')!).render(
   <ErrorBoundary>
-    <App />
+    {isStandaloneSapVl01nDemo ? <SapVl01nDemoSandbox standalone /> : <App />}
   </ErrorBoundary>
 );

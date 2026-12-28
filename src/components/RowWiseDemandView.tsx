@@ -8,6 +8,7 @@ import {
   Printer,
   RotateCcw,
   Search,
+  Zap,
 } from 'lucide-react';
 import {
   ArchiveRecord,
@@ -48,6 +49,7 @@ interface RowWiseDemandViewProps {
   onExportWorkbook: () => void;
   onLoadDemand: (demandId: string) => void;
   onEditLine?: (originalLine: RowWiseDemandLine, payload: RowWiseLineEditPayload) => void;
+  onRunBackToBack?: (demandIds: string[], salesOrders: string[]) => void;
   onGoToQuickInput: () => void;
 }
 
@@ -60,6 +62,7 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
   onExportWorkbook,
   onLoadDemand,
   onEditLine,
+  onRunBackToBack,
   onGoToQuickInput,
 }) => {
   const [scope, setScope] = useState<'current' | 'all'>(() =>
@@ -204,6 +207,33 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
     () => uniqueNonEmpty(filtered.map((l) => l.drCode)),
     [filtered]
   );
+
+  const rowWiseObdStats = useMemo(() => {
+    const pendingDemandIds = new Set<string>();
+    const pendingSos = new Set<string>();
+    const punchedSos = new Set<string>();
+    let punchedLines = 0;
+    for (const l of filtered) {
+      const hasObd = Boolean((l.sapObdNo || '').trim());
+      if (hasObd) punchedLines += 1;
+      const soNorm = normalizeSalesOrderKey(l.salesOrder);
+      if (soNorm) {
+        if (hasObd) punchedSos.add(soNorm);
+        else {
+          pendingSos.add(soNorm);
+          if (l.demandId) pendingDemandIds.add(l.demandId);
+        }
+      }
+    }
+    return {
+      pendingDemandIds: Array.from(pendingDemandIds),
+      pendingSalesOrders: Array.from(pendingSos),
+      pendingSoCount: pendingSos.size,
+      punchedSoCount: punchedSos.size,
+      punchedLines,
+      totalLines: filtered.length,
+    };
+  }, [filtered]);
 
   const handleCopyTsv = async () => {
     const header = [
@@ -362,6 +392,32 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
                 All Demands ({allLines.length})
               </button>
             </div>
+
+            {onRunBackToBack && (
+              <button
+                type="button"
+                disabled={rowWiseObdStats.pendingSoCount === 0}
+                onClick={() =>
+                  onRunBackToBack(
+                    rowWiseObdStats.pendingDemandIds,
+                    rowWiseObdStats.pendingSalesOrders
+                  )
+                }
+                title={
+                  rowWiseObdStats.pendingSoCount > 0
+                    ? `Filtered Row-Wise sheet ke ${rowWiseObdStats.pendingSoCount} pending SO (${rowWiseObdStats.pendingDemandIds.length} vehicle/demand) par continue back-to-back OBD chalayein (OBD number row sheet me auto-add honge)`
+                    : 'Sabhi filtered lines par SAP OBD ban chuka hai'
+                }
+                className="gd-ui-btn inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-indigo-700 hover:bg-indigo-800 disabled:bg-slate-300 disabled:text-slate-600 rounded-md shadow-xs transition-colors whitespace-nowrap"
+              >
+                <Zap className="w-3.5 h-3.5" />
+                <span>
+                  {rowWiseObdStats.pendingSoCount > 0
+                    ? `Back-to-Back OBD (${rowWiseObdStats.pendingSoCount} SO)`
+                    : `All OBD Done (${rowWiseObdStats.punchedLines}/${rowWiseObdStats.totalLines})`}
+                </span>
+              </button>
+            )}
 
             <QuickCopyButton
               getText={() => uniqueSalesOrders.join('\n')}

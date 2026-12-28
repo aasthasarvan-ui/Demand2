@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Bot,
   Check,
   CheckCircle2,
   ChevronLeft,
@@ -91,6 +92,7 @@ interface FloatingSapPunchStripProps {
   cleanedData?: CleanedOrderRow[];
   materialSlocs?: Record<string, string>;
   onOpenMarkObd?: (demandId?: string) => void;
+  onOpenFioriBot?: () => void;
   onOpenDemandView?: () => void;
   onLoadDemand?: (demandId: string) => void;
   onOpenSapPunchSheet?: () => void;
@@ -164,6 +166,7 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
   cleanedData = [],
   materialSlocs = {},
   onOpenMarkObd,
+  onOpenFioriBot,
   onOpenDemandView,
   onLoadDemand,
   onOpenSapPunchSheet,
@@ -1380,6 +1383,26 @@ export const FloatingSapPunchStrip: React.FC<FloatingSapPunchStripProps> = ({
                   >
                     {recentCopyTag === 'vl01n' ? '✓ Grid Copied' : 'Full VL01N'}
                   </button>
+                  {onOpenFioriBot && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (insidePip) {
+                          try {
+                            window.focus();
+                          } catch {
+                            // ignore
+                          }
+                        }
+                        onOpenFioriBot();
+                      }}
+                      title="Open Chrome SAP Fiori VL01N Auto-Punch Bot"
+                      className="py-1 px-2 rounded border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-900 font-semibold inline-flex items-center gap-1 whitespace-nowrap text-[11px]"
+                    >
+                      <Bot className="w-3 h-3" />
+                      Fiori Bot
+                    </button>
+                  )}
                   {onOpenMarkObd && (
                     <button
                       type="button"

@@ -508,3 +508,279 @@ export async function exportPortableExeBuilderKit(options: {
     sizeBytes: blob.size,
   };
 }
+
+export async function exportAndroidApkBuilderKit(options: {
+  includeCurrentData: boolean;
+}): Promise<OfflineHtmlExportResult> {
+  const [{ html, storageKeyCount, recordSummary }, iconBytes] = await Promise.all([
+    buildStandaloneOfflineHtmlDocument(options.includeCurrentData),
+    resolveAppIconPngBytes(),
+  ]);
+
+  const packageJson = JSON.stringify(
+    {
+      name: 'gaadidispatch-android',
+      version: '1.0.0',
+      private: true,
+      description: 'GaadiDispatch Android APK Wrapper (Capacitor)',
+      scripts: {
+        sync: 'npx cap sync android',
+        'apk:debug': 'cd android && gradlew assembleDebug',
+      },
+      dependencies: {
+        '@capacitor/android': '^6.2.0',
+        '@capacitor/core': '^6.2.0',
+      },
+      devDependencies: {
+        '@capacitor/assets': '^3.0.5',
+        '@capacitor/cli': '^6.2.0',
+      },
+    },
+    null,
+    2
+  );
+
+  const capacitorConfigJson = JSON.stringify(
+    {
+      appId: 'com.gaadidispatch.app',
+      appName: 'GaadiDispatch',
+      webDir: 'www',
+      android: {
+        allowMixedContent: true,
+      },
+      server: {
+        androidScheme: 'https',
+      },
+    },
+    null,
+    2
+  );
+
+  const buildAndroidCmd = toCrlf(`@echo off
+setlocal enableextensions
+cd /d "%~dp0"
+
+echo ============================================================
+echo   GaadiDispatch - Android App (.apk) Builder (Capacitor)
+echo ============================================================
+echo.
+
+where node >nul 2>&1
+if errorlevel 1 (
+  echo [ERROR] Node.js is PC par install nahi hai.
+  echo Kripya https://nodejs.org se LTS Node.js install karein aur dubara chalayein.
+  pause
+  exit /b 1
+)
+
+if "%JAVA_HOME%"=="" (
+  if exist "C:\\Program Files\\Android\\Android Studio\\jbr\\bin\\java.exe" (
+    set "JAVA_HOME=C:\\Program Files\\Android\\Android Studio\\jbr"
+    set "PATH=%JAVA_HOME%\\bin;%PATH%"
+  )
+)
+
+where java >nul 2>&1
+if errorlevel 1 (
+  echo [ERROR] Java JDK 17+ ya Android Studio nahi mila.
+  echo Kripya Android Studio (https://developer.android.com/studio) install karein.
+  echo Ya bina Android Studio ke .apk banane ke liye README_ANDROID_APK.txt me GitHub Cloud Builder step dekhein!
+  pause
+  exit /b 1
+)
+
+if "%ANDROID_HOME%"=="" (
+  if exist "%LOCALAPPDATA%\\Android\\Sdk" (
+    set "ANDROID_HOME=%LOCALAPPDATA%\\Android\\Sdk"
+    set "ANDROID_SDK_ROOT=%LOCALAPPDATA%\\Android\\Sdk"
+  )
+)
+
+if "%ANDROID_HOME%"=="" (
+  echo [ERROR] Android SDK folder nahi mila (%LOCALAPPDATA%\\Android\\Sdk).
+  echo Kripya Android Studio ek baar kholkar Android SDK setup complete karein,
+  echo ya bina Android Studio ke Cloud Builder (.github/workflows/build-android-apk.yml) use karein!
+  pause
+  exit /b 1
+)
+
+if not exist "%~dp0www\\index.html" (
+  echo [ERROR] www\\index.html missing hai. App se Android APK Builder Kit dubara download karein.
+  pause
+  exit /b 1
+)
+
+echo [1/4] Installing Capacitor Android packages...
+call npm install
+if errorlevel 1 (
+  echo [ERROR] npm install failed.
+  pause
+  exit /b 1
+)
+
+if not exist "%~dp0android" (
+  echo [2/4] Creating Android Gradle project...
+  call npx cap add android
+  if errorlevel 1 (
+    echo [ERROR] npx cap add android failed.
+    pause
+    exit /b 1
+  )
+) else (
+  echo [2/4] Android folder ready.
+)
+
+if exist "%~dp0assets\\icon-only.png" (
+  echo [2b] Applying GaadiDispatch app icon...
+  call npx @capacitor/assets generate --android >nul 2>&1
+)
+
+echo [3/4] Syncing GaadiDispatch web app into Android...
+call npx cap sync android
+if errorlevel 1 (
+  echo [ERROR] npx cap sync android failed.
+  pause
+  exit /b 1
+)
+
+echo [4/4] Compiling GaadiDispatch_Android_1.0.0.apk (pehli baar 2-4 min lag sakte hain)...
+pushd "%~dp0android"
+call gradlew.bat assembleDebug
+set "BUILD_ERR=%ERRORLEVEL%"
+popd
+
+if not "%BUILD_ERR%"=="0" (
+  echo [ERROR] Gradle APK build failed.
+  pause
+  exit /b 1
+)
+
+if not exist "%~dp0dist-apk" mkdir "%~dp0dist-apk"
+if exist "%~dp0android\\app\\build\\outputs\\apk\\debug\\app-debug.apk" (
+  copy /Y "%~dp0android\\app\\build\\outputs\\apk\\debug\\app-debug.apk" "%~dp0dist-apk\\GaadiDispatch_Android_1.0.0.apk" >nul
+  echo.
+  echo [DONE] Android APK tayyar hai: "%~dp0dist-apk\\GaadiDispatch_Android_1.0.0.apk"
+  echo Is .apk ko WhatsApp/USB se phone par bhej kar Install karein!
+  start "" "%~dp0dist-apk"
+) else (
+  echo [WARN] APK build hui par output path standard folder me nahi mila. android\\app\\build\\outputs\\apk\\ check karein.
+)
+pause
+`);
+
+  const githubWorkflowYml = `name: Build GaadiDispatch Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout kit
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Install Capacitor dependencies
+        run: npm install
+
+      - name: Add Android platform & sync assets
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          if [ -f "assets/icon-only.png" ]; then
+            npx @capacitor/assets generate --android || true
+          fi
+          npx cap sync android
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../GaadiDispatch_Android_1.0.0.apk
+
+      - name: Upload GaadiDispatch_Android_1.0.0.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: GaadiDispatch_Android_APK
+          path: GaadiDispatch_Android_1.0.0.apk
+`;
+
+  const readmeTxt = toCrlf(`GaadiDispatch — Android App (.apk) Builder Kit
+=============================================
+
+Is kit me aapki exact GaadiDispatch app ("www\\index.html") + Capacitor Android config
+shamil hai — isse bani .apk me Demand, Allocation, Excel, Archive, Balance aur Firebase
+Sync sab 100% same kaam karta hai (SAP Fiori Browser Bots sirf PC Chrome/Edge par chalte hain).
+
+TAREEKA 1 (Sabse Aasan — Bina APK Build Kiye Phone Me Install, 10 Seconds):
+- Android phone ke Chrome me apna GaadiDispatch Web App URL kholein.
+- Chrome Menu (3 dots) -> "Install App" ya "Add to Home Screen" tap karein.
+- Phone me bilkul asli App icon aur full-screen app ban jayega aur updates auto aayengi!
+
+TAREEKA 2 (Bina Android Studio Ke Cloud Me .apk Banayein — Free GitHub Actions):
+- Agar aapne apna main GaadiDispatch app GitHub se connect/sync kiya hai, to GitHub repo
+  ke "Actions" tab me "Build GaadiDispatch Android APK" -> "Run workflow" dabayein.
+- Ya agar aap is ZIP kit ko alag GitHub repo me upload kar rahe hain (IMPORTANT):
+  1. Browser se drag-drop karne par bahar wala "GaadiDispatch_Android_APK_Builder" folder
+     upload NA karein — uske ANDAR ki files (package.json, capacitor.config.json, www/)
+     seedha repo ke ROOT par upload karein!
+  2. GitHub web upload aksar hidden ".github" folder skip kar deta hai — isliye repo par
+     "Add file -> Create new file" se path likhein: .github/workflows/build-android-apk.yml
+     aur is folder ki file "GITHUB_WORKFLOW_build-android-apk.yml" ka content paste karein.
+  3. Phir GitHub "Actions" tab -> "Build GaadiDispatch Android APK" -> "Run workflow" dabayein!
+
+TAREEKA 3 (Apne Windows PC Par .apk Banayein):
+1. PC par Node.js LTS aur Android Studio (SDK ke saath) install karein.
+2. Is folder me "BUILD_ANDROID_APK.cmd" par double-click karein.
+3. Build complete hone par "dist-apk\\GaadiDispatch_Android_1.0.0.apk" ban jayegi.
+4. Is .apk ko Android phone par copy karke install karein ("Install unknown apps" allow karein).
+`);
+
+  const root = 'GaadiDispatch_Android_APK_Builder';
+  const entries: ZipEntryInput[] = [
+    { path: `${root}/package.json`, data: packageJson },
+    { path: `${root}/capacitor.config.json`, data: capacitorConfigJson },
+    { path: `${root}/BUILD_ANDROID_APK.cmd`, data: buildAndroidCmd },
+    { path: `${root}/README_ANDROID_APK.txt`, data: readmeTxt },
+    { path: `${root}/GITHUB_WORKFLOW_build-android-apk.yml`, data: githubWorkflowYml },
+    { path: `${root}/.github/workflows/build-android-apk.yml`, data: githubWorkflowYml },
+    { path: `${root}/www/index.html`, data: html },
+  ];
+
+  if (iconBytes.byteLength > 100) {
+    entries.push({ path: `${root}/icon.png`, data: iconBytes });
+    entries.push({ path: `${root}/assets/icon-only.png`, data: iconBytes });
+  }
+
+  const blob = await createZipArchiveBlob(entries);
+  const stamp = getDateStamp();
+  const filename = options.includeCurrentData
+    ? `GaadiDispatch_Android_APK_Builder_With_Data_${stamp}.zip`
+    : `GaadiDispatch_Android_APK_Builder_Kit_${stamp}.zip`;
+
+  triggerBlobDownload(blob, filename);
+
+  return {
+    filename,
+    includedData: options.includeCurrentData,
+    storageKeyCount,
+    recordSummary,
+    sizeBytes: blob.size,
+  };
+}
+

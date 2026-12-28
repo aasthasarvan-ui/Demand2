@@ -7,12 +7,14 @@ import {
   BookMarked,
   BookOpen,
   Calculator,
+  Check,
   CheckCircle2,
   ChevronDown,
   ClipboardList,
   Cloud,
   Code2,
   Command,
+  Copy,
   Database,
   DatabaseBackup,
   Factory,
@@ -377,6 +379,7 @@ import {
   getNextUncopiedFromStorage,
   markSalesOrderCopied,
   markSalesOrdersCopied,
+  normalizeSalesOrderKey,
 } from './utils/soCopyTracker';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallControls';
 import { SoundControlsPopover } from './components/VisualEffects';
@@ -398,6 +401,36 @@ import {
 import { MultiFileSapDropModal } from './components/MultiFileSapDropModal';
 import { DailyAuditModal } from './components/DailyAuditModal';
 import { FloatingSapPunchStrip } from './components/FloatingSapPunchStrip';
+import { FioriVl01nBotModal } from './components/FioriVl01nBotModal';
+import { InAppBotHudWidget, InAppHudTab } from './components/InAppBotHudWidget';
+import {
+  BILL_BOT_LIVE_STATUS_KEY,
+  BillBotLiveStatus,
+  computeLiveBotTodayStats,
+  LiveBotStatusStrip,
+  readCachedBillLiveStatus,
+  readCachedSapSyncLiveStatus,
+  readCachedVl01nLiveStatus,
+  VL01N_BOT_LIVE_STATUS_KEY,
+  Vl01nBotLiveStatus,
+} from './components/LiveBotStatusStrip';
+import {
+  buildCsvFileFromSapSyncPayload,
+  SAP_SYNC_LIVE_STATUS_KEY,
+  SapSyncBotLiveStatus,
+  SapSyncDatasetPayload,
+} from './utils/fioriSapSyncExtension';
+import { SapVl01nDemoModal } from './components/SapVl01nDemoSandbox';
+import {
+  applySkuLedgerToQueuePayload,
+  buildFioriVl01nQueuePayload,
+  cacheVl01nQueueForPull,
+  clearVl01nDemandMemoryInExtension,
+  publishVl01nDemandSignal,
+  publishVl01nQueueToExtension,
+  SKU_LEDGER_MIRROR_KEY,
+  SkuLedgerEntry,
+} from './utils/fioriVl01nExtension';
 import { ThermalTicketModal } from './components/ThermalTicketModal';
 import {
   DEFAULT_EXCEL_SHEET_LAYOUT,
@@ -436,6 +469,7 @@ import {
   AuthModalTab,
 } from './components/AuthAccountModal';
 import {
+  exportAndroidApkBuilderKit,
   exportExactOfflineHtmlApp,
   exportPortableExeBuilderKit,
   exportWindowsPortableLauncherKit,
@@ -2176,6 +2210,355 @@ export function App() {
   const [showDowngradeModal, setShowDowngradeModal] = useState(false);
   const [showBorrowModal, setShowBorrowModal] = useState(false);
   const [showBulkObdModal, setShowBulkObdModal] = useState(false);
+  const [showFioriBotGlobal, setShowFioriBotGlobal] = useState(false);
+  const [fioriBotInitialMode, setFioriBotInitialMode] = useState<'vl01n' | 'billing' | 'delivery_print' | 'sap_sync'>('vl01n');
+  const [inAppHudOpen, setInAppHudOpen] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('gd_inapp_bot_hud_open_v1') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [inAppHudTab, setInAppHudTab] = useState<InAppHudTab>(() => {
+    try {
+      const v = localStorage.getItem('gd_inapp_bot_hud_tab_v1');
+      return v === 'billing' || v === 'sync_notes' || v === 'audit' ? v : 'vl01n';
+    } catch {
+      return 'vl01n';
+    }
+  });
+  const toggleInAppHud = useCallback((next?: boolean) => {
+    setInAppHudOpen((prev) => {
+      const val = typeof next === 'boolean' ? next : !prev;
+      try {
+        localStorage.setItem('gd_inapp_bot_hud_open_v1', val ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      return val;
+    });
+  }, []);
+  const handleChangeInAppHudTab = useCallback((tab: InAppHudTab) => {
+    setInAppHudTab(tab);
+    try {
+      localStorage.setItem('gd_inapp_bot_hud_tab_v1', tab);
+    } catch {
+      // ignore
+    }
+  }, []);
+  const [showVl01nDemoModal, setShowVl01nDemoModal] = useState(false);
+  const [quickQueueCopied, setQuickQueueCopied] = useState(false);
+  const [vl01nBotStatus, setVl01nBotStatus] = useState<Vl01nBotLiveStatus | null>(() =>
+    readCachedVl01nLiveStatus()
+  );
+  const [billBotStatus, setBillBotStatus] = useState<BillBotLiveStatus | null>(() =>
+    readCachedBillLiveStatus()
+  );
+  const [sapSyncBotStatus, setSapSyncBotStatus] = useState<SapSyncBotLiveStatus | null>(() =>
+    readCachedSapSyncLiveStatus()
+  );
+  const processedSapSyncBatchIdsRef = useRef<Set<string>>(new Set());
+  const [liveBotSkuLedger, setLiveBotSkuLedger] = useState<Record<string, SkuLedgerEntry>>(() => {
+    try {
+      const raw = localStorage.getItem(SKU_LEDGER_MIRROR_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') return parsed as Record<string, SkuLedgerEntry>;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    return {};
+  });
+
+  const liveBotTodayStats = useMemo(
+    () => computeLiveBotTodayStats(archive, currentMatrix, liveBotSkuLedger),
+    [archive, currentMatrix, liveBotSkuLedger]
+  );
+
+  const handleStopVl01nBot = useCallback(() => {
+    window.postMessage({ source: 'GD_APP_QUEUE', action: 'REMOTE_STOP_AUTORUN' }, '*');
+    setVl01nBotStatus((prev) => {
+      if (!prev) return prev;
+      const next: Vl01nBotLiveStatus = {
+        ...prev,
+        running: false,
+        phase: 'STOPPED',
+        updatedAt: Date.now(),
+      };
+      try {
+        localStorage.setItem(VL01N_BOT_LIVE_STATUS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const handleRunVl01nBot = useCallback((focusTab?: boolean | unknown) => {
+    const shouldFocus = typeof focusTab === 'boolean' ? focusTab : true;
+    window.postMessage({ source: 'GD_APP_QUEUE', action: 'REMOTE_START_AUTORUN', focusTab: shouldFocus }, '*');
+  }, []);
+
+  const handleStopBillBot = useCallback(() => {
+    window.postMessage({ source: 'GD_APP_CMD', action: 'REMOTE_STOP_BILL_BOT' }, '*');
+    setBillBotStatus((prev) => {
+      if (!prev) return prev;
+      const next: BillBotLiveStatus = {
+        ...prev,
+        running: false,
+        phase: 'STOPPED',
+        updatedAt: Date.now(),
+      };
+      try {
+        localStorage.setItem(BILL_BOT_LIVE_STATUS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  // Keep latest queue cached in localStorage & respond instantly when the Edge/Chrome extension auto-pulls an empty queue
+  useEffect(() => {
+    const buildLatestQueue = () => {
+      return buildFioriVl01nQueuePayload({
+        scope: 'today_and_pending',
+        focusDemandId:
+          currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : undefined,
+        currentMatrix,
+        archive,
+        cleanedData,
+        materialSlocs: opsConfig.materialSlocs,
+      });
+    };
+
+    const latest = buildLatestQueue();
+    if (latest.trucks.length > 0) {
+      cacheVl01nQueueForPull(latest);
+    }
+
+    const requestBotLiveStatuses = () => {
+      window.postMessage({ source: 'GD_APP_QUEUE', action: 'REQUEST_LIVE_STATUS' }, '*');
+      window.postMessage({ source: 'GD_APP_CMD', action: 'REQUEST_BILL_LIVE_STATUS' }, '*');
+      window.postMessage({ source: 'GD_APP_CMD', action: 'REQUEST_SYNC_STATUS' }, '*');
+    };
+
+    const onBotMessage = (ev: MessageEvent) => {
+      if (ev.source !== window || !ev.data) return;
+      if (ev.data.source === 'GD_BOT_LIVE_STATUS' && ev.data.status && typeof ev.data.status === 'object') {
+        const st = ev.data.status as Vl01nBotLiveStatus;
+        setVl01nBotStatus(st);
+        try {
+          localStorage.setItem(VL01N_BOT_LIVE_STATUS_KEY, JSON.stringify(st));
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (ev.data.source === 'GD_BILL_BOT_LIVE_STATUS' && ev.data.status && typeof ev.data.status === 'object') {
+        const st = ev.data.status as BillBotLiveStatus;
+        setBillBotStatus(st);
+        try {
+          localStorage.setItem(BILL_BOT_LIVE_STATUS_KEY, JSON.stringify(st));
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (ev.data.source === 'GD_SYNC_BOT_LIVE_STATUS' && ev.data.status && typeof ev.data.status === 'object') {
+        const st = ev.data.status as SapSyncBotLiveStatus;
+        setSapSyncBotStatus(st);
+        try {
+          localStorage.setItem(SAP_SYNC_LIVE_STATUS_KEY, JSON.stringify(st));
+        } catch {
+          // ignore
+        }
+        return;
+      }
+      if (ev.data.source === 'GD_SYNC_BOT_PUSH_PAYLOAD' && Array.isArray(ev.data.payloads)) {
+        const incoming = (ev.data.payloads as SapSyncDatasetPayload[]).filter(
+          (p) =>
+            p &&
+            typeof p === 'object' &&
+            p.batchId &&
+            Array.isArray(p.rows) &&
+            p.rows.length > 0 &&
+            !processedSapSyncBatchIdsRef.current.has(p.batchId)
+        );
+        if (incoming.length > 0) {
+          incoming.forEach((p) => processedSapSyncBatchIdsRef.current.add(p.batchId));
+          const items = incoming.map((p) => ({
+            file: buildCsvFileFromSapSyncPayload(p),
+            type: p.reportType,
+          }));
+          void syncMultiSapFilesRef.current?.(items);
+        }
+        return;
+      }
+      if (ev.data.source === 'GD_BOT_OPEN_VIEW') {
+        const view = String(ev.data.view || 'fg_pipeline');
+        if (view === 'sap_sync') {
+          setFioriBotInitialMode('sap_sync');
+          setShowFioriBotGlobal(true);
+        } else if (view === 'vl01n') {
+          setFioriBotInitialMode('vl01n');
+          setShowFioriBotGlobal(true);
+        } else {
+          setOpsHubInitialSubTab('fg_pipeline');
+          setActiveTab('fg_pipeline');
+        }
+        return;
+      }
+      if (ev.data.source === 'GD_BOT_SKU_LEDGER' && ev.data.ledger && typeof ev.data.ledger === 'object') {
+        setLiveBotSkuLedger(ev.data.ledger as Record<string, SkuLedgerEntry>);
+        return;
+      }
+      if (ev.data.source === 'GD_BOT_REQUEST_QUEUE') {
+        const fresh = buildLatestQueue();
+        if (fresh.trucks.length > 0) {
+          cacheVl01nQueueForPull(fresh);
+        }
+        return;
+      }
+      if (ev.data.source === 'GD_BOT_CAPTURED_OBDS' && Array.isArray(ev.data.entries)) {
+        const normSoKey = (raw: string | undefined) => {
+          const up = String(raw || '').trim().toUpperCase();
+          if (!up) return '';
+          return /^\d+$/.test(up) ? up.replace(/^0+/, '') || '0' : up;
+        };
+        const soToDemand = new Map<string, string>();
+        for (const rec of archiveRef.current) {
+          const sk = normSoKey(rec.salesOrder);
+          if (sk && rec.demandId) soToDemand.set(sk, rec.demandId);
+        }
+        const byDemand = new Map<
+          string,
+          { obds: Set<string>; lineMatches: SapBillingMatchedLineObd[] }
+        >();
+        for (const ent of ev.data.entries as Array<{
+          demandId?: string;
+          salesOrder?: string;
+          drCode?: string;
+          materials?: string[];
+          obdNo?: string;
+        }>) {
+          const obd = String(ent?.obdNo || '').trim().toUpperCase();
+          if (!obd) continue;
+          const soRaw = String(ent?.salesOrder || '').trim().toUpperCase();
+          const did =
+            String(ent?.demandId || '').trim() ||
+            soToDemand.get(normSoKey(soRaw)) ||
+            '';
+          if (!did) continue;
+          let bucket = byDemand.get(did);
+          if (!bucket) {
+            bucket = { obds: new Set<string>(), lineMatches: [] };
+            byDemand.set(did, bucket);
+          }
+          bucket.obds.add(obd);
+          const mats = Array.isArray(ent?.materials)
+            ? ent.materials.map((m) => String(m || '').trim().toUpperCase()).filter(Boolean)
+            : [];
+          if (mats.length > 0) {
+            for (const mat of mats) {
+              bucket.lineMatches.push({
+                salesOrder: soRaw,
+                drCode: String(ent?.drCode || '').trim().toUpperCase() || '',
+                materialCode: mat,
+                obdNo: obd,
+              });
+            }
+          } else if (soRaw || ent?.drCode) {
+            bucket.lineMatches.push({
+              salesOrder: soRaw,
+              drCode: String(ent?.drCode || '').trim().toUpperCase() || '',
+              materialCode: '',
+              obdNo: obd,
+            });
+          }
+        }
+        const pairs: Array<{
+          demandId: string;
+          obdNo: string;
+          matchedLineObds?: SapBillingMatchedLineObd[];
+        }> = [];
+        for (const [did, bucket] of byDemand.entries()) {
+          const matchingRecs = archiveRef.current.filter(
+            (r) => r.demandId.trim().toUpperCase() === did.trim().toUpperCase()
+          );
+          if (matchingRecs.length === 0) continue;
+          const needsUpdate = matchingRecs.some((r) => {
+            const recToks = new Set(
+              String(r.sapObdNo || '')
+                .split(/[,;\s/]+/)
+                .map((t) => t.trim().toUpperCase())
+                .filter(Boolean)
+            );
+            if (bucket.lineMatches.length > 0) {
+              const rSo = normSoKey(r.salesOrder);
+              const rMat = normalizeSkuKey(r.materialCode);
+              const hits = bucket.lineMatches.filter((ml) => {
+                const mSo = normSoKey(ml.salesOrder);
+                const mMat = normalizeSkuKey(ml.materialCode);
+                if (mMat && rMat && mMat !== rMat) return false;
+                if (mSo && rSo && mSo === rSo) return true;
+                return !mSo;
+              });
+              return hits.some((h) => !recToks.has(h.obdNo));
+            }
+            return Array.from(bucket.obds).some((tok) => !recToks.has(tok));
+          });
+          if (!needsUpdate) continue;
+          const merged = Array.from(bucket.obds).join(', ');
+          pairs.push({
+            demandId: did,
+            obdNo: merged,
+            matchedLineObds: bucket.lineMatches.length > 0 ? bucket.lineMatches : undefined,
+          });
+        }
+        if (pairs.length > 0) {
+          applyBulkObdRef.current?.(pairs, { silent: false });
+        }
+        return;
+      }
+      if (ev.data.source === 'GD_BILL_BOT_SYNC_BILLS' && Array.isArray(ev.data.entries)) {
+        applyPrintedBillsRef.current?.(
+          ev.data.entries as Array<{
+            billNo: string;
+            obdNo?: string;
+            salesOrder?: string;
+            demandId?: string;
+            partyName?: string;
+            at?: string;
+          }>,
+          { silent: !Boolean(ev.data.force) }
+        );
+      }
+    };
+    const onFocusOrVisible = () => {
+      if (document.visibilityState !== 'hidden') {
+        requestBotLiveStatuses();
+      }
+    };
+    const onDc10RulesUpdated = () => {
+      const fresh = buildLatestQueue();
+      if (fresh.trucks.length > 0) {
+        cacheVl01nQueueForPull(fresh);
+      }
+    };
+    requestBotLiveStatuses();
+    window.addEventListener('message', onBotMessage);
+    window.addEventListener('focus', onFocusOrVisible);
+    window.addEventListener('gd-dc10-skus-updated', onDc10RulesUpdated);
+    document.addEventListener('visibilitychange', onFocusOrVisible);
+    return () => {
+      window.removeEventListener('message', onBotMessage);
+      window.removeEventListener('focus', onFocusOrVisible);
+      window.removeEventListener('gd-dc10-skus-updated', onDc10RulesUpdated);
+      document.removeEventListener('visibilitychange', onFocusOrVisible);
+    };
+  }, [currentMatrix, archive, cleanedData, opsConfig.materialSlocs]);
   const [showWhatsAppParserModal, setShowWhatsAppParserModal] = useState(false);
   const [showHardCopyScannerModal, setShowHardCopyScannerModal] = useState(false);
   const [rapidNextTruckMode, setRapidNextTruckMode] = useState<boolean>(() => {
@@ -2352,7 +2735,9 @@ export function App() {
   const [showBrandStampModal, setShowBrandStampModal] = useState(false);
   const [showDeliveryBillingModal, setShowDeliveryBillingModal] = useState(false);
   const [showOfflinePortableModal, setShowOfflinePortableModal] = useState(false);
-  const [offlineExportBusy, setOfflineExportBusy] = useState<'html' | 'portable' | 'exe' | null>(null);
+  const [offlineExportBusy, setOfflineExportBusy] = useState<
+    'html' | 'portable' | 'exe' | 'android' | null
+  >(null);
   const [showWatchFolderModal, setShowWatchFolderModal] = useState(false);
   const [watchConfig, setWatchConfig] = useState<WatchFolderConfig>(() => loadWatchFolderConfig());
   const watchBackend = useMemo(() => detectWatchBackend(), []);
@@ -2906,6 +3291,30 @@ export function App() {
           'error',
           '.exe Builder Kit Failed',
           err instanceof Error ? err.message : 'Unable to build Portable .exe Builder kit.'
+        );
+      } finally {
+        setOfflineExportBusy(null);
+      }
+    },
+    [pushToast]
+  );
+
+  const handleDownloadAndroidApkBuilderKit = useCallback(
+    async (includeCurrentData: boolean) => {
+      setOfflineExportBusy('android');
+      try {
+        const res = await exportAndroidApkBuilderKit({ includeCurrentData });
+        const sizeMb = (res.sizeBytes / (1024 * 1024)).toFixed(2);
+        pushToast(
+          'success',
+          'Android APK Builder Kit Downloaded',
+          `${res.filename} (${sizeMb} MB) — BUILD_ANDROID_APK.cmd ya included GitHub Cloud Builder se .apk banayein.`
+        );
+      } catch (err) {
+        pushToast(
+          'error',
+          'Android APK Kit Failed',
+          err instanceof Error ? err.message : 'Unable to build Android APK Builder kit.'
         );
       } finally {
         setOfflineExportBusy(null);
@@ -5596,6 +6005,19 @@ export function App() {
     setBaselineMatrix(result.matrix);
     setUndoStack([]);
     setHasUnsavedEdits(false);
+    try {
+      const autoPayload = buildFioriVl01nQueuePayload({
+        scope: 'today_and_pending',
+        focusDemandId: result.matrix.demandId,
+        currentMatrix: result.matrix,
+        archive: [...archive, ...taggedRecords],
+        cleanedData,
+        materialSlocs: opsConfig.materialSlocs,
+      });
+      publishVl01nQueueToExtension(autoPayload, true);
+    } catch {
+      // non-blocking auto-queue publish
+    }
 
     let nextReadyDraftLabel: string | null = null;
     if (!hasExplicitDraft) {
@@ -6026,6 +6448,19 @@ export function App() {
     setBaselineMatrix(lastMatrix);
     setUndoStack([]);
     setHasUnsavedEdits(false);
+    try {
+      const autoPayload = buildFioriVl01nQueuePayload({
+        scope: 'today_and_pending',
+        focusDemandId: lastMatrix.demandId,
+        currentMatrix: lastMatrix,
+        archive: [...archive, ...createdItems.flatMap((c) => c.taggedRecords)],
+        cleanedData,
+        materialSlocs: opsConfig.materialSlocs,
+      });
+      publishVl01nQueueToExtension(autoPayload, true);
+    } catch {
+      // non-blocking auto-queue publish
+    }
 
     if (!remainingFilled && !showQuickInputPopupRef.current) {
       setActiveTab(createdItems.length > 1 ? 'demand_archive' : 'demand_view');
@@ -6131,6 +6566,37 @@ export function App() {
           );
         })
       );
+      try {
+        const targetIdUp = currentMatrix.demandId.trim().toUpperCase();
+        const hadArchivePunch = archiveRef.current.some(
+          (r) =>
+            r.demandId.trim().toUpperCase() === targetIdUp &&
+            (Boolean(r.sapObdNo?.trim()) || /SAP\s*PUNCHED|BILLED/i.test(r.status || ''))
+        );
+        const hadLedgerPunch = (() => {
+          try {
+            const raw = localStorage.getItem(SKU_LEDGER_MIRROR_KEY);
+            if (!raw) return false;
+            const parsed = JSON.parse(raw) as Record<string, SkuLedgerEntry>;
+            return Object.values(parsed || {}).some(
+              (e) => e && String(e.demandId || '').trim().toUpperCase() === targetIdUp
+            );
+          } catch {
+            return false;
+          }
+        })();
+        if (hadArchivePunch || hadLedgerPunch) {
+          publishVl01nDemandSignal({
+            type: 'NEW_ORDER_ADDED',
+            demandId: currentMatrix.demandId,
+            vehicleNo: currentMatrix.vehicleNo,
+            reason: `New order added (${payload.partyName.trim() || payload.salesOrder.trim() || payload.drCode.trim() || 'Manual'})`,
+            newSalesOrders: payload.salesOrder.trim() ? [payload.salesOrder.trim()] : undefined,
+          });
+        }
+      } catch {
+        // non-blocking signal
+      }
       setActiveTab('demand_view');
       pushToast(
         'success',
@@ -6181,6 +6647,19 @@ export function App() {
     setBaselineMatrix(created.matrix);
     setUndoStack([]);
     setHasUnsavedEdits(false);
+    try {
+      const autoPayload = buildFioriVl01nQueuePayload({
+        scope: 'today_and_pending',
+        focusDemandId: created.matrix.demandId,
+        currentMatrix: created.matrix,
+        archive: nextArchiveWithCreated,
+        cleanedData,
+        materialSlocs: opsConfig.materialSlocs,
+      });
+      publishVl01nQueueToExtension(autoPayload, true);
+    } catch {
+      // non-blocking auto-queue publish
+    }
     setLastUnmatchedTokens((prev) =>
       prev.filter((tok) => {
         const tUp = tok.toUpperCase();
@@ -6258,6 +6737,44 @@ export function App() {
       pushUndoSnapshot(currentMatrix);
       setCurrentMatrix(appended.updatedMatrix);
       setHasUnsavedEdits(true);
+      try {
+        const targetIdUp = currentMatrix.demandId.trim().toUpperCase();
+        const hadArchivePunch = archiveRef.current.some(
+          (r) =>
+            r.demandId.trim().toUpperCase() === targetIdUp &&
+            (Boolean(r.sapObdNo?.trim()) || /SAP\s*PUNCHED|BILLED/i.test(r.status || ''))
+        );
+        const hadLedgerPunch = (() => {
+          try {
+            const raw = localStorage.getItem(SKU_LEDGER_MIRROR_KEY);
+            if (!raw) return false;
+            const parsed = JSON.parse(raw) as Record<string, SkuLedgerEntry>;
+            return Object.values(parsed || {}).some(
+              (e) => e && String(e.demandId || '').trim().toUpperCase() === targetIdUp
+            );
+          } catch {
+            return false;
+          }
+        })();
+        if (hadArchivePunch || hadLedgerPunch) {
+          const addedSos = Array.from(
+            new Set(
+              payload.rows
+                .map((r) => String(r.salesOrder || '').trim())
+                .filter(Boolean)
+            )
+          );
+          publishVl01nDemandSignal({
+            type: 'NEW_ORDER_ADDED',
+            demandId: currentMatrix.demandId,
+            vehicleNo: currentMatrix.vehicleNo,
+            reason: `Excel rows added to ${currentMatrix.vehicleNo}`,
+            newSalesOrders: addedSos.length > 0 ? addedSos : undefined,
+          });
+        }
+      } catch {
+        // non-blocking signal
+      }
       setActiveTab('demand_view');
       pushToast(
         'success',
@@ -6297,6 +6814,19 @@ export function App() {
     setBaselineMatrix(created.matrix);
     setUndoStack([]);
     setHasUnsavedEdits(false);
+    try {
+      const autoPayload = buildFioriVl01nQueuePayload({
+        scope: 'today_and_pending',
+        focusDemandId: created.matrix.demandId,
+        currentMatrix: created.matrix,
+        archive: [...archive, ...taggedManualExcelRecords],
+        cleanedData,
+        materialSlocs: opsConfig.materialSlocs,
+      });
+      publishVl01nQueueToExtension(autoPayload, true);
+    } catch {
+      // non-blocking auto-queue publish
+    }
     setActiveTab('demand_view');
     const fg500014Qty = created.archiveRecords
       .filter((r) => r.materialCode.trim().toUpperCase() === 'FG500014')
@@ -6760,6 +7290,28 @@ export function App() {
     archiveRef.current = nextArchive;
     setArchive(nextArchive);
 
+    const hadObdBefore = matchedOld.some((r) => (r.sapObdNo || '').trim().length > 0);
+    const salesOrderChanged =
+      firstOld.salesOrder.trim().toUpperCase() !== payload.salesOrder.trim().toUpperCase();
+    if ((hadObdBefore && !nextObd) || salesOrderChanged || nextQty > prevQtySum) {
+      clearVl01nDemandMemoryInExtension(
+        firstOld.demandId,
+        salesOrderChanged ? undefined : firstOld.salesOrder,
+        salesOrderChanged ? undefined : firstOld.materialCode
+      );
+      publishVl01nDemandSignal({
+        type: 'REOBD_ACTIVE',
+        demandId: firstOld.demandId,
+        vehicleNo: firstOld.vehicleNo,
+        reason:
+          hadObdBefore && !nextObd
+            ? `OBD cleared for ${firstOld.salesOrder || firstOld.materialCode} — Re-OBD Ready`
+            : salesOrderChanged
+            ? `Sales Order updated (${firstOld.salesOrder} → ${payload.salesOrder}) — Re-OBD Ready`
+            : `Qty updated (${prevQtySum} → ${nextQty}) — Re-OBD Ready`,
+      });
+    }
+
     let nextCleaned = cleanedRef.current;
     if (prevDeducted) {
       nextCleaned = reconcileCleanedDataForDeductedChange(
@@ -6886,19 +7438,27 @@ export function App() {
       existingLines: ArchiveRecord[],
       reasonLookupSource: ArchiveRecord[]
     ): ArchiveRecord[] => {
-      const prevStatus = existingLines.reduce(
-        (best, r) => pickHigherDemandStatus(best, r.status),
-        'Planned'
-      );
-      const prevObd = existingLines.find((r) => r.sapObdNo?.trim())?.sapObdNo || '';
       const preservedColor = existingLines.find((r) => r.colorCode)?.colorCode || spec.colorCode;
       const prevDeducted = existingLines.some(isArchiveDeducted);
       const reasonByDrMat = new Map<string, string>();
-      for (const r of reasonLookupSource) {
+      const obdRecByKey = new Map<string, ArchiveRecord>();
+      const obdRecByDrSoMat = new Map<string, ArchiveRecord>();
+      for (const r of [...existingLines, ...reasonLookupSource]) {
         if (r.shortageReason) {
           const k = `${(r.drCode || '').trim().toUpperCase()}||${(r.materialCode || '').trim().toUpperCase()}`;
           if (!reasonByDrMat.has(k)) reasonByDrMat.set(k, r.shortageReason);
         }
+        const fullKey = buildOrderPlanKey(
+          r.drCode,
+          r.salesOrder,
+          r.materialCode,
+          r.agNo,
+          r.posCode || '',
+          r.partyName
+        );
+        if (fullKey && !obdRecByKey.has(fullKey)) obdRecByKey.set(fullKey, r);
+        const drSoMat = `${(r.drCode || '').trim().toUpperCase()}||${normalizeSalesOrderKey(r.salesOrder)}||${normalizeSkuKey(r.materialCode)}`;
+        if (!obdRecByDrSoMat.has(drSoMat)) obdRecByDrSoMat.set(drSoMat, r);
       }
       const out: ArchiveRecord[] = [];
       let seq = 0;
@@ -6909,6 +7469,27 @@ export function App() {
             seq += 1;
             const origQty = Number(row.originalQuantities?.[prod.key]) || 0;
             const drMatKey = `${(row.drCode || '').trim().toUpperCase()}||${prod.materialCode.trim().toUpperCase()}`;
+            const fullKey = buildOrderPlanKey(
+              row.drCode,
+              row.salesOrder,
+              prod.materialCode,
+              row.agNo,
+              row.posCode || '',
+              row.partyName
+            );
+            const drSoMat = `${(row.drCode || '').trim().toUpperCase()}||${normalizeSalesOrderKey(row.salesOrder)}||${normalizeSkuKey(prod.materialCode)}`;
+            const lineMatch = (fullKey ? obdRecByKey.get(fullKey) : undefined) || obdRecByDrSoMat.get(drSoMat);
+            const lineObd = lineMatch?.sapObdNo?.trim() ? lineMatch.sapObdNo : '';
+            const lineDeducted = lineMatch ? isArchiveDeducted(lineMatch) || prevDeducted : prevDeducted;
+            const lineStatus = lineObd
+              ? lineDeducted
+                ? ('SAP Punched (Deducted)' as const)
+                : ('SAP Punched' as const)
+              : lineMatch && /SAP\s*PUNCHED|BILLED/i.test(lineMatch.status || '')
+              ? lineMatch.status
+              : lineDeducted
+              ? ('DEDUCTED' as const)
+              : ('Planned' as const);
             out.push({
               id: `${spec.demandId}_bal_${seq}_${Math.random().toString(36).slice(2, 6)}`,
               demandId: spec.demandId,
@@ -6922,10 +7503,12 @@ export function App() {
               materialCode: prod.materialCode,
               productDescription: prod.productDescription,
               qty: q,
-              status: prevStatus,
-              sapObdNo: prevObd,
+              status: lineStatus,
+              sapObdNo: lineObd,
+              obdDateIso: lineMatch?.obdDateIso,
+              obdPunchedAt: lineMatch?.obdPunchedAt,
               colorCode: preservedColor,
-              deducted: prevDeducted,
+              deducted: lineDeducted,
               channel: row.channel || spec.planChannel,
               posCode: row.posCode || spec.posCode,
               isManual: row.isManual,
@@ -6986,6 +7569,29 @@ export function App() {
     ];
     archiveRef.current = nextArchive;
     setArchive(nextArchive);
+
+    try {
+      const movedSoKey = normalizeSalesOrderKey(movedRow.salesOrder);
+      const movedHasObd = oldSrcLines.some(
+        (r) =>
+          (movedSoKey ? normalizeSalesOrderKey(r.salesOrder) === movedSoKey : r.drCode === movedRow.drCode) &&
+          (Boolean(r.sapObdNo?.trim()) || /SAP\s*PUNCHED|BILLED/i.test(r.status || ''))
+      );
+      const tgtHasPunched = oldTgtLines.some(
+        (r) => Boolean(r.sapObdNo?.trim()) || /SAP\s*PUNCHED|BILLED/i.test(r.status || '')
+      );
+      if (tgtHasPunched && !movedHasObd) {
+        publishVl01nDemandSignal({
+          type: 'NEW_ORDER_ADDED',
+          demandId: tgtMatrix.demandId,
+          vehicleNo: tgtMatrix.vehicleNo,
+          reason: `Party ${movedRow.partyName || movedRow.salesOrder || movedRow.drCode} shifted into demand`,
+          newSalesOrders: movedRow.salesOrder ? [movedRow.salesOrder] : undefined,
+        });
+      }
+    } catch {
+      // non-blocking signal
+    }
 
     let nextCleaned = cleanedRef.current;
     if (oldSrcLines.some(isArchiveDeducted) || oldTgtLines.some(isArchiveDeducted)) {
@@ -8757,17 +9363,14 @@ export function App() {
       const existingForId = currentArchive.filter(
         (r) => r.demandId.trim().toUpperCase() === targetIdUp
       );
-      const prevObdNo = existingForId.find((r) => r.sapObdNo?.trim())?.sapObdNo || '';
-      const prevStatus = existingForId.reduce(
-        (best, r) => pickHigherDemandStatus(best, r.status),
-        'Planned'
-      );
       const preservedColor =
         existingForId.find((r) => r.colorCode)?.colorCode || matrix.colorCode;
       const prevDeducted = existingForId.some(isArchiveDeducted);
 
       const existingMetaByKey = new Map<string, ArchiveRecord>();
+      const existingMetaByDrSoMat = new Map<string, ArchiveRecord>();
       const existingMetaByDrMat = new Map<string, ArchiveRecord>();
+      const existingUnpunchedKeys = new Set<string>();
       for (const rec of existingForId) {
         const k = buildOrderPlanKey(
           rec.drCode,
@@ -8778,8 +9381,15 @@ export function App() {
           rec.partyName
         );
         if (k && !existingMetaByKey.has(k)) existingMetaByKey.set(k, rec);
+        const drSoMat = `${(rec.drCode || '').trim().toUpperCase()}||${normalizeSalesOrderKey(rec.salesOrder)}||${normalizeSkuKey(rec.materialCode)}`;
+        if (!existingMetaByDrSoMat.has(drSoMat)) existingMetaByDrSoMat.set(drSoMat, rec);
         const drMatKey = `${(rec.drCode || '').trim().toUpperCase()}||${(rec.materialCode || '').trim().toUpperCase()}`;
         if (!existingMetaByDrMat.has(drMatKey)) existingMetaByDrMat.set(drMatKey, rec);
+        const isLinePunched =
+          Boolean(rec.sapObdNo?.trim()) || /SAP\s*PUNCHED|BILLED/i.test(rec.status || '');
+        if (!isLinePunched) {
+          existingUnpunchedKeys.add(drSoMat);
+        }
       }
 
       const cleanMetaByKey = new Map<string, CleanedOrderRow>();
@@ -8799,6 +9409,9 @@ export function App() {
       }
 
       const newLines: ArchiveRecord[] = [];
+      const reObdLinesToClear: Array<{ salesOrder?: string; materialCode?: string; reason: string }> = [];
+      const addedNewSos = new Set<string>();
+      const newLineKeySet = new Set<string>();
       let idx = 0;
       for (const row of matrix.rows) {
         for (const prod of matrix.products) {
@@ -8813,9 +9426,41 @@ export function App() {
               row.posCode || '',
               row.partyName
             );
+            const drSoMat = `${(row.drCode || '').trim().toUpperCase()}||${normalizeSalesOrderKey(row.salesOrder)}||${normalizeSkuKey(prod.materialCode)}`;
+            newLineKeySet.add(drSoMat);
             const drMatKey = `${(row.drCode || '').trim().toUpperCase()}||${prod.materialCode.trim().toUpperCase()}`;
-            const prevRec = (k ? existingMetaByKey.get(k) : undefined) || existingMetaByDrMat.get(drMatKey);
+            const drMatFallback = existingMetaByDrMat.get(drMatKey);
+            const obdSourceRec =
+              (k ? existingMetaByKey.get(k) : undefined) || existingMetaByDrSoMat.get(drSoMat);
+            const prevRec = obdSourceRec || drMatFallback;
             const cleanRec = (k ? cleanMetaByKey.get(k) : undefined) || cleanMetaByDrMat.get(drMatKey);
+
+            const lineObdNo = obdSourceRec?.sapObdNo?.trim() ? obdSourceRec.sapObdNo : '';
+            const wasPunchedLine = Boolean(
+              obdSourceRec &&
+                (obdSourceRec.sapObdNo?.trim() || /SAP\s*PUNCHED|BILLED/i.test(obdSourceRec.status || ''))
+            );
+            if (wasPunchedLine && obdSourceRec && q > (Number(obdSourceRec.qty) || 0) + 0.001) {
+              reObdLinesToClear.push({
+                salesOrder: obdSourceRec.salesOrder,
+                materialCode: obdSourceRec.materialCode,
+                reason: `Demand qty updated (${obdSourceRec.qty} → ${q}) — Re-OBD Ready`,
+              });
+            }
+            const lineStatus = lineObdNo
+              ? prevDeducted || (obdSourceRec ? isArchiveDeducted(obdSourceRec) : false)
+                ? ('SAP Punched (Deducted)' as const)
+                : ('SAP Punched' as const)
+              : wasPunchedLine && obdSourceRec
+              ? obdSourceRec.status
+              : prevDeducted
+              ? ('DEDUCTED' as const)
+              : ('Planned' as const);
+
+            if (!wasPunchedLine && !existingUnpunchedKeys.has(drSoMat)) {
+              const soTxt = String(row.salesOrder || row.partyName || row.drCode || '').trim();
+              if (soTxt) addedNewSos.add(soTxt);
+            }
 
             const baselineOrig = Math.max(
               Number(row.originalQuantities?.[prod.key]) || 0,
@@ -8857,8 +9502,10 @@ export function App() {
               materialCode: prod.materialCode,
               productDescription: prod.productDescription,
               qty: q,
-              status: prevStatus,
-              sapObdNo: prevObdNo,
+              status: lineStatus,
+              sapObdNo: lineObdNo,
+              obdDateIso: lineObdNo ? obdSourceRec?.obdDateIso : undefined,
+              obdPunchedAt: lineObdNo ? obdSourceRec?.obdPunchedAt : undefined,
               colorCode: preservedColor,
               deducted: prevDeducted,
               channel: row.channel || matrix.planChannel,
@@ -8892,6 +9539,20 @@ export function App() {
               salesManager: row.salesManager || prevRec?.salesManager || cleanRec?.salesManager,
             });
           }
+        }
+      }
+
+      for (const oldRec of existingForId) {
+        const oldWasPunched =
+          Boolean(oldRec.sapObdNo?.trim()) || /SAP\s*PUNCHED|BILLED/i.test(oldRec.status || '');
+        if (!oldWasPunched) continue;
+        const oldKey = `${(oldRec.drCode || '').trim().toUpperCase()}||${normalizeSalesOrderKey(oldRec.salesOrder)}||${normalizeSkuKey(oldRec.materialCode)}`;
+        if (!newLineKeySet.has(oldKey)) {
+          reObdLinesToClear.push({
+            salesOrder: oldRec.salesOrder,
+            materialCode: oldRec.materialCode,
+            reason: `Order line updated (${oldRec.salesOrder || oldRec.materialCode}) — Re-OBD Ready`,
+          });
         }
       }
 
@@ -8936,6 +9597,49 @@ export function App() {
       archiveRef.current = nextArchive;
       setArchive(nextArchive);
       syncUpdatedDemandsIntoBackups(nextArchive, [matrix.demandId]);
+
+      try {
+        const hadAnyPunchedInArchive = existingForId.some(
+          (r) => Boolean(r.sapObdNo?.trim()) || /SAP\s*PUNCHED|BILLED/i.test(r.status || '')
+        );
+        const hadAnyPunchedInLedger = (() => {
+          try {
+            const raw = localStorage.getItem(SKU_LEDGER_MIRROR_KEY);
+            if (!raw) return false;
+            const parsed = JSON.parse(raw) as Record<string, SkuLedgerEntry>;
+            return Object.values(parsed || {}).some(
+              (e) => e && String(e.demandId || '').trim().toUpperCase() === targetIdUp
+            );
+          } catch {
+            return false;
+          }
+        })();
+        if (reObdLinesToClear.length > 0) {
+          reObdLinesToClear.forEach((item) => {
+            clearVl01nDemandMemoryInExtension(
+              matrix.demandId,
+              item.salesOrder,
+              item.materialCode
+            );
+          });
+          publishVl01nDemandSignal({
+            type: 'REOBD_ACTIVE',
+            demandId: matrix.demandId,
+            vehicleNo: matrix.vehicleNo,
+            reason: reObdLinesToClear[0].reason,
+          });
+        } else if ((hadAnyPunchedInArchive || hadAnyPunchedInLedger) && addedNewSos.size > 0) {
+          publishVl01nDemandSignal({
+            type: 'NEW_ORDER_ADDED',
+            demandId: matrix.demandId,
+            vehicleNo: matrix.vehicleNo,
+            reason: `Naya Party / Order added (${Array.from(addedNewSos).slice(0, 2).join(', ')})`,
+            newSalesOrders: Array.from(addedNewSos),
+          });
+        }
+      } catch {
+        // non-blocking extension signal
+      }
 
       // If this demand was previously deducted from Cleaned_Data, reconcile the exact qty delta
       if (prevDeducted) {
@@ -9451,6 +10155,8 @@ export function App() {
       }
     }
   };
+  const syncMultiSapFilesRef = useRef(handleSyncMultiSapFiles);
+  syncMultiSapFilesRef.current = handleSyncMultiSapFiles;
 
   // 18. START NEW DISPATCH DAY (AUTO-BACKUP + CLEAR ARCHIVE, PRESERVE UNIQUE COLOUR COUNTER)
   const handleStartNewDay = () => {
@@ -9754,17 +10460,65 @@ export function App() {
     }
   };
 
-  // 9. MARK SAP OBD / PUNCHED
+  // 9. MARK SAP OBD / PUNCHED (supports __CLEAR_OBD__ sentinel for cancelled OBDs)
   const handleConfirmMarkObd = (targetId: string, obdNo: string) => {
     const targetUp = targetId.trim().toUpperCase();
     const prevArchive = archiveRef.current;
-    const matchedExists = prevArchive.some(
+    const matchedLines = prevArchive.filter(
       (r) => r.demandId.trim().toUpperCase() === targetUp
     );
-    if (!matchedExists) {
+    if (matchedLines.length === 0) {
       pushToast('warning', 'Not Found', `Demand ID "${targetId}" was not found in Archive.`);
       return;
     }
+    const isClearObd = obdNo.trim() === '__CLEAR_OBD__';
+    if (isClearObd) {
+      recordActionUndoSnapshot(`Clear / Cancel OBD ${targetId}`, 'Re-OBD Activated');
+      let hits = 0;
+      const nextArchive = prevArchive.map((rec) => {
+        if (rec.demandId.trim().toUpperCase() === targetUp) {
+          hits += 1;
+          return {
+            ...rec,
+            status: isArchiveDeducted(rec) ? ('DEDUCTED' as const) : ('Planned' as const),
+            sapObdNo: '',
+            obdDateIso: undefined,
+            obdPunchedAt: undefined,
+          };
+        }
+        return rec;
+      });
+      archiveRef.current = nextArchive;
+      setArchive(nextArchive);
+      clearVl01nDemandMemoryInExtension(targetId);
+      publishVl01nDemandSignal({
+        type: 'REOBD_ACTIVE',
+        demandId: targetId,
+        vehicleNo: matchedLines[0]?.vehicleNo || '',
+        reason: 'OBD Cancelled / Cleared — Re-OBD Ready',
+      });
+      if (
+        currentMatrix &&
+        !currentMatrix.isMultiDemand &&
+        currentMatrix.demandId.trim().toUpperCase() === targetUp
+      ) {
+        const rebuilt = buildDemandMatrixFromArchiveIds(nextArchive, [currentMatrix.demandId]);
+        if (rebuilt) {
+          const enriched = enrichMatrixOrderMetadata(rebuilt, cleanedRef.current, nextArchive);
+          setCurrentMatrix(enriched);
+          setBaselineMatrix(enriched);
+          setUndoStack([]);
+          setHasUnsavedEdits(false);
+        }
+      }
+      pushToast(
+        'info',
+        'OBD Cancelled · Re-OBD Ready',
+        `Cleared OBD for ${targetId} (${hits} lines). Bot me Re-OBD auto-activate ho gaya hai.`
+      );
+      return;
+    }
+
     recordActionUndoSnapshot(`SAP OBD Punch ${targetId}`, `OBD ${obdNo || '—'}`);
     captureShortageIdentityBeforeObd([targetId], prevArchive);
     const todayStampIso = localDateIso();
@@ -10580,6 +11334,19 @@ export function App() {
       opts?: { silent?: boolean }
     ) => void
   >(() => undefined);
+  const applyPrintedBillsRef = useRef<
+    (
+      entries: Array<{
+        billNo: string;
+        obdNo?: string;
+        salesOrder?: string;
+        demandId?: string;
+        partyName?: string;
+        at?: string;
+      }>,
+      opts?: { silent?: boolean }
+    ) => number
+  >(() => 0);
   const createDemandsFromSapRef = useRef<
     (
       groups: Array<{
@@ -11697,6 +12464,168 @@ export function App() {
     );
   };
 
+  const handleQuickSendAndCopyQueue = async () => {
+    try {
+      let ledger: Record<string, SkuLedgerEntry> = {};
+      try {
+        const raw = localStorage.getItem(SKU_LEDGER_MIRROR_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') ledger = parsed as Record<string, SkuLedgerEntry>;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      const focusId =
+        currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : undefined;
+      const base = buildFioriVl01nQueuePayload({
+        scope: 'today_and_pending',
+        focusDemandId: focusId,
+        currentMatrix,
+        archive,
+        cleanedData,
+        materialSlocs: opsConfig.materialSlocs,
+      });
+      const filtered = applySkuLedgerToQueuePayload(base, ledger, true);
+      const finalPayload =
+        filtered.payload.trucks.length > 0 ? filtered.payload : base;
+      if (finalPayload.trucks.length === 0) {
+        pushToast(
+          'warning',
+          'No Pending Demands for Queue',
+          'Aaj ya pending me koi unpunched SO demand nahi mila.'
+        );
+        return;
+      }
+      publishVl01nQueueToExtension(finalPayload, true);
+      const json = JSON.stringify(finalPayload, null, 2);
+      const copied = await copyTextToClipboard(json, 'VL01N Bot Queue (Today + Pending)');
+      const totalOrders = finalPayload.trucks.reduce((s, t) => s + t.orders.length, 0);
+      const totalBags =
+        Math.round(
+          finalPayload.trucks.reduce(
+            (s, t) => s + t.orders.reduce((so, o) => so + o.totalQty, 0),
+            0
+          ) * 100
+        ) / 100;
+      setQuickQueueCopied(true);
+      setTimeout(() => setQuickQueueCopied(false), 2200);
+      pushToast(
+        'success',
+        copied ? 'Queue Sent & Copied!' : 'Queue Sent to Extension!',
+        `${finalPayload.trucks.length} demand(s) · ${totalOrders} OBD job(s) · ${totalBags} bags${
+          focusId ? ` (Active: ${focusId})` : ''
+        }. Purane pending demands dropdown me safe rahenge.`
+      );
+    } catch {
+      pushToast('error', 'Queue Send Failed', 'Queue taiyar karne me problem aayi — dubara try karein.');
+    }
+  };
+
+  const handleRunRowWiseBackToBack = (targetDemandIds: string[], targetSalesOrders: string[]) => {
+    try {
+      const wantDids = Array.from(
+        new Set(targetDemandIds.map((d) => String(d || '').trim()).filter(Boolean))
+      );
+      if (wantDids.length === 0) {
+        pushToast(
+          'warning',
+          'No Pending Row-Wise Orders',
+          'Filtered Row-Wise sheet me koi pending unpunched OBD order nahi mila.'
+        );
+        return;
+      }
+      let ledger: Record<string, SkuLedgerEntry> = {};
+      try {
+        const raw = localStorage.getItem(SKU_LEDGER_MIRROR_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object') ledger = parsed as Record<string, SkuLedgerEntry>;
+        }
+      } catch {
+        // ignore storage errors
+      }
+      const base = buildFioriVl01nQueuePayload({
+        scope: 'pending_all',
+        selectedDemandIds: wantDids,
+        focusDemandId: wantDids[0],
+        currentMatrix,
+        archive,
+        cleanedData,
+        materialSlocs: opsConfig.materialSlocs,
+      });
+      const soFilterSet = new Set(
+        targetSalesOrders.map((s) => normalizeSalesOrderKey(s)).filter(Boolean)
+      );
+      const filteredTrucksPayload =
+        soFilterSet.size > 0
+          ? {
+              ...base,
+              trucks: base.trucks
+                .map((tr) => ({
+                  ...tr,
+                  orders: tr.orders.filter((ord) =>
+                    soFilterSet.has(normalizeSalesOrderKey(ord.salesOrder))
+                  ),
+                }))
+                .filter((tr) => tr.orders.length > 0),
+            }
+          : base;
+      const ledgerFiltered = applySkuLedgerToQueuePayload(filteredTrucksPayload, ledger, true);
+      const finalPayload =
+        ledgerFiltered.payload.trucks.length > 0 ? ledgerFiltered.payload : filteredTrucksPayload;
+      if (finalPayload.trucks.length === 0) {
+        pushToast(
+          'warning',
+          'Sabhi Filtered Orders Complete',
+          'Is Row-Wise filter ke sabhi pending Sales Orders ka OBD pehle hi punch ho chuka hai.'
+        );
+        return;
+      }
+      const multiTruck = finalPayload.trucks.length > 1;
+      const payloadWithAutoNext = {
+        ...finalPayload,
+        autoContinueTruck: multiTruck ? true : undefined,
+      };
+      publishVl01nQueueToExtension(payloadWithAutoNext, true);
+      if (multiTruck) {
+        window.postMessage(
+          {
+            source: 'GD_APP_QUEUE',
+            action: 'SET_AUTO_NEXT_TRUCK',
+            enabled: true,
+          },
+          window.location.origin
+        );
+      }
+      setTimeout(() => {
+        window.postMessage(
+          { source: 'GD_APP_QUEUE', action: 'REMOTE_START_AUTORUN' },
+          window.location.origin
+        );
+      }, 240);
+      const totalOrders = finalPayload.trucks.reduce((s, t) => s + t.orders.length, 0);
+      const totalBags =
+        Math.round(
+          finalPayload.trucks.reduce(
+            (s, t) => s + t.orders.reduce((so, o) => so + o.totalQty, 0),
+            0
+          ) * 100
+        ) / 100;
+      pushToast(
+        'success',
+        multiTruck ? 'Back-to-Back Multi-Truck OBD Started!' : 'Row-Wise OBD Auto-Run Started!',
+        `${finalPayload.trucks.length} truck(s) · ${totalOrders} OBD job(s) · ${totalBags} bags SAP VL01N par back-to-back chal rahe hain (OBD auto-sync active).`
+      );
+    } catch {
+      pushToast(
+        'error',
+        'Back-to-Back Launch Failed',
+        'Row-Wise queue start karne me problem aayi — SAP VL01N tab khula hone ki pushti karein.'
+      );
+    }
+  };
+
   const handleApplyBulkObdMatches = (
     pairs: Array<{
       demandId: string;
@@ -11882,6 +12811,20 @@ export function App() {
     archiveRef.current = nextArchive;
     setArchive(nextArchive);
     syncUpdatedDemandsIntoBackups(nextArchive, Array.from(map.keys()));
+    if (
+      updatedLines > 0 &&
+      currentMatrix &&
+      !currentMatrix.isMultiDemand &&
+      !hasUnsavedEdits &&
+      map.has(currentMatrix.demandId.trim().toUpperCase())
+    ) {
+      const rebuilt = buildDemandMatrixFromArchiveIds(nextArchive, [currentMatrix.demandId]);
+      if (rebuilt) {
+        const nextMat = enrichMatrixOrderMetadata(rebuilt, cleanedRef.current, nextArchive);
+        setCurrentMatrix(nextMat);
+        setBaselineMatrix(nextMat);
+      }
+    }
     if (autoPlantItems.length > 0) {
       handleSyncSapPlantsFromVl06o(autoPlantItems, { skipUndo: true, silent: true, skipArchive: true });
     }
@@ -11900,6 +12843,113 @@ export function App() {
     }
   };
   applyBulkObdRef.current = handleApplyBulkObdMatches;
+
+  const handleApplyPrintedBills = (
+    entries: Array<{
+      billNo: string;
+      obdNo?: string;
+      salesOrder?: string;
+      demandId?: string;
+      partyName?: string;
+      at?: string;
+    }>,
+    opts?: { silent?: boolean }
+  ): number => {
+    if (!Array.isArray(entries) || entries.length === 0) return 0;
+    const normDoc = (raw: string | undefined) => {
+      const s = String(raw || '').trim().toUpperCase().replace(/\s+/g, '');
+      if (!s) return '';
+      return /^\d+$/.test(s) ? s.replace(/^0+/, '') || '0' : s;
+    };
+    const normParty = (raw: string | undefined) =>
+      String(raw || '').trim().toUpperCase().replace(/[^A-Z0-9]+/g, '');
+    const mergeBills = (prev: string | undefined, add: string) => {
+      const toks = new Set(
+        String(prev || '')
+          .split(/[,;\s/]+/)
+          .map((t) => t.trim().toUpperCase())
+          .filter(Boolean)
+      );
+      toks.add(add.trim().toUpperCase());
+      return Array.from(toks).join(', ');
+    };
+
+    try {
+      localStorage.setItem('gd_bill_print_synced_bills_v1', JSON.stringify(entries.slice(-500)));
+    } catch {
+      // ignore storage errors
+    }
+
+    const touchedDemands = new Set<string>();
+    let updatedLines = 0;
+    const baseArchive = archiveRef.current;
+    const nextArchive = baseArchive.map((rec) => {
+      const recObds = new Set(
+        String(rec.sapObdNo || '')
+          .split(/[,;\s/]+/)
+          .map((t) => normDoc(t))
+          .filter(Boolean)
+      );
+      const recSo = normDoc(rec.salesOrder);
+      const recDid = String(rec.demandId || '').trim().toUpperCase();
+      const recParty = normParty(rec.partyName);
+
+      const matchedBills: Array<{ billNo: string; at?: string }> = [];
+      for (const ent of entries) {
+        const bNo = String(ent?.billNo || '').trim().toUpperCase();
+        if (!bNo) continue;
+        const eDid = String(ent?.demandId || '').trim().toUpperCase();
+        const eObd = normDoc(ent?.obdNo);
+        const eSo = normDoc(ent?.salesOrder);
+        const eParty = normParty(ent?.partyName);
+        const hitByDid = Boolean(eDid && recDid && eDid === recDid);
+        const hitByObd = Boolean(eObd && recObds.has(eObd));
+        const hitBySo = Boolean(eSo && recSo && eSo === recSo);
+        const hitByPartyToday =
+          !hitByDid &&
+          !hitByObd &&
+          !hitBySo &&
+          Boolean(eParty && recParty && eParty === recParty && recObds.size > 0);
+        if (hitByDid || hitByObd || hitBySo || hitByPartyToday) {
+          matchedBills.push({ billNo: bNo, at: ent?.at });
+        }
+      }
+      if (matchedBills.length === 0) return rec;
+
+      let nextBillStr = String(rec.sapBillNo || '').trim();
+      let changed = false;
+      for (const mb of matchedBills) {
+        const merged = mergeBills(nextBillStr, mb.billNo);
+        if (merged !== nextBillStr) {
+          nextBillStr = merged;
+          changed = true;
+        }
+      }
+      if (!changed) return rec;
+      updatedLines += 1;
+      if (recDid) touchedDemands.add(recDid);
+      return {
+        ...rec,
+        sapBillNo: nextBillStr,
+        billPrintedAt: rec.billPrintedAt || matchedBills[matchedBills.length - 1]?.at || new Date().toISOString(),
+      };
+    });
+
+    if (updatedLines > 0) {
+      archiveRef.current = nextArchive;
+      setArchive(nextArchive);
+      syncUpdatedDemandsIntoBackups(nextArchive, Array.from(touchedDemands));
+      if (!opts?.silent) {
+        pushToast(
+          'success',
+          `Billing Bot Synced (${touchedDemands.size} Demand)`,
+          `${updatedLines} line(s) par Printed Bill No update ho gaya.`
+        );
+      }
+    }
+    return updatedLines;
+  };
+  applyPrintedBillsRef.current = handleApplyPrintedBills;
 
   const handleMarkUnbilledCarryForward = (demandIds: string[], reason?: string) => {
     const cleanIds = Array.from(new Set(demandIds.map((id) => id.trim()).filter(Boolean)));
@@ -13182,6 +14232,7 @@ export function App() {
       else if (showDowngradeModal) setShowDowngradeModal(false);
       else if (showBorrowModal) setShowBorrowModal(false);
       else if (showBulkObdModal) setShowBulkObdModal(false);
+      else if (showFioriBotGlobal) setShowFioriBotGlobal(false);
       else if (showWhatsAppParserModal) setShowWhatsAppParserModal(false);
       else if (showHardCopyScannerModal) setShowHardCopyScannerModal(false);
       else if (showSapBillingModal) setShowSapBillingModal(false);
@@ -13243,6 +14294,7 @@ export function App() {
         showDowngradeModal ||
         showBorrowModal ||
         showBulkObdModal ||
+        showFioriBotGlobal ||
         showWhatsAppParserModal ||
         showHardCopyScannerModal ||
         showSapBillingModal ||
@@ -15880,6 +16932,32 @@ export function App() {
               </button>
               <button
                 type="button"
+                onClick={() => void handleQuickSendAndCopyQueue()}
+                title="1-Click Send & Copy VL01N Queue (Today + All Pending Demands) directly to SAP Extension — no need to open SAP Punch List"
+                className={`gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  quickQueueCopied
+                    ? 'text-white bg-emerald-700 border-emerald-800'
+                    : 'text-white bg-teal-700 border-teal-800 hover:bg-teal-800'
+                }`}
+              >
+                {quickQueueCopied ? (
+                  <Check className="w-3.5 h-3.5" />
+                ) : (
+                  <Copy className="w-3.5 h-3.5" />
+                )}
+                <span>{quickQueueCopied ? 'Copied Q!' : 'Send & Copy Q'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowVl01nDemoModal(true)}
+                title="Offline Interactive SAP VL01N Demo Sandbox: Batch Split, Multi-Batch, Suffix, Stock Short, Error Skip sab live test karein"
+                className="gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <Command className="w-3.5 h-3.5 text-amber-700" />
+                <span>SAP Demo</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => {
                   setAuthModalTab(firebaseUser ? 'profile' : 'login');
                   setShowAuthModal(true);
@@ -15969,6 +17047,21 @@ export function App() {
                         className="px-2.5 py-2 text-left font-semibold bg-indigo-600 text-white border border-indigo-700 rounded flex items-center gap-1.5"
                       >
                         <Layers className="w-3.5 h-3.5" /> Quick Popup [F4]
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          void handleQuickSendAndCopyQueue();
+                        }}
+                        className="px-2.5 py-2 text-left font-semibold bg-teal-700 text-white border border-teal-800 rounded flex items-center gap-1.5"
+                      >
+                        {quickQueueCopied ? (
+                          <Check className="w-3.5 h-3.5" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}{' '}
+                        Send &amp; Copy Q
                       </button>
                       <button
                         type="button"
@@ -17362,6 +18455,36 @@ export function App() {
         </header>
         )}
 
+        {!focusMode && (
+          <LiveBotStatusStrip
+            vl01nStatus={vl01nBotStatus}
+            billStatus={billBotStatus}
+            sapSyncStatus={sapSyncBotStatus}
+            todayStats={liveBotTodayStats}
+            onOpenVl01nBot={() => {
+              setFioriBotInitialMode('vl01n');
+              setShowFioriBotGlobal(true);
+            }}
+            onOpenBillBot={() => {
+              setFioriBotInitialMode('billing');
+              setShowFioriBotGlobal(true);
+            }}
+            onOpenSyncBot={() => {
+              setFioriBotInitialMode('sap_sync');
+              setShowFioriBotGlobal(true);
+            }}
+            onOpenStockView={() => {
+              setOpsHubInitialSubTab('fg_pipeline');
+              setActiveTab('fg_pipeline');
+            }}
+            onRunVl01nBot={handleRunVl01nBot}
+            onStopVl01nBot={handleStopVl01nBot}
+            onStopBillBot={handleStopBillBot}
+            inAppHudOpen={inAppHudOpen}
+            onToggleInAppHud={() => toggleInAppHud()}
+          />
+        )}
+
         {!excelWorkspaceMode && flexToolbarOpen && (
           <StandardGridFlexToolbar
             activeTabLabel={activeNavMeta.label}
@@ -17607,6 +18730,7 @@ export function App() {
               onExportWorkbook={handleExportWorkbookSafe}
               onLoadDemand={handleLoadSingleDemand}
               onEditLine={handleEditRowWiseLine}
+              onRunBackToBack={handleRunRowWiseBackToBack}
               onGoToQuickInput={() => setActiveTab('quick_input')}
             />
           )}
@@ -17966,6 +19090,7 @@ export function App() {
               cleanedData={cleanedData}
               materialSlocs={opsConfig.materialSlocs}
               onOpenBulkObdModal={() => setShowBulkObdModal(true)}
+              onApplyCapturedObds={(pairs) => handleApplyBulkObdMatches(pairs)}
               onOpenSapBillingReconciler={() => openSapBillingWithTab()}
               onExportExcel={() => {
                 void exportSapPunchExcel(sapPunchLines, currentMatrix?.demandId || 'Current');
@@ -19127,6 +20252,9 @@ export function App() {
         onDownloadExeBuilderKit={(includeData) => {
           void handleDownloadExeBuilderKit(includeData);
         }}
+        onDownloadAndroidApkBuilderKit={(includeData) => {
+          void handleDownloadAndroidApkBuilderKit(includeData);
+        }}
         onDownloadOfflineExcelSoftwareZip={() => {
           void handleExportOfflineExcelSoftwareZip();
         }}
@@ -19666,9 +20794,64 @@ export function App() {
               (currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : '')
           )
         }
+        onOpenFioriBot={() => {
+          setFioriBotInitialMode('vl01n');
+          setShowFioriBotGlobal(true);
+        }}
         onOpenDemandView={() => setActiveTab('demand_view')}
         onLoadDemand={handleLoadSingleDemand}
         onOpenSapPunchSheet={handleExportSapPunch}
+      />
+
+      <FioriVl01nBotModal
+        open={showFioriBotGlobal}
+        onClose={() => setShowFioriBotGlobal(false)}
+        initialMode={fioriBotInitialMode}
+        currentMatrix={currentMatrix}
+        archive={archive}
+        cleanedData={cleanedData}
+        materialSlocs={opsConfig.materialSlocs}
+        onApplyCapturedObds={(pairs) => handleApplyBulkObdMatches(pairs)}
+        onApplyPrintedBills={(entries) => handleApplyPrintedBills(entries)}
+        onOpenBulkObdModal={() => {
+          setShowFioriBotGlobal(false);
+          setShowBulkObdModal(true);
+        }}
+        onOpenDemo={() => {
+          setShowFioriBotGlobal(false);
+          setShowVl01nDemoModal(true);
+        }}
+      />
+
+      <InAppBotHudWidget
+        open={inAppHudOpen && !focusMode}
+        onClose={() => toggleInAppHud(false)}
+        activeTab={inAppHudTab}
+        onChangeTab={handleChangeInAppHudTab}
+        vl01nStatus={vl01nBotStatus}
+        billStatus={billBotStatus}
+        sapSyncStatus={sapSyncBotStatus}
+        todayStats={liveBotTodayStats}
+        currentMatrix={currentMatrix}
+        archive={archive}
+        cleanedData={cleanedData}
+        fgStock={effectiveFgStock}
+        materialSlocs={opsConfig.materialSlocs}
+        onRunVl01nBot={handleRunVl01nBot}
+        onStopVl01nBot={handleStopVl01nBot}
+        onStopBillBot={handleStopBillBot}
+        onOpenSetupModal={(mode) => {
+          setFioriBotInitialMode(mode);
+          setShowFioriBotGlobal(true);
+        }}
+        onOpenBulkObdModal={() => setShowBulkObdModal(true)}
+        onOpenVl06oReco={() => setActiveTab('vl06o_reco')}
+      />
+
+      <SapVl01nDemoModal
+        open={showVl01nDemoModal}
+        onClose={() => setShowVl01nDemoModal(false)}
+        onPublishedQueue={(msg) => pushToast('success', 'Demo Queue Sent', msg)}
       />
 
       <ThermalTicketModal

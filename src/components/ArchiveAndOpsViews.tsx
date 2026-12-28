@@ -2,6 +2,7 @@ import React, { useDeferredValue, useEffect, useMemo, useRef, useState } from 'r
 import {
   AlertTriangle,
   BarChart3,
+  Bot,
   Calendar,
   Check,
   CheckCircle2,
@@ -102,6 +103,7 @@ import {
   useCopiedSalesOrders,
 } from '../utils/soCopyTracker';
 import { CopyableValue, QuickCopyButton } from './CopyableValue';
+import { FioriVl01nBotModal } from './FioriVl01nBotModal';
 
 /* =========================================================
    4. SAP PUNCH LIST (OBD_Punch_Sheet)
@@ -113,6 +115,7 @@ interface SapPunchViewProps {
   cleanedData?: CleanedOrderRow[];
   materialSlocs?: Record<string, string>;
   onOpenBulkObdModal?: () => void;
+  onApplyCapturedObds?: (pairs: Array<{ demandId: string; obdNo: string }>) => void;
   onOpenSapBillingReconciler?: () => void;
   onExportExcel: () => void;
   onGoToDemandView: () => void;
@@ -125,6 +128,7 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
   cleanedData = [],
   materialSlocs = {},
   onOpenBulkObdModal,
+  onApplyCapturedObds,
   onOpenSapBillingReconciler,
   onExportExcel,
   onGoToDemandView,
@@ -136,6 +140,7 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
   const [groupBySloc, setGroupBySloc] = useState(false);
   const [stepperActive, setStepperActive] = useState(false);
   const [cursorIdx, setCursorIdx] = useState(0);
+  const [fioriBotMode, setFioriBotMode] = useState<'vl01n' | 'billing' | null>(null);
   const { copiedSos, markCopied, markManyCopied, resetCopied } = useCopiedSalesOrders();
 
   useEffect(() => {
@@ -664,6 +669,24 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
           )}
           <button
             type="button"
+            onClick={() => setFioriBotMode('vl01n')}
+            title="Chrome SAP Fiori VL01N Auto-Punch Bot (full & partial SKU qty, Header Custom Vehicle No Out, OBD capture)"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-indigo-700 hover:bg-indigo-800 border border-indigo-800 rounded-md transition-colors whitespace-nowrap shadow-sm"
+          >
+            <Bot className="w-3.5 h-3.5" />
+            Fiori VL01N Bot
+          </button>
+          <button
+            type="button"
+            onClick={() => setFioriBotMode('billing')}
+            title="Edge & Chrome SAP Fiori Manage Billing Documents Bulk Auto-Print Bot (Last Printed Memory + Preview Print Loop)"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-teal-700 hover:bg-teal-800 border border-teal-800 rounded-md transition-colors whitespace-nowrap shadow-sm"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            Bill Print Bot
+          </button>
+          <button
+            type="button"
             onClick={() => setGroupBySloc((v) => !v)}
             title="Sort and split punch lines by Godown Storage Location (SLoc)"
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border transition-colors whitespace-nowrap ${
@@ -1002,6 +1025,17 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
           </tbody>
         </table>
       </div>
+      <FioriVl01nBotModal
+        open={fioriBotMode !== null}
+        initialMode={fioriBotMode || 'vl01n'}
+        onClose={() => setFioriBotMode(null)}
+        currentMatrix={effectiveMatrix}
+        archive={archive}
+        cleanedData={cleanedData}
+        materialSlocs={materialSlocs}
+        onApplyCapturedObds={onApplyCapturedObds}
+        onOpenBulkObdModal={onOpenBulkObdModal}
+      />
     </div>
   );
 };

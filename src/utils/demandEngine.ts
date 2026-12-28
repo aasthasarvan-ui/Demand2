@@ -3496,7 +3496,7 @@ export function buildRowWiseLinesFromMatrix(
   if (!rawMatrix) return [];
   const matrix = enrichMatrixOrderMetadata(rawMatrix, [], archive);
 
-  const metaByDemandId = new Map<string, { status: string; sapObdNo: string; dateTime: string }>();
+  const metaByDemandId = new Map<string, { status: string; sapObdNo: string; sapBillNo: string; dateTime: string }>();
   for (const rec of archive) {
     const did = (rec.demandId || '').trim().toUpperCase();
     if (!did) continue;
@@ -3504,6 +3504,7 @@ export function buildRowWiseLinesFromMatrix(
     metaByDemandId.set(did, {
       status: rec.status || prev?.status || 'Planned',
       sapObdNo: rec.sapObdNo || prev?.sapObdNo || '',
+      sapBillNo: rec.sapBillNo || prev?.sapBillNo || '',
       dateTime: rec.dateTime || prev?.dateTime || matrix.dateTime,
     });
   }
@@ -3540,6 +3541,7 @@ export function buildRowWiseLinesFromMatrix(
           qty,
           status: meta?.status || 'Planned',
           sapObdNo: meta?.sapObdNo || '',
+          sapBillNo: meta?.sapBillNo || '',
           channel: effChan,
           posCode: effChan === 'POS' ? row.posCode : undefined,
           isManual: row.isManual,
@@ -3584,6 +3586,7 @@ export function buildRowWiseLinesFromArchive(archive: ArchiveRecord[]): RowWiseD
       qty,
       status: rec.status || 'Planned',
       sapObdNo: rec.sapObdNo || '',
+      sapBillNo: rec.sapBillNo || '',
       channel: rec.channel,
       posCode: rec.posCode,
       isManual: rec.isManual,
