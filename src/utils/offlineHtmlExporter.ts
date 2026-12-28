@@ -630,8 +630,13 @@ if not exist "%~dp0android" (
   echo [2/4] Android folder ready.
 )
 
+if exist "%~dp0patch-android-bridge.cjs" (
+  echo [2b] Attaching native Downloads/GaadiDispatch bridge...
+  call node "%~dp0patch-android-bridge.cjs"
+)
+
 if exist "%~dp0assets\\icon-only.png" (
-  echo [2b] Applying GaadiDispatch app icon...
+  echo [2c] Applying GaadiDispatch app icon...
   call npx @capacitor/assets generate --android >nul 2>&1
 )
 
@@ -667,6 +672,255 @@ if exist "%~dp0android\\app\\build\\outputs\\apk\\debug\\app-debug.apk" (
 )
 pause
 `);
+
+  const patchBridgeCjs = `const fs = require("fs");
+const path = require("path");
+
+const manifestPath = path.join("android", "app", "src", "main", "AndroidManifest.xml");
+if (fs.existsSync(manifestPath)) {
+  let manifest = fs.readFileSync(manifestPath, "utf8");
+  const additions = [
+    '    <uses-permission android:name="android.permission.CAMERA" />',
+    '    <uses-feature android:name="android.hardware.camera" android:required="false" />',
+    '    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
+    '    <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />'
+  ].filter((line) => {
+    const nameMatch = line.match(/android:name="([^"]+)"/);
+    return nameMatch ? !manifest.includes(nameMatch[1]) : true;
+  });
+  if (additions.length > 0 && manifest.includes("<application")) {
+    manifest = manifest.replace("<application", additions.join("\\n") + "\\n\\n    <application");
+    fs.writeFileSync(manifestPath, manifest, "utf8");
+  }
+}
+
+const filePathsXml = path.join("android", "app", "src", "main", "res", "xml", "file_paths.xml");
+if (fs.existsSync(filePathsXml)) {
+  let xml = fs.readFileSync(filePathsXml, "utf8");
+  if (!xml.includes("<cache-path")) {
+    xml = xml.replace("</paths>", '    <cache-path name="gd_cache" path="." />\\n    <external-files-path name="gd_ext_files" path="." />\\n</paths>');
+    fs.writeFileSync(filePathsXml, xml, "utf8");
+  }
+}
+
+const javaPath = path.join("android", "app", "src", "main", "java", "com", "gaadidispatch", "app", "MainActivity.java");
+fs.mkdirSync(path.dirname(javaPath), { recursive: true });
+fs.writeFileSync(javaPath, [
+  "package com.gaadidispatch.app;",
+  "",
+  "import android.Manifest;",
+  "import android.content.ContentResolver;",
+  "import android.content.ContentValues;",
+  "import android.content.Context;",
+  "import android.content.Intent;",
+  "import android.content.pm.PackageManager;",
+  "import android.net.Uri;",
+  "import android.os.Build;",
+  "import android.os.Bundle;",
+  "import android.os.Environment;",
+  "import android.print.PrintAttributes;",
+  "import android.print.PrintManager;",
+  "import android.provider.MediaStore;",
+  "import android.util.Base64;",
+  "import android.webkit.JavascriptInterface;",
+  "import android.webkit.WebView;",
+  "import android.widget.Toast;",
+  "import androidx.activity.OnBackPressedCallback;",
+  "import androidx.core.app.ActivityCompat;",
+  "import androidx.core.content.ContextCompat;",
+  "import androidx.core.content.FileProvider;",
+  "import com.getcapacitor.BridgeActivity;",
+  "import java.io.File;",
+  "import java.io.FileOutputStream;",
+  "import java.io.OutputStream;",
+  "",
+  "public class MainActivity extends BridgeActivity {",
+  "  private boolean gaadiBridgeAttached = false;",
+  "  private Uri lastSavedUri = null;",
+  "  private String lastSavedMime = \\"application/octet-stream\\";",
+  "  private long lastBackPressMs = 0L;",
+  "",
+  "  @Override",
+  "  public void onCreate(Bundle savedInstanceState) {",
+  "    super.onCreate(savedInstanceState);",
+  "    attachGaadiBridge();",
+  "    getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {",
+  "      @Override",
+  "      public void handleOnBackPressed() {",
+  "        if (getBridge() != null && getBridge().getWebView() != null) {",
+  "          WebView wv = getBridge().getWebView();",
+  "          wv.evaluateJavascript(\\"(window.__gdHandleAndroidBack ? window.__gdHandleAndroidBack() : 'none')\\", value -> {",
+  "            if (value != null && value.contains(\\"handled\\")) return;",
+  "            if (wv.canGoBack()) { wv.goBack(); return; }",
+  "            long now = System.currentTimeMillis();",
+  "            if (now - lastBackPressMs < 2000L) {",
+  "              moveTaskToBack(true);",
+  "            } else {",
+  "              lastBackPressMs = now;",
+  "              Toast.makeText(MainActivity.this, \\"App band karne ke liye Back dubara dabayein\\", Toast.LENGTH_SHORT).show();",
+  "            }",
+  "          });",
+  "        } else {",
+  "          moveTaskToBack(true);",
+  "        }",
+  "      }",
+  "    });",
+  "  }",
+  "",
+  "  @Override",
+  "  public void onStart() {",
+  "    super.onStart();",
+  "    attachGaadiBridge();",
+  "  }",
+  "",
+  "  private void attachGaadiBridge() {",
+  "    if (gaadiBridgeAttached) return;",
+  "    if (getBridge() != null && getBridge().getWebView() != null) {",
+  "      getBridge().getWebView().addJavascriptInterface(new GaadiDownloadBridge(), \\"GaadiAndroidBridge\\");",
+  "      gaadiBridgeAttached = true;",
+  "    }",
+  "  }",
+  "",
+  "  private String sanitizeFileName(String fileName) {",
+  "    return (fileName == null || fileName.trim().isEmpty())",
+  "      ? (\\"GaadiDispatch_\\" + System.currentTimeMillis() + \\".bin\\")",
+  "      : fileName.replaceAll(\\"[\\\\\\\\\\\\\\\\/:*?\\\\\\"<>|]\\", \\"_\\");",
+  "  }",
+  "",
+  "  public class GaadiDownloadBridge {",
+  "    @JavascriptInterface",
+  "    public String saveBase64File(String fileName, String mimeType, String base64Data) {",
+  "      try {",
+  "        String safeName = sanitizeFileName(fileName);",
+  "        String safeMime = (mimeType == null || mimeType.trim().isEmpty()) ? \\"application/octet-stream\\" : mimeType;",
+  "        byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);",
+  "        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {",
+  "          ContentValues values = new ContentValues();",
+  "          values.put(MediaStore.Downloads.DISPLAY_NAME, safeName);",
+  "          values.put(MediaStore.Downloads.MIME_TYPE, safeMime);",
+  "          values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + \\"/GaadiDispatch\\");",
+  "          ContentResolver resolver = getContentResolver();",
+  "          Uri uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);",
+  "          if (uri == null) return \\"ERROR:MediaStore insert failed\\";",
+  "          try (OutputStream out = resolver.openOutputStream(uri)) {",
+  "            if (out == null) return \\"ERROR:Unable to open output stream\\";",
+  "            out.write(bytes);",
+  "            out.flush();",
+  "          }",
+  "          lastSavedUri = uri;",
+  "          lastSavedMime = safeMime;",
+  "          runOnUiThread(() -> Toast.makeText(MainActivity.this, \\"Saved: Downloads/GaadiDispatch/\\" + safeName, Toast.LENGTH_LONG).show());",
+  "          return \\"Downloads/GaadiDispatch/\\" + safeName;",
+  "        } else {",
+  "          File dir = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), \\"GaadiDispatch\\");",
+  "          if (!dir.exists()) dir.mkdirs();",
+  "          File outFile = new File(dir, safeName);",
+  "          try (FileOutputStream fos = new FileOutputStream(outFile)) {",
+  "            fos.write(bytes);",
+  "            fos.flush();",
+  "          }",
+  "          lastSavedUri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + \\".fileprovider\\", outFile);",
+  "          lastSavedMime = safeMime;",
+  "          runOnUiThread(() -> Toast.makeText(MainActivity.this, \\"Saved: \\" + outFile.getAbsolutePath(), Toast.LENGTH_LONG).show());",
+  "          return outFile.getAbsolutePath();",
+  "        }",
+  "      } catch (Exception e) {",
+  "        return \\"ERROR:\\" + e.getMessage();",
+  "      }",
+  "    }",
+  "",
+  "    @JavascriptInterface",
+  "    public boolean shareBase64File(String fileName, String mimeType, String base64Data, String extraText) {",
+  "      try {",
+  "        String safeName = sanitizeFileName(fileName);",
+  "        String safeMime = (mimeType == null || mimeType.trim().isEmpty()) ? \\"application/octet-stream\\" : mimeType;",
+  "        byte[] bytes = Base64.decode(base64Data, Base64.DEFAULT);",
+  "        File cacheDir = new File(getCacheDir(), \\"shared\\");",
+  "        if (!cacheDir.exists()) cacheDir.mkdirs();",
+  "        File outFile = new File(cacheDir, safeName);",
+  "        try (FileOutputStream fos = new FileOutputStream(outFile)) {",
+  "          fos.write(bytes);",
+  "          fos.flush();",
+  "        }",
+  "        Uri uri = FileProvider.getUriForFile(MainActivity.this, getPackageName() + \\".fileprovider\\", outFile);",
+  "        runOnUiThread(() -> {",
+  "          try {",
+  "            Intent share = new Intent(Intent.ACTION_SEND);",
+  "            share.setType(safeMime);",
+  "            share.putExtra(Intent.EXTRA_STREAM, uri);",
+  "            if (extraText != null && !extraText.isEmpty()) share.putExtra(Intent.EXTRA_TEXT, extraText);",
+  "            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);",
+  "            Intent chooser = Intent.createChooser(share, \\"Share File\\");",
+  "            chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
+  "            startActivity(chooser);",
+  "          } catch (Exception ignored) {}",
+  "        });",
+  "        return true;",
+  "      } catch (Exception e) {",
+  "        return false;",
+  "      }",
+  "    }",
+  "",
+  "    @JavascriptInterface",
+  "    public boolean openLastSavedFile() {",
+  "      if (lastSavedUri == null) return false;",
+  "      runOnUiThread(() -> {",
+  "        try {",
+  "          Intent intent = new Intent(Intent.ACTION_VIEW);",
+  "          intent.setDataAndType(lastSavedUri, lastSavedMime);",
+  "          intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);",
+  "          startActivity(Intent.createChooser(intent, \\"Open File\\"));",
+  "        } catch (Exception ex) {",
+  "          Toast.makeText(MainActivity.this, \\"File saved in Downloads/GaadiDispatch\\", Toast.LENGTH_SHORT).show();",
+  "        }",
+  "      });",
+  "      return true;",
+  "    }",
+  "",
+  "    @JavascriptInterface",
+  "    public boolean openExternalUrl(String url) {",
+  "      if (url == null || url.trim().isEmpty()) return false;",
+  "      runOnUiThread(() -> {",
+  "        try {",
+  "          Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()));",
+  "          intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);",
+  "          startActivity(intent);",
+  "        } catch (Exception ex) {",
+  "          Toast.makeText(MainActivity.this, \\"App nahi mila link kholne ke liye\\", Toast.LENGTH_SHORT).show();",
+  "        }",
+  "      });",
+  "      return true;",
+  "    }",
+  "",
+  "    @JavascriptInterface",
+  "    public void requestCameraPermission() {",
+  "      runOnUiThread(() -> {",
+  "        try {",
+  "          if (ContextCompat.checkSelfPermission(MainActivity.this, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {",
+  "            ActivityCompat.requestPermissions(MainActivity.this, new String[]{Manifest.permission.CAMERA}, 1001);",
+  "          }",
+  "        } catch (Exception ignored) {}",
+  "      });",
+  "    }",
+  "",
+  "    @JavascriptInterface",
+  "    public void printCurrentPage() {",
+  "      runOnUiThread(() -> {",
+  "        try {",
+  "          if (getBridge() != null && getBridge().getWebView() != null) {",
+  "            WebView wv = getBridge().getWebView();",
+  "            PrintManager pm = (PrintManager) getSystemService(Context.PRINT_SERVICE);",
+  "            if (pm != null) {",
+  "              pm.print(\\"GaadiDispatch Document\\", wv.createPrintDocumentAdapter(\\"GaadiDispatch\\"), new PrintAttributes.Builder().build());",
+  "            }",
+  "          }",
+  "        } catch (Exception ignored) {}",
+  "      });",
+  "    }",
+  "  }",
+  "}"
+].join("\\n"));
+`;
 
   const githubWorkflowYml = `name: Build GaadiDispatch Android APK
 
@@ -712,10 +966,13 @@ jobs:
       - name: Install Capacitor dependencies
         run: npm install --legacy-peer-deps --no-audit --no-fund
 
-      - name: Add Android platform & sync assets
+      - name: Add Android platform, patch Downloads bridge & sync assets
         run: |
           if [ ! -d "android" ]; then
             npx cap add android
+          fi
+          if [ -f "patch-android-bridge.cjs" ]; then
+            node patch-android-bridge.cjs
           fi
           if [ -f "assets/icon-only.png" ]; then
             npx @capacitor/assets generate --android || true
@@ -741,8 +998,9 @@ jobs:
 =============================================
 
 Is kit me aapki exact GaadiDispatch app ("www\\index.html") + Capacitor Android config
-shamil hai — isse bani .apk me Demand, Allocation, Excel, Archive, Balance aur Firebase
-Sync sab 100% same kaam karta hai (SAP Fiori Browser Bots sirf PC Chrome/Edge par chalte hain).
++ native Downloads/GaadiDispatch bridge shamil hai — isse bani .apk me Demand PDF/Excel
+downloads seedha Phone ke "Internal Storage -> Downloads -> GaadiDispatch" folder me save
+hote hain (aur SAP Fiori Browser Bots sirf PC Chrome/Edge par chalte hain).
 
 TAREEKA 1 (Sabse Aasan — Bina APK Build Kiye Phone Me Install, 10 Seconds):
 - Android phone ke Chrome me apna GaadiDispatch Web App URL kholein.
@@ -772,6 +1030,7 @@ TAREEKA 3 (Apne Windows PC Par .apk Banayein):
   const entries: ZipEntryInput[] = [
     { path: `${root}/package.json`, data: packageJson },
     { path: `${root}/capacitor.config.json`, data: capacitorConfigJson },
+    { path: `${root}/patch-android-bridge.cjs`, data: patchBridgeCjs },
     { path: `${root}/BUILD_ANDROID_APK.cmd`, data: buildAndroidCmd },
     { path: `${root}/README_ANDROID_APK.txt`, data: readmeTxt },
     { path: `${root}/GITHUB_WORKFLOW_build-android-apk.yml`, data: githubWorkflowYml },

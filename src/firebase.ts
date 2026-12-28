@@ -305,6 +305,19 @@ export async function signInWithGoogle(): Promise<User> {
     const cred = await signInWithPopup(auth, googleProvider);
     return cred.user;
   } catch (err) {
+    if (typeof window !== 'undefined' && window.GaadiAndroidBridge) {
+      const code = String((err as { code?: unknown })?.code || '');
+      if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/popup-closed-by-user' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        code === 'auth/unauthorized-domain'
+      ) {
+        throw new Error(
+          'Android App (.apk) me Google Popup login block hota hai — kripya upar Email & Password se Sign In karein (Email login 100% chalta hai).'
+        );
+      }
+    }
     throw new Error(formatFirebaseAuthError(err));
   }
 }

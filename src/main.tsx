@@ -3,7 +3,10 @@ import App from './App.tsx';
 import { SapVl01nDemoSandbox } from './components/SapVl01nDemoSandbox.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { idbSetJson } from './utils/localDbStorage';
+import { installAndroidDownloadBridge } from './utils/androidDownloadBridge';
 import './index.css';
+
+installAndroidDownloadBridge();
 
 const OFFLINE_SEED_APPLIED_KEY = 'gaadidispatch_offline_applied_seed_id';
 
