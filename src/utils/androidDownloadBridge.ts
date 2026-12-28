@@ -15,6 +15,7 @@ declare global {
     GaadiAndroidBridge?: GaadiAndroidBridgeApi;
     __GD_ANDROID_BRIDGE_INSTALLED__?: boolean;
     __gdHandleAndroidBack?: () => 'handled' | 'none';
+    saveAs?: (data: Blob | string, filename?: string) => void;
   }
 }
 
@@ -151,6 +152,33 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
+async function saveBlobDirectlyOnAndroid(
+  blob: Blob,
+  downloadName: string,
+  autoOpen = false
+): Promise<boolean> {
+  const bridge = window.GaadiAndroidBridge;
+  if (!bridge || typeof bridge.saveBase64File !== 'function') return false;
+  const cleanName = String(downloadName || '').trim() || `GaadiDispatch_${Date.now()}.bin`;
+  try {
+    const mime = inferMimeType(cleanName, blob.type);
+    const base64 = await blobToBase64(blob);
+    const result = bridge.saveBase64File(cleanName, mime, base64);
+    if (result && result.startsWith('ERROR:')) {
+      showAndroidSavedBanner(result.slice(6), true);
+    } else {
+      showAndroidSavedBanner(result || `Download/GaadiDispatch/${cleanName}`);
+      if (autoOpen && bridge.openLastSavedFile) {
+        bridge.openLastSavedFile();
+      }
+    }
+    return true;
+  } catch (err) {
+    showAndroidSavedBanner(err instanceof Error ? err.message : 'Unable to save file', true);
+    return true;
+  }
+}
+
 async function handleNativeAndroidDownload(
   href: string,
   downloadName: string,
@@ -191,7 +219,7 @@ async function handleNativeAndroidDownload(
     if (result && result.startsWith('ERROR:')) {
       showAndroidSavedBanner(result.slice(6), true);
     } else {
-      showAndroidSavedBanner(result || `Downloads/GaadiDispatch/${cleanName}`);
+      showAndroidSavedBanner(result || `Download/GaadiDispatch/${cleanName}`);
       if (autoOpen && bridge.openLastSavedFile) {
         bridge.openLastSavedFile();
       }
@@ -201,6 +229,26 @@ async function handleNativeAndroidDownload(
     showAndroidSavedBanner(err instanceof Error ? err.message : 'Unable to save file', true);
     return true;
   }
+}
+
+function tryInterceptAnchorElement(anchor: HTMLAnchorElement): boolean {
+  const bridge = window.GaadiAndroidBridge;
+  if (!bridge) return false;
+  const href = anchor.getAttribute('href') || anchor.href || '';
+  const downloadAttr = anchor.getAttribute('download') || anchor.download || '';
+  if (bridge.saveBase64File && downloadAttr && (href.startsWith('blob:') || href.startsWith('data:'))) {
+    void handleNativeAndroidDownload(href, downloadAttr);
+    return true;
+  }
+  if (bridge.openExternalUrl && href && (isExternalIntentUrl(href) || anchor.target === '_blank')) {
+    if (href.startsWith('blob:') || href.startsWith('data:')) {
+      void handleNativeAndroidDownload(href, downloadAttr || `GaadiDispatch_${Date.now()}.pdf`, true);
+      return true;
+    }
+    bridge.openExternalUrl(href);
+    return true;
+  }
+  return false;
 }
 
 export function installAndroidDownloadBridge(): void {
@@ -227,53 +275,75 @@ export function installAndroidDownloadBridge(): void {
     window.setTimeout(() => {
       trackedBlobMap.delete(url);
       origRevokeObjectUrl(url);
-    }, 5000);
+    }, 8000);
   };
 
-  const origAnchorClick = HTMLAnchorElement.prototype.click;
-  HTMLAnchorElement.prototype.click = function patchedAnchorClick(this: HTMLAnchorElement): void {
-    const href = this.getAttribute('href') || this.href || '';
-    const downloadAttr = this.getAttribute('download') || this.download || '';
+  // Hook window.saveAs (used first by jsPDF and SheetJS when defined)
+  const origSaveAs = typeof window.saveAs === 'function' ? window.saveAs.bind(window) : null;
+  window.saveAs = (data: Blob | string, filename?: string): void => {
     const bridge = window.GaadiAndroidBridge;
-    if (bridge?.saveBase64File && downloadAttr && (href.startsWith('blob:') || href.startsWith('data:'))) {
-      void handleNativeAndroidDownload(href, downloadAttr);
-      return;
-    }
-    if (bridge?.openExternalUrl && href && (isExternalIntentUrl(href) || this.target === '_blank')) {
-      if (href.startsWith('blob:') || href.startsWith('data:')) {
-        void handleNativeAndroidDownload(href, downloadAttr || `GaadiDispatch_${Date.now()}.pdf`, true);
+    if (bridge?.saveBase64File) {
+      const name = String(filename || (data instanceof File ? data.name : '') || `GaadiDispatch_${Date.now()}.pdf`);
+      if (data instanceof Blob) {
+        void saveBlobDirectlyOnAndroid(data, name);
         return;
       }
-      bridge.openExternalUrl(href);
+      if (typeof data === 'string' && (data.startsWith('blob:') || data.startsWith('data:'))) {
+        void handleNativeAndroidDownload(data, name);
+        return;
+      }
+    }
+    if (origSaveAs) {
+      origSaveAs(data, filename);
       return;
     }
+    if (data instanceof Blob) {
+      const url = URL.createObjectURL(data);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename || 'download';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 5000);
+    }
+  };
+
+  // Hook HTMLAnchorElement.prototype.click (used by ExcelJS, xlsx, offlineHtmlExporter, etc.)
+  const origAnchorClick = HTMLAnchorElement.prototype.click;
+  HTMLAnchorElement.prototype.click = function patchedAnchorClick(this: HTMLAnchorElement): void {
+    if (tryInterceptAnchorElement(this)) return;
     origAnchorClick.call(this);
+  };
+
+  // Hook EventTarget.prototype.dispatchEvent (CRITICAL: jsPDF FileSaver calls a.dispatchEvent(new MouseEvent('click')) on detached <a> elements!)
+  const origDispatchEvent = EventTarget.prototype.dispatchEvent;
+  EventTarget.prototype.dispatchEvent = function patchedDispatchEvent(
+    this: EventTarget,
+    event: Event
+  ): boolean {
+    if (
+      event &&
+      event.type === 'click' &&
+      typeof HTMLAnchorElement !== 'undefined' &&
+      this instanceof HTMLAnchorElement &&
+      tryInterceptAnchorElement(this)
+    ) {
+      return false;
+    }
+    return origDispatchEvent.call(this, event);
   };
 
   document.addEventListener(
     'click',
     (ev) => {
-      const bridge = window.GaadiAndroidBridge;
-      if (!bridge) return;
+      if (!window.GaadiAndroidBridge) return;
       const target = ev.target as HTMLElement | null;
       const anchor = target?.closest?.('a') as HTMLAnchorElement | null;
       if (!anchor) return;
-      const href = anchor.getAttribute('href') || anchor.href || '';
-      const downloadAttr = anchor.getAttribute('download') || anchor.download || '';
-      if (bridge.saveBase64File && downloadAttr && (href.startsWith('blob:') || href.startsWith('data:'))) {
+      if (tryInterceptAnchorElement(anchor)) {
         ev.preventDefault();
         ev.stopPropagation();
-        void handleNativeAndroidDownload(href, downloadAttr);
-        return;
-      }
-      if (bridge.openExternalUrl && href && (isExternalIntentUrl(href) || anchor.target === '_blank')) {
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (href.startsWith('blob:') || href.startsWith('data:')) {
-          void handleNativeAndroidDownload(href, downloadAttr || `GaadiDispatch_${Date.now()}.pdf`, true);
-          return;
-        }
-        bridge.openExternalUrl(href);
       }
     },
     true
