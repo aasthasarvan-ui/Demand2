@@ -652,7 +652,8 @@ export function loadQuickInputAutoDraft(): QuickInputDraftSnapshot | null {
     Boolean(draft.vehicleNo?.trim()) ||
     Boolean(draft.rawParties?.trim()) ||
     Boolean(draft.posCode?.trim()) ||
-    Boolean(draft.quickFreightRate?.trim());
+    Boolean(draft.quickFreightRate?.trim()) ||
+    Boolean(draft.quickDriverContact?.trim());
   return hasContent ? draft : null;
 }
 
@@ -661,7 +662,8 @@ export function saveQuickInputAutoDraft(draft: QuickInputDraftSnapshot): void {
     Boolean(draft.vehicleNo?.trim()) ||
     Boolean(draft.rawParties?.trim()) ||
     Boolean(draft.posCode?.trim()) ||
-    Boolean(draft.quickFreightRate?.trim());
+    Boolean(draft.quickFreightRate?.trim()) ||
+    Boolean(draft.quickDriverContact?.trim());
   if (!hasContent) {
     clearQuickInputAutoDraft();
     return;

@@ -1850,6 +1850,7 @@ export interface QuickInputDraftSnapshot {
   quickDemandDate?: string;
   quickFreightMode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
   quickFreightRate: string;
+  quickDriverContact?: string;
   savedAtIso: string;
 }
 

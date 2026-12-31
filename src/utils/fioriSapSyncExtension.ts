@@ -3134,18 +3134,52 @@ D:\\SAP_Sync ME SAVE KARNE KE LIYE BROWSER SETTING:
   "Ask where to save each file before downloading" ko OFF rakhein.
 `;
 
-export async function downloadFioriSapSyncExtensionZip(): Promise<string> {
-  const fileName = 'GaadiDispatch_Fiori_SAP_Sync_Bot_v1_4.zip';
-  const blob = await createZipArchiveBlob([
-    { path: 'manifest.json', data: EXT_SYNC_MANIFEST_JSON },
-    { path: 'background.js', data: EXT_SYNC_BACKGROUND_JS },
-    { path: 'popup.html', data: EXT_SYNC_POPUP_HTML },
-    { path: 'popup.css', data: EXT_SYNC_POPUP_CSS },
-    { path: 'popup.js', data: EXT_SYNC_POPUP_JS },
-    { path: 'content.js', data: EXT_SYNC_CONTENT_JS },
-    { path: 'icon.png', data: base64ToUint8ArraySync(EXT_SYNC_ICON_B64) },
-    { path: 'README_SETUP.txt', data: EXT_SYNC_README_TXT },
-  ]);
+export type SapSyncBotVersionId = '1.4';
+
+export interface SapSyncBotVersionMeta {
+  id: SapSyncBotVersionId;
+  semver: string;
+  label: string;
+  tag: string;
+  note: string;
+  fileName: string;
+}
+
+export const SAP_SYNC_BOT_VERSIONS: readonly SapSyncBotVersionMeta[] = [
+  {
+    id: '1.4',
+    semver: '1.4.0',
+    label: 'v1.4',
+    tag: 'Latest',
+    note: 'Dual-Tab VA05 + Stock live sync & D:\\SAP_Sync overwrite (Go safe)',
+    fileName: 'GaadiDispatch_Fiori_SAP_Sync_Bot_v1_4.zip',
+  },
+];
+
+export function buildFioriSapSyncExtensionFiles(_version: SapSyncBotVersionId = '1.4'): {
+  fileName: string;
+  files: Array<{ path: string; data: string | Uint8Array }>;
+} {
+  return {
+    fileName: 'GaadiDispatch_Fiori_SAP_Sync_Bot_v1_4.zip',
+    files: [
+      { path: 'manifest.json', data: EXT_SYNC_MANIFEST_JSON },
+      { path: 'background.js', data: EXT_SYNC_BACKGROUND_JS },
+      { path: 'popup.html', data: EXT_SYNC_POPUP_HTML },
+      { path: 'popup.css', data: EXT_SYNC_POPUP_CSS },
+      { path: 'popup.js', data: EXT_SYNC_POPUP_JS },
+      { path: 'content.js', data: EXT_SYNC_CONTENT_JS },
+      { path: 'icon.png', data: base64ToUint8ArraySync(EXT_SYNC_ICON_B64) },
+      { path: 'README_SETUP.txt', data: EXT_SYNC_README_TXT },
+    ],
+  };
+}
+
+export async function downloadFioriSapSyncExtensionZip(
+  version: SapSyncBotVersionId = '1.4'
+): Promise<string> {
+  const { fileName, files } = buildFioriSapSyncExtensionFiles(version);
+  const blob = await createZipArchiveBlob(files);
 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

@@ -2856,18 +2856,52 @@ SHORTCUT KEYS:
   Alt + Shift + U / Esc -> Immediate Auto-Run Stop
 `;
 
-export async function downloadFioriVl02nExtensionZip(): Promise<string> {
-  const fileName = 'GaadiDispatch_Fiori_VL02N_Bulk_Edit_Bot_v1_0.zip';
-  const blob = await createZipArchiveBlob([
-    { path: 'manifest.json', data: EXT_VL02N_MANIFEST_JSON },
-    { path: 'background.js', data: EXT_VL02N_BACKGROUND_JS },
-    { path: 'popup.html', data: EXT_VL02N_POPUP_HTML },
-    { path: 'popup.css', data: EXT_VL02N_POPUP_CSS },
-    { path: 'popup.js', data: EXT_VL02N_POPUP_JS },
-    { path: 'content.js', data: EXT_VL02N_CONTENT_JS },
-    { path: 'icon.png', data: base64ToUint8ArrayVl02n(EXT_VL02N_ICON_B64) },
-    { path: 'README_SETUP.txt', data: EXT_VL02N_README_TXT },
-  ]);
+export type Vl02nBotVersionId = '1.0';
+
+export interface Vl02nBotVersionMeta {
+  id: Vl02nBotVersionId;
+  semver: string;
+  label: string;
+  tag: string;
+  note: string;
+  fileName: string;
+}
+
+export const VL02N_BOT_VERSIONS: readonly Vl02nBotVersionMeta[] = [
+  {
+    id: '1.0',
+    semver: '1.0.0',
+    label: 'v1.0',
+    tag: 'Latest',
+    note: 'Bulk Vehicle Swap + Driver Mobile & Custom Tab fields + Pick Calibration',
+    fileName: 'GaadiDispatch_Fiori_VL02N_Bulk_Edit_Bot_v1_0.zip',
+  },
+];
+
+export function buildFioriVl02nExtensionFiles(_version: Vl02nBotVersionId = '1.0'): {
+  fileName: string;
+  files: Array<{ path: string; data: string | Uint8Array }>;
+} {
+  return {
+    fileName: 'GaadiDispatch_Fiori_VL02N_Bulk_Edit_Bot_v1_0.zip',
+    files: [
+      { path: 'manifest.json', data: EXT_VL02N_MANIFEST_JSON },
+      { path: 'background.js', data: EXT_VL02N_BACKGROUND_JS },
+      { path: 'popup.html', data: EXT_VL02N_POPUP_HTML },
+      { path: 'popup.css', data: EXT_VL02N_POPUP_CSS },
+      { path: 'popup.js', data: EXT_VL02N_POPUP_JS },
+      { path: 'content.js', data: EXT_VL02N_CONTENT_JS },
+      { path: 'icon.png', data: base64ToUint8ArrayVl02n(EXT_VL02N_ICON_B64) },
+      { path: 'README_SETUP.txt', data: EXT_VL02N_README_TXT },
+    ],
+  };
+}
+
+export async function downloadFioriVl02nExtensionZip(
+  version: Vl02nBotVersionId = '1.0'
+): Promise<string> {
+  const { fileName, files } = buildFioriVl02nExtensionFiles(version);
+  const blob = await createZipArchiveBlob(files);
 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

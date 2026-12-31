@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   AlertTriangle,
@@ -969,8 +969,21 @@ const ROLE_PRESET_LABELS: Array<{ id: UserRolePreset; label: string }> = [
   { id: 'ACCOUNTS_FREIGHT', label: 'Accounts' },
 ];
 
+const EMPTY_STRING_SET = new Set<string>();
+
 export function App() {
   const [activeTab, setActiveTab] = useState<SheetTabId>('quick_input');
+  const [pendingNavTab, setPendingNavTab] = useState<SheetTabId | null>(null);
+  const visualActiveTab = pendingNavTab ?? activeTab;
+  const switchTabInstant = useCallback((nextTab: SheetTabId) => {
+    setPendingNavTab(nextTab);
+    startTransition(() => {
+      setActiveTab(nextTab);
+    });
+  }, []);
+  useEffect(() => {
+    setPendingNavTab(null);
+  }, [activeTab]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [deskMode, setDeskMode] = useState<DeskMode>(() => {
     try {
@@ -1776,6 +1789,7 @@ export function App() {
     () => loadDefaultQuickFreightMode()
   );
   const [quickFreightRate, setQuickFreightRate] = useState('');
+  const [quickDriverContact, setQuickDriverContact] = useState('');
   const [recentQuickFreightPresets, setRecentQuickFreightPresets] = useState<QuickFreightPreset[]>(
     () => loadRecentQuickFreightPresets()
   );
@@ -1814,6 +1828,7 @@ export function App() {
     preDemandOverrides: Record<string, PreDemandLineOverride>;
     quickFreightMode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
     quickFreightRate: string;
+    quickDriverContact?: string;
   };
   const DRAFT_SLOTS_STORAGE_KEY = 'gd_truck_draft_slots_v1';
   const makeEmptyDraftSlot = (idx: number, defaultFreight: '' | 'FIXED' | 'PER_BAG' | 'PER_MT'): TruckDraftSlot => ({
@@ -1830,6 +1845,7 @@ export function App() {
     preDemandOverrides: {},
     quickFreightMode: defaultFreight,
     quickFreightRate: '',
+    quickDriverContact: '',
   });
   const [{ initialSlots, initialActiveSlotId }] = useState(() => {
     const defFreight = loadDefaultQuickFreightMode();
@@ -1859,6 +1875,7 @@ export function App() {
                 : {},
             quickFreightMode: s.quickFreightMode ?? defFreight,
             quickFreightRate: s.quickFreightRate || '',
+            quickDriverContact: s.quickDriverContact || '',
           }));
           const activeExists = validSlots.some((s) => s.id === parsed.activeId);
           return {
@@ -1899,6 +1916,7 @@ export function App() {
     );
     setQuickFreightMode(slot.quickFreightMode || loadDefaultQuickFreightMode());
     setQuickFreightRate(slot.quickFreightRate || '');
+    setQuickDriverContact(slot.quickDriverContact || '');
     setLastUnmatchedTokens([]);
   }, []);
 
@@ -1930,6 +1948,7 @@ export function App() {
               preDemandOverrides,
               quickFreightMode,
               quickFreightRate,
+              quickDriverContact,
             }
           : s
       ),
@@ -1945,6 +1964,7 @@ export function App() {
       preDemandOverrides,
       quickFreightMode,
       quickFreightRate,
+      quickDriverContact,
     ]
   );
 
@@ -2042,6 +2062,7 @@ export function App() {
       setQuickDemandDate(typeof draft.quickDemandDate === 'string' ? draft.quickDemandDate : '');
       setQuickFreightMode(draft.quickFreightMode || loadDefaultQuickFreightMode());
       setQuickFreightRate(draft.quickFreightRate || '');
+      setQuickDriverContact(draft.quickDriverContact || '');
       setRestoredAutoDraftAt(draft.savedAtIso);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2062,6 +2083,7 @@ export function App() {
         quickDemandDate,
         quickFreightMode,
         quickFreightRate,
+        quickDriverContact,
         savedAtIso: new Date().toISOString(),
       });
       const updated = mergeActiveFormIntoSlots(draftSlotsRef.current, activeDraftSlotIdRef.current);
@@ -2081,6 +2103,7 @@ export function App() {
     preDemandOverrides,
     quickFreightMode,
     quickFreightRate,
+    quickDriverContact,
     mergeActiveFormIntoSlots,
     persistDraftSlotsNow,
   ]);
@@ -2349,6 +2372,7 @@ export function App() {
         archive,
         cleanedData,
         materialSlocs: opsConfig.materialSlocs,
+        demandMeta: demandMetaRef.current,
       });
     };
 
@@ -2707,7 +2731,9 @@ export function App() {
   const [sapBillingInitialTab, setSapBillingInitialTab] = useState<
     'matches' | 'mismatches' | 'unmatched' | 'date_summary' | 'detailed_audit' | undefined
   >(undefined);
+  const recoViewActive = activeTab === 'vl06o_reco' || showSapBillingModal;
   const historicalObdNos = useMemo(() => {
+    if (!recoViewActive) return [];
     const obds = new Set<string>();
     for (const bkp of backups) {
       for (const r of bkp.records) {
@@ -2718,7 +2744,7 @@ export function App() {
       }
     }
     return Array.from(obds);
-  }, [backups]);
+  }, [recoViewActive, backups]);
   const getHistoricalObdNosFromBackups = useCallback((): string[] => {
     const obds = new Set<string>();
     for (const bkp of backupsRef.current) {
@@ -2732,8 +2758,11 @@ export function App() {
     return Array.from(obds);
   }, []);
   const combinedRecoWithBackups = useMemo(
-    () => buildCombinedRecoArchiveWithBackups(archive, backups),
-    [archive, backups]
+    () =>
+      recoViewActive
+        ? buildCombinedRecoArchiveWithBackups(archive, backups)
+        : { combinedArchive: archive, backupDemandIds: EMPTY_STRING_SET },
+    [recoViewActive, archive, backups]
   );
   const openSapBillingWithTab = useCallback(
     (subTab?: 'matches' | 'mismatches' | 'unmatched' | 'date_summary' | 'detailed_audit') => {
@@ -2983,6 +3012,21 @@ export function App() {
   useEffect(() => {
     const timer = setTimeout(() => {
       void idbSetJson('backups_v1', backups);
+      let totalBackupRecords = 0;
+      for (const bkp of backups) {
+        if (bkp && Array.isArray(bkp.records)) {
+          totalBackupRecords += bkp.records.length;
+          if (totalBackupRecords > 700) break;
+        }
+      }
+      if (totalBackupRecords > 700) {
+        try {
+          localStorage.removeItem(STORAGE_KEYS.backups);
+        } catch {
+          // Ignore cleanup errors
+        }
+        return;
+      }
       const serialized = JSON.stringify(backups);
       if (serialized.length <= 350000) {
         writeStorageSafe(STORAGE_KEYS.backups, serialized);
@@ -5123,10 +5167,16 @@ export function App() {
     []
   );
 
-  // Carry-Forward Queue list for Quick Input Priority Banner
+  // Carry-Forward Queue list for Quick Input Priority Banner (O(A) single-pass lookup)
   const yesterdayCarryForwardItems = useMemo(() => {
     const todayIso = localDateIso();
     const summaries = getDistinctDemandSummaries(archive);
+    const recordsByDemand = new Map<string, ArchiveRecord[]>();
+    for (const r of archive) {
+      const arr = recordsByDemand.get(r.demandId);
+      if (arr) arr.push(r);
+      else recordsByDemand.set(r.demandId, [r]);
+    }
     const items: Array<{
       demandId: string;
       vehicleNo: string;
@@ -5149,7 +5199,7 @@ export function App() {
         meta?.carryForwardStatus === 'POSTPONED_HOLD' || isHoldPlaceholderVehicle(s.vehicleNo);
       const isEarlierPending = dIso < todayIso;
       if (!isPostponed && !isEarlierPending) continue;
-      const lines = archive.filter((r) => r.demandId === s.demandId);
+      const lines = recordsByDemand.get(s.demandId) || [];
       const drTokens = uniqueNonEmpty(
         lines.map((r) => (r.drCode || r.agNo || r.salesOrder || '').trim().toUpperCase())
       );
@@ -5987,6 +6037,7 @@ export function App() {
     preDemandOverrides?: Record<string, PreDemandLineOverride>;
     quickFreightMode?: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
     quickFreightRate?: string;
+    quickDriverContact?: string;
     afterCreateAction?: 'open_demand' | 'stay_draft';
   }) => {
     const activeVeh = overrideParams?.vehicleNo ?? vehicleNo;
@@ -5997,6 +6048,7 @@ export function App() {
     const activeOverrides = overrideParams?.preDemandOverrides ?? preDemandOverrides;
     const activeFreightModeInput = overrideParams?.quickFreightMode ?? quickFreightMode;
     const activeFreightRateInput = overrideParams?.quickFreightRate ?? quickFreightRate;
+    const activeDriverContactInput = overrideParams?.quickDriverContact ?? quickDriverContact;
 
     const cleanVeh = activeVeh.trim().toUpperCase();
     const effectiveInput = activeRawParties.trim() || activePosCode.trim();
@@ -6118,9 +6170,14 @@ export function App() {
     setArchive((prev) => [...prev, ...taggedRecords]);
     setColorCounter(result.nextColorCounter);
     seedDemandMetaFromVehicle(result.matrix.demandId, result.matrix.vehicleNo, taggedRecords);
+    const cleanDriverMob = String(activeDriverContactInput || '').trim();
+    const createdCanonicalKey =
+      normalizeDemandMetaKey(result.matrix.demandId) || result.matrix.demandId.trim();
+    const createdCleanVehNoSpace = result.matrix.vehicleNo.trim().toUpperCase().replace(/\s+/g, '');
+    const createdDirHit = opsConfigRef.current.vehicleDirectory.find(
+      (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === createdCleanVehNoSpace
+    );
     if (enteredRate > 0 && activeFreightMode) {
-      const canonicalKey =
-        normalizeDemandMetaKey(result.matrix.demandId) || result.matrix.demandId.trim();
       const totalKg = taggedRecords.reduce(
         (sum, r) =>
           sum +
@@ -6135,35 +6192,51 @@ export function App() {
           : activeFreightMode === 'PER_BAG'
           ? Math.round(enteredRate * 20 * totalMt)
           : Math.round(enteredRate);
-      const cleanVehNoSpace = result.matrix.vehicleNo.trim().toUpperCase().replace(/\s+/g, '');
-      const dirHit = opsConfigRef.current.vehicleDirectory.find(
-        (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVehNoSpace
-      );
       setDemandMeta((prev) => {
-        const existing = getDemandMetaEntry(prev, canonicalKey);
-        return {
+        const existing = getDemandMetaEntry(prev, createdCanonicalKey);
+        const next = {
           ...prev,
-          [canonicalKey]: {
-            driverName: existing?.driverName || dirHit?.driverName || '',
-            driverMobile: existing?.driverMobile || dirHit?.driverMobile || '',
-            transporterName: existing?.transporterName || dirHit?.transporterName || '',
+          [createdCanonicalKey]: {
+            driverName: existing?.driverName || createdDirHit?.driverName || '',
+            driverMobile: existing?.driverMobile || createdDirHit?.driverMobile || '',
+            transporterName: existing?.transporterName || createdDirHit?.transporterName || '',
             lrChallanNo: existing?.lrChallanNo || '',
-            truckCapacityMt: existing?.truckCapacityMt || dirHit?.defaultCapacityMt || 0,
-            maxBags: existing?.maxBags || dirHit?.maxBags || 0,
+            truckCapacityMt: existing?.truckCapacityMt || createdDirHit?.defaultCapacityMt || 0,
+            maxBags: existing?.maxBags || createdDirHit?.maxBags || 0,
             ...(existing || {}),
+            ...(cleanDriverMob ? { driverMobile: cleanDriverMob } : {}),
             freightMode: activeFreightMode,
             freightRate: enteredRate,
             freightAmount: computedFreightAmount,
           },
         };
+        demandMetaRef.current = next;
+        return next;
       });
       setRecentQuickFreightPresets((prev) =>
         saveRecentQuickFreightPreset(prev, activeFreightMode, enteredRate)
       );
+    } else if (cleanDriverMob) {
+      setDemandMeta((prev) => {
+        const existing = getDemandMetaEntry(prev, createdCanonicalKey);
+        const next = {
+          ...prev,
+          [createdCanonicalKey]: {
+            driverName: existing?.driverName || createdDirHit?.driverName || '',
+            transporterName: existing?.transporterName || createdDirHit?.transporterName || '',
+            lrChallanNo: existing?.lrChallanNo || '',
+            truckCapacityMt: existing?.truckCapacityMt || createdDirHit?.defaultCapacityMt || 0,
+            maxBags: existing?.maxBags || createdDirHit?.maxBags || 0,
+            ...(existing || {}),
+            driverMobile: cleanDriverMob,
+          },
+        };
+        demandMetaRef.current = next;
+        return next;
+      });
     }
     if (isHoldPlaceholderVehicle(result.matrix.vehicleNo)) {
-      const canonicalKey =
-        normalizeDemandMetaKey(result.matrix.demandId) || result.matrix.demandId.trim();
+      const canonicalKey = createdCanonicalKey;
       setDemandMeta((prev) => {
         const existing = getDemandMetaEntry(prev, canonicalKey);
         return {
@@ -6196,6 +6269,16 @@ export function App() {
     setUndoStack([]);
     setHasUnsavedEdits(false);
     try {
+      const queueDemandMeta =
+        cleanDriverMob && createdCanonicalKey
+          ? {
+              ...demandMetaRef.current,
+              [createdCanonicalKey]: {
+                ...(getDemandMetaEntry(demandMetaRef.current, createdCanonicalKey) || {}),
+                driverMobile: cleanDriverMob,
+              },
+            }
+          : demandMetaRef.current;
       const autoPayload = buildFioriVl01nQueuePayload({
         scope: 'today_and_pending',
         focusDemandId: result.matrix.demandId,
@@ -6203,6 +6286,7 @@ export function App() {
         archive: [...archive, ...taggedRecords],
         cleanedData,
         materialSlocs: opsConfig.materialSlocs,
+        demandMeta: queueDemandMeta,
       });
       publishVl01nQueueToExtension(autoPayload, true);
     } catch {
@@ -6503,6 +6587,7 @@ export function App() {
       taggedRecords: ArchiveRecord[];
       freightMode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
       freightRate: number;
+      driverMobile?: string;
     }> = [];
     const failedLabels: string[] = [];
 
@@ -6538,6 +6623,7 @@ export function App() {
         taggedRecords: tagged,
         freightMode: slot.quickFreightMode || '',
         freightRate: Math.max(0, Number(slot.quickFreightRate) || 0),
+        driverMobile: (slot.quickDriverContact || '').trim(),
       });
     }
 
@@ -6584,7 +6670,7 @@ export function App() {
         );
         setDemandMeta((prev) => {
           const existing = getDemandMetaEntry(prev, canonicalKey);
-          return {
+          const next = {
             ...prev,
             [canonicalKey]: {
               driverName: existing?.driverName || dirHit?.driverName || '',
@@ -6594,11 +6680,38 @@ export function App() {
               truckCapacityMt: existing?.truckCapacityMt || dirHit?.defaultCapacityMt || 0,
               maxBags: existing?.maxBags || dirHit?.maxBags || 0,
               ...(existing || {}),
+              ...(item.driverMobile ? { driverMobile: item.driverMobile } : {}),
               freightMode: item.freightMode as 'FIXED' | 'PER_BAG' | 'PER_MT',
               freightRate: item.freightRate,
               freightAmount: computedFreightAmount,
             },
           };
+          demandMetaRef.current = next;
+          return next;
+        });
+      } else if (item.driverMobile) {
+        const itemDriverMob = item.driverMobile;
+        const canonicalKey = normalizeDemandMetaKey(item.matrix.demandId) || item.matrix.demandId.trim();
+        const cleanVehNoSpace = item.matrix.vehicleNo.trim().toUpperCase().replace(/\s+/g, '');
+        const dirHit = opsConfigRef.current.vehicleDirectory.find(
+          (v) => v.vehicleNo.trim().toUpperCase().replace(/\s+/g, '') === cleanVehNoSpace
+        );
+        setDemandMeta((prev) => {
+          const existing = getDemandMetaEntry(prev, canonicalKey);
+          const next = {
+            ...prev,
+            [canonicalKey]: {
+              driverName: existing?.driverName || dirHit?.driverName || '',
+              transporterName: existing?.transporterName || dirHit?.transporterName || '',
+              lrChallanNo: existing?.lrChallanNo || '',
+              truckCapacityMt: existing?.truckCapacityMt || dirHit?.defaultCapacityMt || 0,
+              maxBags: existing?.maxBags || dirHit?.maxBags || 0,
+              ...(existing || {}),
+              driverMobile: itemDriverMob,
+            },
+          };
+          demandMetaRef.current = next;
+          return next;
         });
       }
       if (!isHoldPlaceholderVehicle(item.matrix.vehicleNo)) {
@@ -6646,6 +6759,7 @@ export function App() {
         archive: [...archive, ...createdItems.flatMap((c) => c.taggedRecords)],
         cleanedData,
         materialSlocs: opsConfig.materialSlocs,
+        demandMeta: demandMetaRef.current,
       });
       publishVl01nQueueToExtension(autoPayload, true);
     } catch {
@@ -6845,6 +6959,7 @@ export function App() {
         archive: nextArchiveWithCreated,
         cleanedData,
         materialSlocs: opsConfig.materialSlocs,
+        demandMeta: demandMetaRef.current,
       });
       publishVl01nQueueToExtension(autoPayload, true);
     } catch {
@@ -7012,6 +7127,7 @@ export function App() {
         archive: [...archive, ...taggedManualExcelRecords],
         cleanedData,
         materialSlocs: opsConfig.materialSlocs,
+        demandMeta: demandMetaRef.current,
       });
       publishVl01nQueueToExtension(autoPayload, true);
     } catch {
@@ -10612,6 +10728,7 @@ export function App() {
     setPreDemandOverrides({});
     setQuickFreightMode(defaultQuickFreightMode);
     setQuickFreightRate('');
+    setQuickDriverContact('');
     setLastUnmatchedTokens([]);
     const clearedSlots = draftSlotsRef.current.map((s, idx) =>
       s.id === activeDraftSlotIdRef.current
@@ -12675,6 +12792,7 @@ export function App() {
         archive,
         cleanedData,
         materialSlocs: opsConfig.materialSlocs,
+        demandMeta: demandMetaRef.current,
       });
       const filtered = applySkuLedgerToQueuePayload(base, ledger, true);
       const finalPayload =
@@ -12743,6 +12861,7 @@ export function App() {
         archive,
         cleanedData,
         materialSlocs: opsConfig.materialSlocs,
+        demandMeta: demandMetaRef.current,
       });
       const soFilterSet = new Set(
         targetSalesOrders.map((s) => normalizeSalesOrderKey(s)).filter(Boolean)
@@ -15481,6 +15600,84 @@ export function App() {
 
   const hasActiveSupervisorPin = /^\d{4,6}$/.test((opsConfig.supervisorPin || '').trim());
 
+  const quickInputSurfaceActive = activeTab === 'quick_input' || showQuickInputPopup;
+  const memoizedDraftTabs = useMemo(() => {
+    if (!quickInputSurfaceActive) return [];
+    return draftSlots.map((s) => {
+      const isAct = s.id === activeDraftSlotId;
+      const slotVeh = isAct ? vehicleNo : s.vehicleNo;
+      const slotRawParties = isAct ? rawParties : s.rawParties;
+      const slotRoute = isAct ? routeFilter : s.routeFilter;
+      const slotPlanMode = isAct ? planMode : s.planMode;
+      const slotPos = isAct ? quickPosCode : s.posCode;
+      const slotOrderDates = isAct ? selectedOrderDates : s.selectedOrderDates;
+      const slotTokenDates = isAct ? tokenOrderDates : s.tokenOrderDates;
+      const slotOverrides = isAct ? preDemandOverrides : s.preDemandOverrides;
+      const expandedSlotParties = expandAliasTokensInInput(slotRawParties, shortNameAliases);
+      const hasInput = Boolean(expandedSlotParties.trim() || slotPos.trim());
+      const prev = hasInput
+        ? previewQuickInputDemand({
+            rawParties: expandedSlotParties,
+            routeFilter: slotRoute,
+            cleanedData,
+            archive,
+            fgStock: effectiveFgStock,
+            fgDeductionMode,
+            fgBaselineAt: opsConfig.fgBaselineAt,
+            planMode: slotPlanMode,
+            posCodeInput: slotPos,
+            orderDateFilter: slotOrderDates,
+            tokenOrderDates: slotTokenDates,
+            defaultBagWeightKg,
+            preDemandOverrides: slotOverrides,
+          })
+        : null;
+      const bags = prev ? prev.totalQty : 0;
+      const mt = prev ? Math.round(prev.totalMt * 100) / 100 : 0;
+      const hasShortFg = prev ? prev.shortVariantCount > 0 : false;
+      const isReady = Boolean(slotVeh.trim() && hasInput && bags > 0);
+      return {
+        id: s.id,
+        label: s.label,
+        vehicleNo: slotVeh,
+        rawParties: slotRawParties,
+        posCode: slotPos,
+        bags,
+        mt,
+        hasShortFg,
+        isReady,
+      };
+    });
+  }, [
+    quickInputSurfaceActive,
+    draftSlots,
+    activeDraftSlotId,
+    vehicleNo,
+    rawParties,
+    routeFilter,
+    planMode,
+    quickPosCode,
+    selectedOrderDates,
+    tokenOrderDates,
+    preDemandOverrides,
+    shortNameAliases,
+    cleanedData,
+    archive,
+    effectiveFgStock,
+    fgDeductionMode,
+    opsConfig.fgBaselineAt,
+    defaultBagWeightKg,
+  ]);
+
+  const customCountForActiveTab = useMemo(
+    () =>
+      Object.entries(excelTableColWidths)
+        .filter(([k]) => k.startsWith(`${activeTab}::`))
+        .reduce((s, [, cols]) => s + Object.keys(cols).length, 0) +
+      Object.keys(tableBoxHeights).filter((k) => k.startsWith(`${activeTab}::`)).length,
+    [excelTableColWidths, tableBoxHeights, activeTab]
+  );
+
   if (isCheckingQrUrl) {
     return (
       <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
@@ -15641,51 +15838,7 @@ export function App() {
     tokenOrderDates,
     quickDemandDate,
     preDemandOverrides,
-    draftTabs: draftSlots.map((s) => {
-      const isAct = s.id === activeDraftSlotId;
-      const slotVeh = isAct ? vehicleNo : s.vehicleNo;
-      const slotRawParties = isAct ? rawParties : s.rawParties;
-      const slotRoute = isAct ? routeFilter : s.routeFilter;
-      const slotPlanMode = isAct ? planMode : s.planMode;
-      const slotPos = isAct ? quickPosCode : s.posCode;
-      const slotOrderDates = isAct ? selectedOrderDates : s.selectedOrderDates;
-      const slotTokenDates = isAct ? tokenOrderDates : s.tokenOrderDates;
-      const slotOverrides = isAct ? preDemandOverrides : s.preDemandOverrides;
-      const expandedSlotParties = expandAliasTokensInInput(slotRawParties, shortNameAliases);
-      const hasInput = Boolean(expandedSlotParties.trim() || slotPos.trim());
-      const prev = hasInput
-        ? previewQuickInputDemand({
-            rawParties: expandedSlotParties,
-            routeFilter: slotRoute,
-            cleanedData,
-            archive,
-            fgStock: effectiveFgStock,
-            fgDeductionMode,
-            fgBaselineAt: opsConfig.fgBaselineAt,
-            planMode: slotPlanMode,
-            posCodeInput: slotPos,
-            orderDateFilter: slotOrderDates,
-            tokenOrderDates: slotTokenDates,
-            defaultBagWeightKg,
-            preDemandOverrides: slotOverrides,
-          })
-        : null;
-      const bags = prev ? prev.totalQty : 0;
-      const mt = prev ? Math.round(prev.totalMt * 100) / 100 : 0;
-      const hasShortFg = prev ? prev.shortVariantCount > 0 : false;
-      const isReady = Boolean(slotVeh.trim() && hasInput && bags > 0);
-      return {
-        id: s.id,
-        label: s.label,
-        vehicleNo: slotVeh,
-        rawParties: slotRawParties,
-        posCode: slotPos,
-        bags,
-        mt,
-        hasShortFg,
-        isReady,
-      };
-    }),
+    draftTabs: memoizedDraftTabs,
     activeDraftTabId: activeDraftSlotId,
     onSwitchDraftTab: handleSwitchDraftTab,
     onAddDraftTab: handleAddDraftTab,
@@ -15694,6 +15847,7 @@ export function App() {
     onGenerateAllDrafts: handleGenerateAllDrafts,
     quickFreightMode,
     quickFreightRate,
+    quickDriverContact,
     defaultQuickFreightMode,
     recentFreightPresets: recentQuickFreightPresets,
     lastUnmatchedTokens,
@@ -15711,6 +15865,7 @@ export function App() {
     onChangePreDemandOverrides: setPreDemandOverrides,
     onChangeQuickFreightMode: setQuickFreightMode,
     onChangeQuickFreightRate: setQuickFreightRate,
+    onChangeQuickDriverContact: setQuickDriverContact,
     onChangeDefaultQuickFreightMode: handleChangeDefaultQuickFreightMode,
     onRemoveRecentFreightPreset: (idx) =>
       setRecentQuickFreightPresets((prev) => removeRecentQuickFreightPreset(prev, idx)),
@@ -16122,7 +16277,7 @@ export function App() {
             return true;
           }).map((item) => {
             const Icon = item.icon;
-            const isActive = activeTab === item.id;
+            const isActive = visualActiveTab === item.id;
             const isPinned = pinnedTabs.includes(item.id);
             const countLabel = getTabCountLabel(item.id);
             return (
@@ -16131,7 +16286,7 @@ export function App() {
                   type="button"
                   title={`${item.label} [${item.shortcut}]${countLabel ? ` (${countLabel})` : ''}`}
                   onClick={() => {
-                    setActiveTab(item.id);
+                    switchTabInstant(item.id);
                     setSidebarOpen(false);
                   }}
                   className={`gd-sidebar-tab flex-1 min-w-0 py-2 rounded-md flex items-center justify-between gap-1.5 text-xs font-medium transition-colors whitespace-nowrap ${
@@ -16744,10 +16899,10 @@ export function App() {
         {excelWorkspaceMode && !focusMode ? (
           <ExcelTopRibbon
             appBrandTitle={appBrandTitle}
-            activeTab={activeTab}
+            activeTab={visualActiveTab}
             activeSheetMeta={activeNavMeta}
             navItems={excelVisibleNavItems}
-            onSelectTab={setActiveTab}
+            onSelectTab={switchTabInstant}
             ribbonTab={excelRibbonTab}
             onChangeRibbonTab={setExcelRibbonTab}
             ribbonCollapsed={excelRibbonCollapsed}
@@ -16867,12 +17022,7 @@ export function App() {
             sheetLayoutPrefs={excelSheetLayout}
             onChangeSheetLayoutPrefs={handleChangeExcelSheetLayout}
             onResetExcelGridSizing={handleResetExcelGridSizing}
-            customResizedColCount={
-              Object.entries(excelTableColWidths)
-                .filter(([k]) => k.startsWith(`${activeTab}::`))
-                .reduce((s, [, cols]) => s + Object.keys(cols).length, 0) +
-              Object.keys(tableBoxHeights).filter((k) => k.startsWith(`${activeTab}::`)).length
-            }
+            customResizedColCount={customCountForActiveTab}
             defaultBoxMaxHeightPx={defaultBoxMaxHeightPx}
             onChangeDefaultBoxMaxHeightPx={setDefaultBoxMaxHeightPx}
             onAdjustZoom={(delta) =>
@@ -16892,10 +17042,10 @@ export function App() {
         ) : sapWorkspaceMode && !focusMode ? (
           <SapTopShellBar
             appBrandTitle={appBrandTitle}
-            activeTab={activeTab}
+            activeTab={visualActiveTab}
             activeSheetMeta={activeNavMeta}
             navItems={excelVisibleNavItems}
-            onSelectTab={setActiveTab}
+            onSelectTab={switchTabInstant}
             floorplanTab={sapFloorplanTab}
             onChangeFloorplanTab={setSapFloorplanTab}
             ribbonCollapsed={sapRibbonCollapsed}
@@ -17017,12 +17167,7 @@ export function App() {
             sheetLayoutPrefs={excelSheetLayout}
             onChangeSheetLayoutPrefs={handleChangeExcelSheetLayout}
             onResetGridSizing={handleResetExcelGridSizing}
-            customResizedColCount={
-              Object.entries(excelTableColWidths)
-                .filter(([k]) => k.startsWith(`${activeTab}::`))
-                .reduce((s, [, cols]) => s + Object.keys(cols).length, 0) +
-              Object.keys(tableBoxHeights).filter((k) => k.startsWith(`${activeTab}::`)).length
-            }
+            customResizedColCount={customCountForActiveTab}
             defaultBoxMaxHeightPx={defaultBoxMaxHeightPx}
             onChangeDefaultBoxMaxHeightPx={setDefaultBoxMaxHeightPx}
             onAdjustZoom={(delta) =>
@@ -18346,9 +18491,9 @@ export function App() {
                     key={item.id}
                     type="button"
                     title={`${item.label} [${item.shortcut}] (Customize / Reorder / Hide in Tabs menu)`}
-                    onClick={() => setActiveTab(item.id)}
+                    onClick={() => switchTabInstant(item.id)}
                     className={`gd-tab-btn inline-flex items-center gap-1 px-2 py-0.5 rounded border whitespace-nowrap shrink-0 transition-colors ${
-                      activeTab === item.id
+                      visualActiveTab === item.id
                         ? 'bg-blue-50 text-blue-900 border-blue-200 font-semibold'
                         : 'bg-transparent text-slate-600 border-transparent hover:bg-slate-100 hover:text-slate-900'
                     }`}
@@ -18688,12 +18833,7 @@ export function App() {
             onChangeLayoutPrefs={handleChangeExcelSheetLayout}
             defaultBoxMaxHeightPx={defaultBoxMaxHeightPx}
             onChangeDefaultBoxMaxHeightPx={setDefaultBoxMaxHeightPx}
-            customCountForTab={
-              Object.entries(excelTableColWidths)
-                .filter(([k]) => k.startsWith(`${activeTab}::`))
-                .reduce((s, [, cols]) => s + Object.keys(cols).length, 0) +
-              Object.keys(tableBoxHeights).filter((k) => k.startsWith(`${activeTab}::`)).length
-            }
+            customCountForTab={customCountForActiveTab}
             onResetCurrentTab={handleResetExcelGridSizing}
             onClose={handleToggleFlexToolbar}
           />
@@ -19241,7 +19381,7 @@ export function App() {
                   {individualMatrices.map((blk) => (
                     <div
                       key={blk.demandId}
-                      className={`space-y-2 print-demand-page-break print-a4-single-page ${demandHideClasses}`}
+                      className={`gd-individual-card space-y-2 print-demand-page-break print-a4-single-page ${demandHideClasses}`}
                     >
                       <div className="no-print flex items-center justify-end">
                         <button
@@ -19702,9 +19842,9 @@ export function App() {
         {excelWorkspaceMode && !focusMode && (
           <ExcelBottomSheetBar
             navItems={excelVisibleNavItems}
-            activeTab={activeTab}
+            activeTab={visualActiveTab}
             activeSheetMeta={activeNavMeta}
-            onSelectTab={setActiveTab}
+            onSelectTab={switchTabInstant}
             getTabCountLabel={(id) => getTabCountLabel(id) || ''}
             onOpenQuickPopup={() => {
               if (showQuickInputPopup) setShowQuickInputPopup(false);
@@ -19736,9 +19876,9 @@ export function App() {
         {sapWorkspaceMode && !focusMode && (
           <SapBottomStatusBar
             navItems={excelVisibleNavItems}
-            activeTab={activeTab}
+            activeTab={visualActiveTab}
             activeSheetMeta={activeNavMeta}
-            onSelectTab={setActiveTab}
+            onSelectTab={switchTabInstant}
             getTabCountLabel={(id) => getTabCountLabel(id) || ''}
             onOpenQuickPopup={() => {
               if (showQuickInputPopup) setShowQuickInputPopup(false);
@@ -19880,19 +20020,21 @@ export function App() {
         />
       )}
 
-      <PasteVa05RowsModal
-        open={showPasteVa05Modal}
-        onClose={() => setShowPasteVa05Modal(false)}
-        cleanedData={cleanedData}
-        archive={archive}
-        partyRouteMaster={opsConfig.partyRouteMaster || []}
-        accuracyOptions={{
-          allowedPlants: parseWhitelistCsv(watchConfig.allowedPlantsCsv),
-          excludeBlockedOrders: watchConfig.excludeBlockedPendingOrders,
-          autoConvertMtToBags: watchConfig.autoConvertMtToBags,
-        }}
-        onConfirmMerge={handleConfirmPasteVa05Rows}
-      />
+      {showPasteVa05Modal && (
+        <PasteVa05RowsModal
+          open={showPasteVa05Modal}
+          onClose={() => setShowPasteVa05Modal(false)}
+          cleanedData={cleanedData}
+          archive={archive}
+          partyRouteMaster={opsConfig.partyRouteMaster || []}
+          accuracyOptions={{
+            allowedPlants: parseWhitelistCsv(watchConfig.allowedPlantsCsv),
+            excludeBlockedOrders: watchConfig.excludeBlockedPendingOrders,
+            autoConvertMtToBags: watchConfig.autoConvertMtToBags,
+          }}
+          onConfirmMerge={handleConfirmPasteVa05Rows}
+        />
+      )}
 
       {showCloudModal && (
         <CloudSyncModal
@@ -20393,346 +20535,362 @@ export function App() {
         />
       )}
 
-      <UserGuideModal
-        open={showUserGuideModal}
-        brandName={appBrandTitle}
-        onClose={() => setShowUserGuideModal(false)}
-        onDownloaded={() =>
-          pushToast(
-            'success',
-            'User Guide PDF Downloaded',
-            `Complete ${appBrandTitle} Operations Manual PDF save ho gayi hai.`
-          )
-        }
-      />
-
-      <SupervisorPinModal
-        mode={supervisorPinModalMode}
-        currentPin={opsConfig.supervisorPin || ''}
-        verifyRequest={pinVerifyRequest}
-        onSavePin={(nextPin) => {
-          setOpsConfig((prev) => ({
-            ...prev,
-            supervisorPin: nextPin,
-          }));
-          pushToast(
-            'success',
-            nextPin ? 'Supervisor PIN Enabled' : 'Supervisor PIN Removed',
-            nextPin
-              ? '4-Digit PIN Guard ab Hard Reset, Clear Archive, Delete Demand aur Unlock ko protect karega.'
-              : 'Supervisor 4-digit PIN lock hata diya gaya hai.'
-          );
-        }}
-        onClose={() => {
-          setSupervisorPinModalMode(null);
-          setPinVerifyRequest(null);
-        }}
-      />
-
-      <ShortcutsHelpModal
-        open={showShortcutsModal}
-        onClose={() => setShowShortcutsModal(false)}
-      />
-
-      <OfflinePortableModal
-        open={showOfflinePortableModal}
-        pendingCount={cleanedData.length}
-        archiveCount={archive.length}
-        busyAction={offlineExportBusy}
-        onClose={() => setShowOfflinePortableModal(false)}
-        onDownloadOfflineHtml={(includeData) => {
-          void handleDownloadOfflineHtmlApp(includeData);
-        }}
-        onDownloadWindowsPortableKit={(includeData) => {
-          void handleDownloadWindowsPortableKit(includeData);
-        }}
-        onDownloadExeBuilderKit={(includeData) => {
-          void handleDownloadExeBuilderKit(includeData);
-        }}
-        onDownloadAndroidApkBuilderKit={(includeData) => {
-          void handleDownloadAndroidApkBuilderKit(includeData);
-        }}
-        onDownloadOfflineExcelSoftwareZip={() => {
-          void handleExportOfflineExcelSoftwareZip();
-        }}
-      />
-
-      <WatchFolderModal
-        open={showWatchFolderModal}
-        backend={watchBackend}
-        config={watchConfig}
-        watching={watchActive}
-        scanningNow={watchScanningNow}
-        needsPermissionResume={watchNeedsPermissionResume}
-        lastScanAtIso={watchLastScanIso}
-        scanHint={watchScanHint}
-        logs={watchLogs}
-        lastSapRecoSnapshot={lastSapRecoSnapshot}
-        cloudConnected={Boolean(firebaseUser && cloudWorkspace)}
-        cloudWorkspaceName={cloudWorkspace?.name || ''}
-        syncBusy={syncBusy}
-        onPullCloudNow={() => {
-          void handlePullCloudNow({ silent: false });
-        }}
-        onOpenCloudSync={() => {
-          setShowWatchFolderModal(false);
-          setShowCloudModal(true);
-        }}
-        onOpenMultiSapDrop={() => {
-          setShowWatchFolderModal(false);
-          setShowMultiSapDropModal(true);
-        }}
-        onImportAndroidDirectoryFiles={async (files) => {
-          const list = Array.from(files).filter(
-            (f) => /\.(xlsx|xls|xlsm|csv)$/i.test(f.name) && !f.name.startsWith('~$')
-          );
-          if (list.length === 0) {
-            pushToast(
-              'warning',
-              'No Excel Files Found',
-              'Selected phone folder me koi .xlsx/.xls/.csv SAP file nahi mili.'
-            );
-            return;
-          }
-          const classified = await Promise.all(
-            list.map(async (file) => {
-              const det = await classifyWatchedSpreadsheet(file, watchConfigRef.current);
-              const mapped: 'fg_stock' | 'pending_orders' | 'billing_obd' =
-                det === 'fg_stock'
-                  ? 'fg_stock'
-                  : det === 'billing_obd'
-                  ? 'billing_obd'
-                  : 'pending_orders';
-              return { file, type: mapped };
-            })
-          );
-          const orderWeight: Record<'fg_stock' | 'pending_orders' | 'billing_obd', number> = {
-            fg_stock: 1,
-            pending_orders: 2,
-            billing_obd: 3,
-          };
-          classified.sort((a, b) => orderWeight[a.type] - orderWeight[b.type]);
-          await handleSyncMultiSapFiles(classified);
-          setShowWatchFolderModal(false);
-        }}
-        onOpenLastSapReco={openSapBillingWithTab}
-        onClose={() => setShowWatchFolderModal(false)}
-        onUpdateConfig={updateWatchConfigSafe}
-        onPickFolder={() => {
-          void handlePickWatchFolder();
-        }}
-        onResumeBrowserPermission={() => {
-          void handleResumeBrowserWatchPermission();
-        }}
-        onToggleWatch={() => {
-          void handleToggleWatchActive();
-        }}
-        onCheckNow={() => {
-          void runWatchFolderScan(true);
-        }}
-        onClearProcessedHistory={() => {
-          watchEpochRef.current += 1;
-          clearProcessedWatchSignatures();
-          watchSessionSkipRef.current.clear();
-          watchErrorRetryRef.current.clear();
-          watchFirstSeenRef.current.clear();
-          const hasFolderLinked =
-            watchBackend === 'electron'
-              ? Boolean(watchConfigRef.current.electronFolderPath)
-              : watchBackend === 'browser_fsa' && Boolean(watchBrowserDirHandleRef.current);
-          pushToast(
-            'info',
-            'Cache Cleared & Re-Syncing',
-            hasFolderLinked
-              ? 'Cache cleared — folder ki latest file abhi dobara read ho rahi hai.'
-              : 'Watch folder ki purani files ab next scan me fir se check hongi.'
-          );
-          if (hasFolderLinked) {
-            void runWatchFolderScan(true);
-          }
-        }}
-        onClearLogs={() => {
-          setWatchLogs([]);
-          saveWatchSyncLogs([]);
-        }}
-        onSaveBackupToWatchFolder={
-          watchBackend === 'electron'
-            ? () => {
-                void handleSaveWatchBackupToFolder();
-              }
-            : undefined
-        }
-      />
-
-      <SapCleanSummaryModal
-        open={sapSummaryModalTab !== null}
-        initialTab={sapSummaryModalTab || 'summary'}
-        cleanedData={cleanedData}
-        lastCleanStats={lastPendingCleanStats}
-        lastFileName={lastPendingImportFileName}
-        columnMapping={sapColumnMapping}
-        dedupePartialSo={dedupePartialSo}
-        canReimportLastFile={Boolean(lastPendingFileRef.current)}
-        mappingErrorBanner={sapMappingPrompt?.message}
-        fallbackHeaders={sapMappingPrompt?.headers}
-        fallbackSampleRow={sapMappingPrompt?.sampleRow}
-        onManualCleanSalesOrders={handleManualCleanSalesOrders}
-        onReimportLastFile={() => {
-          if (lastPendingFileRef.current) {
-            setSapSummaryModalTab(null);
-            setSapMappingPrompt(null);
-            void processImportedPendingFile(lastPendingFileRef.current);
-          }
-        }}
-        onClose={() => {
-          setSapSummaryModalTab(null);
-          setSapMappingPrompt(null);
-        }}
-        onSaveMappingConfig={(nextProfile, nextDedupe, reimportFile) => {
-          saveSapColumnMapping(nextProfile);
-          saveDedupePartialSoEnabled(nextDedupe);
-          setSapColumnMapping(nextProfile);
-          setDedupePartialSo(nextDedupe);
-          const seenMap = loadProcessedWatchSignatures();
-          let clearedErrors = false;
-          for (const [sig, rec] of Object.entries(seenMap)) {
-            if (getWatchProcessedKind(rec) === 'error') {
-              delete seenMap[sig];
-              clearedErrors = true;
-            }
-          }
-          if (clearedErrors) saveProcessedWatchSignatures(seenMap);
-          watchErrorRetryRef.current.clear();
-          if (reimportFile && lastPendingFileRef.current) {
-            setSapSummaryModalTab(null);
-            setSapMappingPrompt(null);
-            void processImportedPendingFile(lastPendingFileRef.current);
-          } else {
+      {showUserGuideModal && (
+        <UserGuideModal
+          open={showUserGuideModal}
+          brandName={appBrandTitle}
+          onClose={() => setShowUserGuideModal(false)}
+          onDownloaded={() =>
             pushToast(
               'success',
-              'SAP Mapping & Rules Saved',
-              `Column mapping saved${nextDedupe ? ' · Partial-dispatch SO dedupe ON' : ' · Partial-dispatch SO dedupe OFF'}.`
-            );
+              'User Guide PDF Downloaded',
+              `Complete ${appBrandTitle} Operations Manual PDF save ho gayi hai.`
+            )
           }
-        }}
-        onApplyResolvedRoutes={(updates) => {
-          const patchMap = new Map(updates.map((u) => [u.rowId, u.route]));
-          setCleanedData((prev) =>
-            prev.map((r) => {
-              const nextRoute = patchMap.get(r.id);
-              return nextRoute ? { ...r, route: nextRoute } : r;
-            })
-          );
-          pushToast(
-            'success',
-            'Nestle Routes Updated',
-            `Updated missing route number on ${updates.length} Pending Order row(s).`
-          );
-        }}
-        onExportSummaryExcel={() => {
-          void exportCleanedAndSummaryReportExcel(cleanedData)
-            .then(() => {
-              pushToast(
-                'success',
-                'Cleaned + Summary Excel Exported',
-                'Downloaded Cleaned_Data + Summary_Report (.xlsx).'
-              );
-            })
-            .catch((err) => {
-              pushToast(
-                'error',
-                'Export Failed',
-                err instanceof Error ? err.message : 'Unable to export Summary Report.'
-              );
-            });
-        }}
-      />
+        />
+      )}
 
-      <AuthAccountModal
-        open={showAuthModal || showStartupAuthGate}
-        isStartupGate={showStartupAuthGate}
-        requireLoginOnStartup={requireLoginOnStartup}
-        initialTab={authModalTab}
-        firebaseUser={firebaseUser}
-        userProfile={userProfile}
-        cloudWorkspace={cloudWorkspace}
-        authBusy={syncBusy}
-        isAdmin={isCurrentUserAdmin}
-        onClose={() => {
-          if (!showStartupAuthGate) setShowAuthModal(false);
-        }}
-        onContinueOffline={() => {
-          if (!requireLoginOnStartup) setShowAuthModal(false);
-        }}
-        onSignInGoogle={handleSignInGoogle}
-        onSignInEmail={handleSignInEmail}
-        onRegisterNewUser={handleRegisterNewUser}
-        onSendForgotPassword={handleSendForgotPassword}
-        onChangePassword={handleChangePassword}
-        onUpdateDisplayName={handleUpdateDisplayName}
-        onResendVerification={handleResendVerification}
-        onRefreshVerification={handleRefreshVerification}
-        onSignOut={handleSignOutCloud}
-        onOpenAdminConsole={() => setShowAdminModal(true)}
-        onOpenCloudSync={() => setShowCloudModal(true)}
-        brandName={appBrandTitle}
-      />
+      {(supervisorPinModalMode !== null || pinVerifyRequest !== null) && (
+        <SupervisorPinModal
+          mode={supervisorPinModalMode}
+          currentPin={opsConfig.supervisorPin || ''}
+          verifyRequest={pinVerifyRequest}
+          onSavePin={(nextPin) => {
+            setOpsConfig((prev) => ({
+              ...prev,
+              supervisorPin: nextPin,
+            }));
+            pushToast(
+              'success',
+              nextPin ? 'Supervisor PIN Enabled' : 'Supervisor PIN Removed',
+              nextPin
+                ? '4-Digit PIN Guard ab Hard Reset, Clear Archive, Delete Demand aur Unlock ko protect karega.'
+                : 'Supervisor 4-digit PIN lock hata diya gaya hai.'
+            );
+          }}
+          onClose={() => {
+            setSupervisorPinModalMode(null);
+            setPinVerifyRequest(null);
+          }}
+        />
+      )}
 
-      <AdminConsoleModal
-        open={showAdminModal}
-        firebaseUser={firebaseUser}
-        userProfile={userProfile}
-        isCloudAdmin={isCurrentUserAdmin}
-        hasActiveSupervisorPin={hasActiveSupervisorPin}
-        requireLoginOnStartup={requireLoginOnStartup}
-        authPolicySaving={authPolicySaving}
-        appHealth={(() => {
-          let storageBytes = 0;
-          try {
-            for (let i = 0; i < localStorage.length; i++) {
-              const k = localStorage.key(i);
-              if (k) {
-                storageBytes += (k.length + (localStorage.getItem(k)?.length || 0)) * 2;
+      {showShortcutsModal && (
+        <ShortcutsHelpModal
+          open={showShortcutsModal}
+          onClose={() => setShowShortcutsModal(false)}
+        />
+      )}
+
+      {showOfflinePortableModal && (
+        <OfflinePortableModal
+          open={showOfflinePortableModal}
+          pendingCount={cleanedData.length}
+          archiveCount={archive.length}
+          busyAction={offlineExportBusy}
+          onClose={() => setShowOfflinePortableModal(false)}
+          onDownloadOfflineHtml={(includeData) => {
+            void handleDownloadOfflineHtmlApp(includeData);
+          }}
+          onDownloadWindowsPortableKit={(includeData) => {
+            void handleDownloadWindowsPortableKit(includeData);
+          }}
+          onDownloadExeBuilderKit={(includeData) => {
+            void handleDownloadExeBuilderKit(includeData);
+          }}
+          onDownloadAndroidApkBuilderKit={(includeData) => {
+            void handleDownloadAndroidApkBuilderKit(includeData);
+          }}
+          onDownloadOfflineExcelSoftwareZip={() => {
+            void handleExportOfflineExcelSoftwareZip();
+          }}
+        />
+      )}
+
+      {showWatchFolderModal && (
+        <WatchFolderModal
+          open={showWatchFolderModal}
+          backend={watchBackend}
+          config={watchConfig}
+          watching={watchActive}
+          scanningNow={watchScanningNow}
+          needsPermissionResume={watchNeedsPermissionResume}
+          lastScanAtIso={watchLastScanIso}
+          scanHint={watchScanHint}
+          logs={watchLogs}
+          lastSapRecoSnapshot={lastSapRecoSnapshot}
+          cloudConnected={Boolean(firebaseUser && cloudWorkspace)}
+          cloudWorkspaceName={cloudWorkspace?.name || ''}
+          syncBusy={syncBusy}
+          onPullCloudNow={() => {
+            void handlePullCloudNow({ silent: false });
+          }}
+          onOpenCloudSync={() => {
+            setShowWatchFolderModal(false);
+            setShowCloudModal(true);
+          }}
+          onOpenMultiSapDrop={() => {
+            setShowWatchFolderModal(false);
+            setShowMultiSapDropModal(true);
+          }}
+          onImportAndroidDirectoryFiles={async (files) => {
+            const list = Array.from(files).filter(
+              (f) => /\.(xlsx|xls|xlsm|csv)$/i.test(f.name) && !f.name.startsWith('~$')
+            );
+            if (list.length === 0) {
+              pushToast(
+                'warning',
+                'No Excel Files Found',
+                'Selected phone folder me koi .xlsx/.xls/.csv SAP file nahi mili.'
+              );
+              return;
+            }
+            const classified = await Promise.all(
+              list.map(async (file) => {
+                const det = await classifyWatchedSpreadsheet(file, watchConfigRef.current);
+                const mapped: 'fg_stock' | 'pending_orders' | 'billing_obd' =
+                  det === 'fg_stock'
+                    ? 'fg_stock'
+                    : det === 'billing_obd'
+                    ? 'billing_obd'
+                    : 'pending_orders';
+                return { file, type: mapped };
+              })
+            );
+            const orderWeight: Record<'fg_stock' | 'pending_orders' | 'billing_obd', number> = {
+              fg_stock: 1,
+              pending_orders: 2,
+              billing_obd: 3,
+            };
+            classified.sort((a, b) => orderWeight[a.type] - orderWeight[b.type]);
+            await handleSyncMultiSapFiles(classified);
+            setShowWatchFolderModal(false);
+          }}
+          onOpenLastSapReco={openSapBillingWithTab}
+          onClose={() => setShowWatchFolderModal(false)}
+          onUpdateConfig={updateWatchConfigSafe}
+          onPickFolder={() => {
+            void handlePickWatchFolder();
+          }}
+          onResumeBrowserPermission={() => {
+            void handleResumeBrowserWatchPermission();
+          }}
+          onToggleWatch={() => {
+            void handleToggleWatchActive();
+          }}
+          onCheckNow={() => {
+            void runWatchFolderScan(true);
+          }}
+          onClearProcessedHistory={() => {
+            watchEpochRef.current += 1;
+            clearProcessedWatchSignatures();
+            watchSessionSkipRef.current.clear();
+            watchErrorRetryRef.current.clear();
+            watchFirstSeenRef.current.clear();
+            const hasFolderLinked =
+              watchBackend === 'electron'
+                ? Boolean(watchConfigRef.current.electronFolderPath)
+                : watchBackend === 'browser_fsa' && Boolean(watchBrowserDirHandleRef.current);
+            pushToast(
+              'info',
+              'Cache Cleared & Re-Syncing',
+              hasFolderLinked
+                ? 'Cache cleared — folder ki latest file abhi dobara read ho rahi hai.'
+                : 'Watch folder ki purani files ab next scan me fir se check hongi.'
+            );
+            if (hasFolderLinked) {
+              void runWatchFolderScan(true);
+            }
+          }}
+          onClearLogs={() => {
+            setWatchLogs([]);
+            saveWatchSyncLogs([]);
+          }}
+          onSaveBackupToWatchFolder={
+            watchBackend === 'electron'
+              ? () => {
+                  void handleSaveWatchBackupToFolder();
+                }
+              : undefined
+          }
+        />
+      )}
+
+      {sapSummaryModalTab !== null && (
+        <SapCleanSummaryModal
+          open={sapSummaryModalTab !== null}
+          initialTab={sapSummaryModalTab || 'summary'}
+          cleanedData={cleanedData}
+          lastCleanStats={lastPendingCleanStats}
+          lastFileName={lastPendingImportFileName}
+          columnMapping={sapColumnMapping}
+          dedupePartialSo={dedupePartialSo}
+          canReimportLastFile={Boolean(lastPendingFileRef.current)}
+          mappingErrorBanner={sapMappingPrompt?.message}
+          fallbackHeaders={sapMappingPrompt?.headers}
+          fallbackSampleRow={sapMappingPrompt?.sampleRow}
+          onManualCleanSalesOrders={handleManualCleanSalesOrders}
+          onReimportLastFile={() => {
+            if (lastPendingFileRef.current) {
+              setSapSummaryModalTab(null);
+              setSapMappingPrompt(null);
+              void processImportedPendingFile(lastPendingFileRef.current);
+            }
+          }}
+          onClose={() => {
+            setSapSummaryModalTab(null);
+            setSapMappingPrompt(null);
+          }}
+          onSaveMappingConfig={(nextProfile, nextDedupe, reimportFile) => {
+            saveSapColumnMapping(nextProfile);
+            saveDedupePartialSoEnabled(nextDedupe);
+            setSapColumnMapping(nextProfile);
+            setDedupePartialSo(nextDedupe);
+            const seenMap = loadProcessedWatchSignatures();
+            let clearedErrors = false;
+            for (const [sig, rec] of Object.entries(seenMap)) {
+              if (getWatchProcessedKind(rec) === 'error') {
+                delete seenMap[sig];
+                clearedErrors = true;
               }
             }
-          } catch {
-            storageBytes = 0;
-          }
-          const health: AppHealthSnapshot = {
-            cleanedRowsCount: cleanedData.length,
-            missingNestleRoutesCount: cleanedData.filter((r) => (r.route || '').trim() === '#').length,
-            archiveRecordsCount: archive.length,
-            archiveDemandsCount: getDistinctDemandSummaries(archive).length,
-            fgStockItemsCount: fgStock.length,
-            negativeStockCount: effectiveFgStock.filter((f) => f.stockQty < 0).length,
-            productionReceiptsCount: opsConfig.productionReceipts.length,
-            pendingPipelineCount: opsConfig.millPipeline.filter(
-              (b) => b.status === 'SCHEDULED' || b.status === 'MILLING'
-            ).length,
-            backupsCount: backups.length,
-            storageUsedKb: Math.round(storageBytes / 1024),
-            watchActive,
-            cloudConnected: Boolean(firebaseUser && cloudWorkspace),
-            cloudJoinCode: cloudWorkspace?.joinCode || '',
-            lastFileName: lastPendingImportFileName,
-          };
-          return health;
-        })()}
-        onClose={() => setShowAdminModal(false)}
-        onToggleRequireLoginOnStartup={handleToggleRequireLoginOnStartup}
-        onOpenSupervisorPin={() => setSupervisorPinModalMode('manage')}
-        onOpenSapRouteFix={() => setSapSummaryModalTab('routes')}
-        onNavigateTab={(tab) => setActiveTab(tab)}
-        onCreateBackupNow={() => {
-          void handleCreateBackup();
-        }}
-        onOpenAuthModal={(tab) => {
-          setAuthModalTab(tab);
-          setShowAuthModal(true);
-        }}
-        onSendPasswordResetToEmail={handleSendForgotPassword}
-        onNotify={(type, title, msg) => pushToast(type, title, msg)}
-      />
+            if (clearedErrors) saveProcessedWatchSignatures(seenMap);
+            watchErrorRetryRef.current.clear();
+            if (reimportFile && lastPendingFileRef.current) {
+              setSapSummaryModalTab(null);
+              setSapMappingPrompt(null);
+              void processImportedPendingFile(lastPendingFileRef.current);
+            } else {
+              pushToast(
+                'success',
+                'SAP Mapping & Rules Saved',
+                `Column mapping saved${nextDedupe ? ' · Partial-dispatch SO dedupe ON' : ' · Partial-dispatch SO dedupe OFF'}.`
+              );
+            }
+          }}
+          onApplyResolvedRoutes={(updates) => {
+            const patchMap = new Map(updates.map((u) => [u.rowId, u.route]));
+            setCleanedData((prev) =>
+              prev.map((r) => {
+                const nextRoute = patchMap.get(r.id);
+                return nextRoute ? { ...r, route: nextRoute } : r;
+              })
+            );
+            pushToast(
+              'success',
+              'Nestle Routes Updated',
+              `Updated missing route number on ${updates.length} Pending Order row(s).`
+            );
+          }}
+          onExportSummaryExcel={() => {
+            void exportCleanedAndSummaryReportExcel(cleanedData)
+              .then(() => {
+                pushToast(
+                  'success',
+                  'Cleaned + Summary Excel Exported',
+                  'Downloaded Cleaned_Data + Summary_Report (.xlsx).'
+                );
+              })
+              .catch((err) => {
+                pushToast(
+                  'error',
+                  'Export Failed',
+                  err instanceof Error ? err.message : 'Unable to export Summary Report.'
+                );
+              });
+          }}
+        />
+      )}
+
+      {(showAuthModal || showStartupAuthGate) && (
+        <AuthAccountModal
+          open={showAuthModal || showStartupAuthGate}
+          isStartupGate={showStartupAuthGate}
+          requireLoginOnStartup={requireLoginOnStartup}
+          initialTab={authModalTab}
+          firebaseUser={firebaseUser}
+          userProfile={userProfile}
+          cloudWorkspace={cloudWorkspace}
+          authBusy={syncBusy}
+          isAdmin={isCurrentUserAdmin}
+          onClose={() => {
+            if (!showStartupAuthGate) setShowAuthModal(false);
+          }}
+          onContinueOffline={() => {
+            if (!requireLoginOnStartup) setShowAuthModal(false);
+          }}
+          onSignInGoogle={handleSignInGoogle}
+          onSignInEmail={handleSignInEmail}
+          onRegisterNewUser={handleRegisterNewUser}
+          onSendForgotPassword={handleSendForgotPassword}
+          onChangePassword={handleChangePassword}
+          onUpdateDisplayName={handleUpdateDisplayName}
+          onResendVerification={handleResendVerification}
+          onRefreshVerification={handleRefreshVerification}
+          onSignOut={handleSignOutCloud}
+          onOpenAdminConsole={() => setShowAdminModal(true)}
+          onOpenCloudSync={() => setShowCloudModal(true)}
+          brandName={appBrandTitle}
+        />
+      )}
+
+      {showAdminModal && (
+        <AdminConsoleModal
+          open={showAdminModal}
+          firebaseUser={firebaseUser}
+          userProfile={userProfile}
+          isCloudAdmin={isCurrentUserAdmin}
+          hasActiveSupervisorPin={hasActiveSupervisorPin}
+          requireLoginOnStartup={requireLoginOnStartup}
+          authPolicySaving={authPolicySaving}
+          appHealth={(() => {
+            let storageBytes = 0;
+            try {
+              for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k) {
+                  storageBytes += (k.length + (localStorage.getItem(k)?.length || 0)) * 2;
+                }
+              }
+            } catch {
+              storageBytes = 0;
+            }
+            const health: AppHealthSnapshot = {
+              cleanedRowsCount: cleanedData.length,
+              missingNestleRoutesCount: cleanedData.filter((r) => (r.route || '').trim() === '#').length,
+              archiveRecordsCount: archive.length,
+              archiveDemandsCount: getDistinctDemandSummaries(archive).length,
+              fgStockItemsCount: fgStock.length,
+              negativeStockCount: effectiveFgStock.filter((f) => f.stockQty < 0).length,
+              productionReceiptsCount: opsConfig.productionReceipts.length,
+              pendingPipelineCount: opsConfig.millPipeline.filter(
+                (b) => b.status === 'SCHEDULED' || b.status === 'MILLING'
+              ).length,
+              backupsCount: backups.length,
+              storageUsedKb: Math.round(storageBytes / 1024),
+              watchActive,
+              cloudConnected: Boolean(firebaseUser && cloudWorkspace),
+              cloudJoinCode: cloudWorkspace?.joinCode || '',
+              lastFileName: lastPendingImportFileName,
+            };
+            return health;
+          })()}
+          onClose={() => setShowAdminModal(false)}
+          onToggleRequireLoginOnStartup={handleToggleRequireLoginOnStartup}
+          onOpenSupervisorPin={() => setSupervisorPinModalMode('manage')}
+          onOpenSapRouteFix={() => setSapSummaryModalTab('routes')}
+          onNavigateTab={(tab) => setActiveTab(tab)}
+          onCreateBackupNow={() => {
+            void handleCreateBackup();
+          }}
+          onOpenAuthModal={(tab) => {
+            setAuthModalTab(tab);
+            setShowAuthModal(true);
+          }}
+          onSendPasswordResetToEmail={handleSendForgotPassword}
+          onNotify={(type, title, msg) => pushToast(type, title, msg)}
+        />
+      )}
 
       {confirmPrompt && (
         <ConfirmDialogModal
@@ -20750,427 +20908,457 @@ export function App() {
         />
       )}
 
-      <ResetDataOptionsModal
-        open={showResetDataModal}
-        isDemoData={isDemoData}
-        pendingRowsCount={cleanedData.length}
-        pendingTotalBags={cleanedData.reduce((s, r) => s + (Number(r.openQuantity) || 0), 0)}
-        archiveDemandsCount={distinctDemandCount}
-        colorCounter={colorCounter}
-        onClose={() => setShowResetDataModal(false)}
-        onResetPendingOnly={() => {
-          setShowResetDataModal(false);
-          executeResetPendingOrdersOnly(isDemoData);
-        }}
-        onResetPendingAndArchive={() => {
-          setShowResetDataModal(false);
-          executeClearPendingAndArchive();
-        }}
-        onHardResetAll={() => {
-          setShowResetDataModal(false);
-          handleHardResetEverything();
-        }}
-      />
+      {showResetDataModal && (
+        <ResetDataOptionsModal
+          open={showResetDataModal}
+          isDemoData={isDemoData}
+          pendingRowsCount={cleanedData.length}
+          pendingTotalBags={cleanedData.reduce((s, r) => s + (Number(r.openQuantity) || 0), 0)}
+          archiveDemandsCount={distinctDemandCount}
+          colorCounter={colorCounter}
+          onClose={() => setShowResetDataModal(false)}
+          onResetPendingOnly={() => {
+            setShowResetDataModal(false);
+            executeResetPendingOrdersOnly(isDemoData);
+          }}
+          onResetPendingAndArchive={() => {
+            setShowResetDataModal(false);
+            executeClearPendingAndArchive();
+          }}
+          onHardResetAll={() => {
+            setShowResetDataModal(false);
+            handleHardResetEverything();
+          }}
+        />
+      )}
 
       {/* Spotlight Command Palette, 2-Truck Balancer, Party History Drawer, Floating Calculator & 80mm Thermal Slip */}
-      <SpotlightCommandModal
-        open={showSpotlight}
-        onClose={() => {
-          setShowSpotlight(false);
-          setSpotlightTCodeHint(false);
-        }}
-        navTargets={SHEET_NAV_ITEMS.map((item) => ({
-          id: item.id,
-          label: item.label,
-          shortcut: item.shortcut,
-        }))}
-        demandSummaries={getDistinctDemandSummaries(archive)}
-        cleanedData={cleanedData}
-        archive={archive}
-        tcodeFocusHint={spotlightTCodeHint}
-        tcodeItems={SAP_TCODE_CATALOG.map(
-          (entry): SpotlightTCodeItem => ({
-            tcode: entry.tcode,
-            label: entry.label,
-            module: entry.module,
-            shortcut: entry.shortcut,
-            run: () => {
-              if (entry.tabId) {
-                setActiveTab(entry.tabId);
-                return;
-              }
-              switch (entry.actionId) {
-                case 'import_pending':
-                  fileInputRef.current?.click();
-                  break;
-                case 'export_workbook':
-                  void handleExportWorkbookSafe();
-                  break;
-                case 'quick_popup':
-                  openQuickInputPopup('focus-vehicle');
-                  break;
-                case 'backup_modal':
-                  setShowBackupModal(true);
-                  break;
-                case 'daily_audit':
-                  setShowDailyAuditModal(true);
-                  break;
-                case 'skipped_orders':
-                  setShowSkippedOrdersModal(true);
-                  break;
-                case 'laptop_comfort':
-                  handleApplyLaptopComfort();
-                  break;
-                case 'excel_mode':
-                  setExcelWorkspaceMode(true);
-                  setSapWorkspaceMode(false);
-                  try {
-                    localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '1');
-                    localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '0');
-                  } catch {
-                    // ignore storage error
-                  }
-                  break;
-                case 'standard_mode':
-                  setSapWorkspaceMode(false);
-                  setExcelWorkspaceMode(false);
-                  try {
-                    localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '0');
-                    localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '0');
-                  } catch {
-                    // ignore storage error
-                  }
-                  break;
-                case 'sap_mode':
-                  activateSapWorkspaceMode();
-                  break;
-                case 'shortcuts_help':
-                  setShowShortcutsModal(true);
-                  break;
-                default:
-                  break;
-              }
-            },
-          })
-        )}
-        actions={
-          [
-            {
-              id: 'toggle_focus',
-              label: focusMode ? 'Exit Focus / Clean Mode' : 'Enter Focus / Clean Mode',
-              hint: 'Hide sidebar & top bar for pure spreadsheet work',
-              keywords: 'focus clean full screen hide sidebar zen',
-              icon: 'focus',
-              run: () => setFocusMode((v) => !v),
-            },
-            {
-              id: 'open_balancer',
-              label: '2-Truck Side-by-Side Balancer',
-              hint: 'Move party stops between two trucks with live MT balance',
-              keywords: 'truck balance split transfer move party side',
-              icon: 'balancer',
-              run: () => setShowTruckBalancer(true),
-            },
-            {
-              id: 'open_thermal',
-              label:
-                currentMatrix && !currentMatrix.isMultiDemand
-                  ? '80mm Thermal Gate Token / Bag-Bundle Tags'
-                  : `Batch 80mm Thermal Slips PDF (${distinctDemandCount} Trucks)`,
-              hint:
-                currentMatrix && !currentMatrix.isMultiDemand
-                  ? 'Print or download 80mm POS receipt slip / bag bundle tags'
-                  : 'Download combined 80mm thermal gate token slips PDF for all archived demands',
-              keywords: 'thermal 80mm slip gate token receipt print tag batch',
-              icon: 'thermal',
+      {showSpotlight && (
+        <SpotlightCommandModal
+          open={showSpotlight}
+          onClose={() => {
+            setShowSpotlight(false);
+            setSpotlightTCodeHint(false);
+          }}
+          navTargets={SHEET_NAV_ITEMS.map((item) => ({
+            id: item.id,
+            label: item.label,
+            shortcut: item.shortcut,
+          }))}
+          demandSummaries={getDistinctDemandSummaries(archive)}
+          cleanedData={cleanedData}
+          archive={archive}
+          tcodeFocusHint={spotlightTCodeHint}
+          tcodeItems={SAP_TCODE_CATALOG.map(
+            (entry): SpotlightTCodeItem => ({
+              tcode: entry.tcode,
+              label: entry.label,
+              module: entry.module,
+              shortcut: entry.shortcut,
               run: () => {
-                if (currentMatrix && !currentMatrix.isMultiDemand) {
-                  setShowThermalModal(true);
-                } else if (distinctDemandCount > 0) {
-                  void handleDownloadAllBatchThermalSlips();
-                } else {
-                  pushToast(
-                    'warning',
-                    'No Demand Ready',
-                    'Pehle Quick Input me ek demand banayein ya Archive me saved demands check karein.'
-                  );
-                  setActiveTab('quick_input');
+                if (entry.tabId) {
+                  setActiveTab(entry.tabId);
+                  return;
+                }
+                switch (entry.actionId) {
+                  case 'import_pending':
+                    fileInputRef.current?.click();
+                    break;
+                  case 'export_workbook':
+                    void handleExportWorkbookSafe();
+                    break;
+                  case 'quick_popup':
+                    openQuickInputPopup('focus-vehicle');
+                    break;
+                  case 'backup_modal':
+                    setShowBackupModal(true);
+                    break;
+                  case 'daily_audit':
+                    setShowDailyAuditModal(true);
+                    break;
+                  case 'skipped_orders':
+                    setShowSkippedOrdersModal(true);
+                    break;
+                  case 'laptop_comfort':
+                    handleApplyLaptopComfort();
+                    break;
+                  case 'excel_mode':
+                    setExcelWorkspaceMode(true);
+                    setSapWorkspaceMode(false);
+                    try {
+                      localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '1');
+                      localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '0');
+                    } catch {
+                      // ignore storage error
+                    }
+                    break;
+                  case 'standard_mode':
+                    setSapWorkspaceMode(false);
+                    setExcelWorkspaceMode(false);
+                    try {
+                      localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '0');
+                      localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '0');
+                    } catch {
+                      // ignore storage error
+                    }
+                    break;
+                  case 'sap_mode':
+                    activateSapWorkspaceMode();
+                    break;
+                  case 'shortcuts_help':
+                    setShowShortcutsModal(true);
+                    break;
+                  default:
+                    break;
                 }
               },
-            },
-            {
-              id: 'toggle_sap_strip',
-              label: showSapStrip ? 'Hide Mini SAP Quick-Punch Strip' : 'Open Mini SAP Quick-Punch Strip',
-              hint: 'Floating Next SO + VL01N Items + Mark OBD strip across tabs',
-              keywords: 'sap punch vl01n strip copy next so obd',
-              icon: 'billing',
-              run: () => setShowSapStrip((v) => !v),
-            },
-            {
-              id: 'toggle_calc',
-              label: showCalcWidget ? 'Hide Mini Weight & Freight Calc' : 'Open Mini Weight & Freight Calc',
-              hint: 'Floating Bags ↔ KG ↔ MT ↔ Freight converter',
-              keywords: 'calc calculator weight bags mt freight converter',
-              icon: 'calc',
-              run: () => setShowCalcWidget((v) => !v),
-            },
-            {
-              id: 'open_theme',
-              label: 'Themes, Display & Day/Night Scheduler',
-              hint: 'Switch theme, table density, zoom, or auto sunrise/sunset',
-              keywords: 'theme dark light sap excel tally schedule zoom size',
-              icon: 'theme',
-              run: () => setShowThemeModal(true),
-            },
-            {
-              id: 'scan_qr',
-              label: 'Scan Demand QR Code',
-              hint: 'Camera / image QR scan to open or verify truck demand',
-              keywords: 'qr scan camera demand slip',
-              icon: 'qr',
-              run: () => setShowQrScannerModal(true),
-            },
-            {
-              id: 'toggle_sound',
-              label: 'Toggle Sound Effects On / Off',
-              hint: 'Mute or unmute dispatch chimes & alerts',
-              keywords: 'sound audio mute bell chime voice',
-              icon: 'sound',
-              run: () => {
-                const cur = loadSoundSettings();
-                const next = saveSoundSettings({ ...cur, soundEnabled: !cur.soundEnabled });
-                pushToast(
-                  'info',
-                  `Sound Effects ${next.soundEnabled ? 'ON' : 'Muted'}`,
-                  next.soundEnabled ? 'Dispatch audio feedback enabled.' : 'All app sounds muted.'
-                );
+            })
+          )}
+          actions={
+            [
+              {
+                id: 'toggle_focus',
+                label: focusMode ? 'Exit Focus / Clean Mode' : 'Enter Focus / Clean Mode',
+                hint: 'Hide sidebar & top bar for pure spreadsheet work',
+                keywords: 'focus clean full screen hide sidebar zen',
+                icon: 'focus',
+                run: () => setFocusMode((v) => !v),
               },
-            },
-            {
-              id: 'open_backup',
-              label: 'Open Backup & Restore Manager',
-              hint: 'Create snapshot, export Excel/JSON backup or Offline HTML',
-              keywords: 'backup snapshot json restore offline html',
-              icon: 'backup',
-              run: () => setShowBackupModal(true),
-            },
-            {
-              id: 'open_billing_challan',
-              label: 'Delivery Challan & Billing Invoice Studio',
-              hint: 'Generate GST/Dispatch Billing Invoice or Rule 55 Delivery Challan PDF',
-              keywords: 'delivery challan billing invoice gst tax rate bill pdf',
-              icon: 'billing',
-              run: () => setShowDeliveryBillingModal(true),
-            },
-            {
-              id: 'open_brand_stamp',
-              label: 'App Rename, Firm Profile, Digital Stamp & Signature',
-              hint: 'Rename app, upload/draw signature, generate rubber stamp',
-              keywords: 'brand rename app name stamp signature seal firm company',
-              icon: 'brand',
-              run: () => setShowBrandStampModal(true),
-            },
-          ] satisfies SpotlightActionItem[]
-        }
-        onNavigateTab={(tab) => setActiveTab(tab)}
-        onLoadDemand={handleLoadSingleDemand}
-        onOpenPartyHistory={setPartyHistoryTarget}
-        onQueuePartyToken={(tok) => {
-          setRawParties((prev) => (prev.trim() ? `${prev.trim()} ${tok}` : tok));
-          setActiveTab('quick_input');
-        }}
-      />
-
-      <TruckBalancerModal
-        open={showTruckBalancer}
-        onClose={() => setShowTruckBalancer(false)}
-        archive={archive}
-        cleanedData={cleanedData}
-        demandMeta={demandMeta}
-        defaultBagWeightKg={defaultBagWeightKg}
-        initialLeftDemandId={
-          currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : undefined
-        }
-        isDemandIdLocked={isDemandIdLocked}
-        onMoveRowBetweenDemands={handleMoveRowBetweenDemands}
-      />
-
-      <PartyHistoryDrawer
-        target={partyHistoryTarget}
-        onClose={() => setPartyHistoryTarget(null)}
-        archive={archive}
-        cleanedData={cleanedData}
-        defaultBagWeightKg={defaultBagWeightKg}
-        onLoadDemand={(id) => {
-          setPartyHistoryTarget(null);
-          handleLoadSingleDemand(id);
-        }}
-        onQueueToken={(tok, veh) => {
-          setRawParties((prev) => (prev.trim() ? `${prev.trim()} ${tok}` : tok));
-          if (veh) setVehicleNo(veh);
-          setPartyHistoryTarget(null);
-          setActiveTab('quick_input');
-          pushToast('info', 'Party Queued', `Added ${tok}${veh ? ` -> ${veh}` : ''} in Quick Input.`);
-        }}
-      />
-
-      <FloatingCalculatorWidget
-        open={showCalcWidget}
-        onClose={() => setShowCalcWidget(false)}
-        defaultBagWeightKg={defaultBagWeightKg}
-        currentMatrix={currentMatrix}
-        archive={archive}
-        demandMeta={demandMeta}
-        vehicleDirectory={opsConfig.vehicleDirectory}
-        initialRequest={calcLoadRequest}
-      />
-
-      <FloatingSapPunchStrip
-        open={showSapStrip}
-        onClose={() => setShowSapStrip(false)}
-        matrix={currentMatrix}
-        archive={archive}
-        cleanedData={cleanedData}
-        materialSlocs={opsConfig.materialSlocs}
-        onOpenMarkObd={(targetDemandId) =>
-          setMarkObdDefaultId(
-            targetDemandId ||
-              (currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : '')
-          )
-        }
-        onOpenFioriBot={() => {
-          setFioriBotInitialMode('vl01n');
-          setShowFioriBotGlobal(true);
-        }}
-        onOpenDemandView={() => setActiveTab('demand_view')}
-        onLoadDemand={handleLoadSingleDemand}
-        onOpenSapPunchSheet={handleExportSapPunch}
-      />
-
-      <FioriVl01nBotModal
-        open={showFioriBotGlobal}
-        onClose={() => setShowFioriBotGlobal(false)}
-        initialMode={fioriBotInitialMode}
-        currentMatrix={currentMatrix}
-        archive={archive}
-        cleanedData={cleanedData}
-        materialSlocs={opsConfig.materialSlocs}
-        cloudConnected={Boolean(firebaseUser && cloudWorkspace)}
-        syncBusy={syncBusy}
-        onPullCloudNow={() => {
-          void handlePullCloudNow({ silent: false });
-        }}
-        onOpenMultiSapDrop={() => {
-          setShowFioriBotGlobal(false);
-          setShowMultiSapDropModal(true);
-        }}
-        onOpenAndroidSyncCenter={() => {
-          setShowFioriBotGlobal(false);
-          setShowWatchFolderModal(true);
-        }}
-        onApplyCapturedObds={(pairs) => handleApplyBulkObdMatches(pairs)}
-        onApplyPrintedBills={(entries) => handleApplyPrintedBills(entries)}
-        onOpenBulkObdModal={() => {
-          setShowFioriBotGlobal(false);
-          setShowBulkObdModal(true);
-        }}
-        onOpenDemo={() => {
-          setShowFioriBotGlobal(false);
-          setShowVl01nDemoModal(true);
-        }}
-      />
-
-      <InAppBotHudWidget
-        open={inAppHudOpen && !focusMode}
-        onClose={() => toggleInAppHud(false)}
-        activeTab={inAppHudTab}
-        onChangeTab={handleChangeInAppHudTab}
-        vl01nStatus={vl01nBotStatus}
-        billStatus={billBotStatus}
-        sapSyncStatus={sapSyncBotStatus}
-        todayStats={liveBotTodayStats}
-        currentMatrix={currentMatrix}
-        archive={archive}
-        cleanedData={cleanedData}
-        fgStock={effectiveFgStock}
-        materialSlocs={opsConfig.materialSlocs}
-        onRunVl01nBot={handleRunVl01nBot}
-        onStopVl01nBot={handleStopVl01nBot}
-        onStopBillBot={handleStopBillBot}
-        onOpenSetupModal={(mode) => {
-          setFioriBotInitialMode(mode);
-          setShowFioriBotGlobal(true);
-        }}
-        onOpenBulkObdModal={() => setShowBulkObdModal(true)}
-        onOpenVl06oReco={() => setActiveTab('vl06o_reco')}
-      />
-
-      <SapVl01nDemoModal
-        open={showVl01nDemoModal}
-        onClose={() => setShowVl01nDemoModal(false)}
-        onPublishedQueue={(msg) => pushToast('success', 'Demo Queue Sent', msg)}
-      />
-
-      <ThermalTicketModal
-        open={showThermalModal}
-        onClose={() => setShowThermalModal(false)}
-        matrix={currentMatrix}
-        archive={archive}
-        logisticsMeta={currentMatrix ? getDemandMetaEntry(demandMeta, currentMatrix.demandId) : undefined}
-        defaultBagWeightKg={defaultBagWeightKg}
-        branding={activeBranding}
-        shortNameAliases={shortNameAliases}
-        onToast={(tone, title, detail) => pushToast(tone, title, detail || '')}
-      />
-
-      <BrandStampSignatureModal
-        open={showBrandStampModal}
-        onClose={() => setShowBrandStampModal(false)}
-        branding={activeBranding}
-        onSaveBranding={handleSaveBranding}
-        notify={(tone, title, detail) => pushToast(tone, title, detail || '')}
-      />
-
-      <DeliveryBillingDocModal
-        open={showDeliveryBillingModal}
-        onClose={() => setShowDeliveryBillingModal(false)}
-        activeMatrix={currentMatrix}
-        archive={archive}
-        cleanedData={cleanedData}
-        demandMeta={demandMeta}
-        defaultBagWeightKg={defaultBagWeightKg}
-        branding={activeBranding}
-        onSaveBranding={handleSaveBranding}
-        savedSkuRates={opsConfig.billingSkuRates || {}}
-        onSaveSkuRates={handleSaveBillingSkuRates}
-        partyBillingDetails={opsConfig.partyBillingDetails || {}}
-        onSavePartyBillingDetails={handleSavePartyBillingDetails}
-        onAdvanceDocSequence={handleAdvanceDocSequence}
-        onOpenBrandStudio={() => setShowBrandStampModal(true)}
-        notify={(tone, title, detail) => pushToast(tone, title, detail || '')}
-      />
-
-      <MultiFileSapDropModal
-        open={showMultiSapDropModal}
-        onClose={() => setShowMultiSapDropModal(false)}
-        watchConfig={watchConfig}
-        onSyncFiles={handleSyncMultiSapFiles}
-      />
-
-      <DailyAuditModal
-        open={showDailyAuditModal}
-        onClose={() => setShowDailyAuditModal(false)}
-        issues={dailyAuditIssues}
-        dateLabel={localDateIso()}
-        onJumpToTab={(tabId, targetDemandId) => {
-          setShowDailyAuditModal(false);
-          if (targetDemandId && tabId === 'demand_view') {
-            handleLoadSingleDemand(targetDemandId);
-          } else {
-            setActiveTab(tabId as SheetTabId);
+              {
+                id: 'open_balancer',
+                label: '2-Truck Side-by-Side Balancer',
+                hint: 'Move party stops between two trucks with live MT balance',
+                keywords: 'truck balance split transfer move party side',
+                icon: 'balancer',
+                run: () => setShowTruckBalancer(true),
+              },
+              {
+                id: 'open_thermal',
+                label:
+                  currentMatrix && !currentMatrix.isMultiDemand
+                    ? '80mm Thermal Gate Token / Bag-Bundle Tags'
+                    : `Batch 80mm Thermal Slips PDF (${distinctDemandCount} Trucks)`,
+                hint:
+                  currentMatrix && !currentMatrix.isMultiDemand
+                    ? 'Print or download 80mm POS receipt slip / bag bundle tags'
+                    : 'Download combined 80mm thermal gate token slips PDF for all archived demands',
+                keywords: 'thermal 80mm slip gate token receipt print tag batch',
+                icon: 'thermal',
+                run: () => {
+                  if (currentMatrix && !currentMatrix.isMultiDemand) {
+                    setShowThermalModal(true);
+                  } else if (distinctDemandCount > 0) {
+                    void handleDownloadAllBatchThermalSlips();
+                  } else {
+                    pushToast(
+                      'warning',
+                      'No Demand Ready',
+                      'Pehle Quick Input me ek demand banayein ya Archive me saved demands check karein.'
+                    );
+                    setActiveTab('quick_input');
+                  }
+                },
+              },
+              {
+                id: 'toggle_sap_strip',
+                label: showSapStrip ? 'Hide Mini SAP Quick-Punch Strip' : 'Open Mini SAP Quick-Punch Strip',
+                hint: 'Floating Next SO + VL01N Items + Mark OBD strip across tabs',
+                keywords: 'sap punch vl01n strip copy next so obd',
+                icon: 'billing',
+                run: () => setShowSapStrip((v) => !v),
+              },
+              {
+                id: 'toggle_calc',
+                label: showCalcWidget ? 'Hide Mini Weight & Freight Calc' : 'Open Mini Weight & Freight Calc',
+                hint: 'Floating Bags ↔ KG ↔ MT ↔ Freight converter',
+                keywords: 'calc calculator weight bags mt freight converter',
+                icon: 'calc',
+                run: () => setShowCalcWidget((v) => !v),
+              },
+              {
+                id: 'open_theme',
+                label: 'Themes, Display & Day/Night Scheduler',
+                hint: 'Switch theme, table density, zoom, or auto sunrise/sunset',
+                keywords: 'theme dark light sap excel tally schedule zoom size',
+                icon: 'theme',
+                run: () => setShowThemeModal(true),
+              },
+              {
+                id: 'scan_qr',
+                label: 'Scan Demand QR Code',
+                hint: 'Camera / image QR scan to open or verify truck demand',
+                keywords: 'qr scan camera demand slip',
+                icon: 'qr',
+                run: () => setShowQrScannerModal(true),
+              },
+              {
+                id: 'toggle_sound',
+                label: 'Toggle Sound Effects On / Off',
+                hint: 'Mute or unmute dispatch chimes & alerts',
+                keywords: 'sound audio mute bell chime voice',
+                icon: 'sound',
+                run: () => {
+                  const cur = loadSoundSettings();
+                  const next = saveSoundSettings({ ...cur, soundEnabled: !cur.soundEnabled });
+                  pushToast(
+                    'info',
+                    `Sound Effects ${next.soundEnabled ? 'ON' : 'Muted'}`,
+                    next.soundEnabled ? 'Dispatch audio feedback enabled.' : 'All app sounds muted.'
+                  );
+                },
+              },
+              {
+                id: 'open_backup',
+                label: 'Open Backup & Restore Manager',
+                hint: 'Create snapshot, export Excel/JSON backup or Offline HTML',
+                keywords: 'backup snapshot json restore offline html',
+                icon: 'backup',
+                run: () => setShowBackupModal(true),
+              },
+              {
+                id: 'open_billing_challan',
+                label: 'Delivery Challan & Billing Invoice Studio',
+                hint: 'Generate GST/Dispatch Billing Invoice or Rule 55 Delivery Challan PDF',
+                keywords: 'delivery challan billing invoice gst tax rate bill pdf',
+                icon: 'billing',
+                run: () => setShowDeliveryBillingModal(true),
+              },
+              {
+                id: 'open_brand_stamp',
+                label: 'App Rename, Firm Profile, Digital Stamp & Signature',
+                hint: 'Rename app, upload/draw signature, generate rubber stamp',
+                keywords: 'brand rename app name stamp signature seal firm company',
+                icon: 'brand',
+                run: () => setShowBrandStampModal(true),
+              },
+            ] satisfies SpotlightActionItem[]
           }
-        }}
-      />
+          onNavigateTab={(tab) => setActiveTab(tab)}
+          onLoadDemand={handleLoadSingleDemand}
+          onOpenPartyHistory={setPartyHistoryTarget}
+          onQueuePartyToken={(tok) => {
+            setRawParties((prev) => (prev.trim() ? `${prev.trim()} ${tok}` : tok));
+            setActiveTab('quick_input');
+          }}
+        />
+      )}
+
+      {showTruckBalancer && (
+        <TruckBalancerModal
+          open={showTruckBalancer}
+          onClose={() => setShowTruckBalancer(false)}
+          archive={archive}
+          cleanedData={cleanedData}
+          demandMeta={demandMeta}
+          defaultBagWeightKg={defaultBagWeightKg}
+          initialLeftDemandId={
+            currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : undefined
+          }
+          isDemandIdLocked={isDemandIdLocked}
+          onMoveRowBetweenDemands={handleMoveRowBetweenDemands}
+        />
+      )}
+
+      {partyHistoryTarget !== null && (
+        <PartyHistoryDrawer
+          target={partyHistoryTarget}
+          onClose={() => setPartyHistoryTarget(null)}
+          archive={archive}
+          cleanedData={cleanedData}
+          defaultBagWeightKg={defaultBagWeightKg}
+          onLoadDemand={(id) => {
+            setPartyHistoryTarget(null);
+            handleLoadSingleDemand(id);
+          }}
+          onQueueToken={(tok, veh) => {
+            setRawParties((prev) => (prev.trim() ? `${prev.trim()} ${tok}` : tok));
+            if (veh) setVehicleNo(veh);
+            setPartyHistoryTarget(null);
+            setActiveTab('quick_input');
+            pushToast('info', 'Party Queued', `Added ${tok}${veh ? ` -> ${veh}` : ''} in Quick Input.`);
+          }}
+        />
+      )}
+
+      {showCalcWidget && (
+        <FloatingCalculatorWidget
+          open={showCalcWidget}
+          onClose={() => setShowCalcWidget(false)}
+          defaultBagWeightKg={defaultBagWeightKg}
+          currentMatrix={currentMatrix}
+          archive={archive}
+          demandMeta={demandMeta}
+          vehicleDirectory={opsConfig.vehicleDirectory}
+          initialRequest={calcLoadRequest}
+        />
+      )}
+
+      {showSapStrip && (
+        <FloatingSapPunchStrip
+          open={showSapStrip}
+          onClose={() => setShowSapStrip(false)}
+          matrix={currentMatrix}
+          archive={archive}
+          cleanedData={cleanedData}
+          materialSlocs={opsConfig.materialSlocs}
+          onOpenMarkObd={(targetDemandId) =>
+            setMarkObdDefaultId(
+              targetDemandId ||
+                (currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : '')
+            )
+          }
+          onOpenFioriBot={() => {
+            setFioriBotInitialMode('vl01n');
+            setShowFioriBotGlobal(true);
+          }}
+          onOpenDemandView={() => setActiveTab('demand_view')}
+          onLoadDemand={handleLoadSingleDemand}
+          onOpenSapPunchSheet={handleExportSapPunch}
+        />
+      )}
+
+      {showFioriBotGlobal && (
+        <FioriVl01nBotModal
+          open={showFioriBotGlobal}
+          onClose={() => setShowFioriBotGlobal(false)}
+          initialMode={fioriBotInitialMode}
+          currentMatrix={currentMatrix}
+          archive={archive}
+          cleanedData={cleanedData}
+          materialSlocs={opsConfig.materialSlocs}
+          demandMeta={demandMeta}
+          cloudConnected={Boolean(firebaseUser && cloudWorkspace)}
+          syncBusy={syncBusy}
+          onPullCloudNow={() => {
+            void handlePullCloudNow({ silent: false });
+          }}
+          onOpenMultiSapDrop={() => {
+            setShowFioriBotGlobal(false);
+            setShowMultiSapDropModal(true);
+          }}
+          onOpenAndroidSyncCenter={() => {
+            setShowFioriBotGlobal(false);
+            setShowWatchFolderModal(true);
+          }}
+          onApplyCapturedObds={(pairs) => handleApplyBulkObdMatches(pairs)}
+          onApplyPrintedBills={(entries) => handleApplyPrintedBills(entries)}
+          onOpenBulkObdModal={() => {
+            setShowFioriBotGlobal(false);
+            setShowBulkObdModal(true);
+          }}
+          onOpenDemo={() => {
+            setShowFioriBotGlobal(false);
+            setShowVl01nDemoModal(true);
+          }}
+        />
+      )}
+
+      {inAppHudOpen && !focusMode && (
+        <InAppBotHudWidget
+          open={inAppHudOpen && !focusMode}
+          onClose={() => toggleInAppHud(false)}
+          activeTab={inAppHudTab}
+          onChangeTab={handleChangeInAppHudTab}
+          vl01nStatus={vl01nBotStatus}
+          billStatus={billBotStatus}
+          sapSyncStatus={sapSyncBotStatus}
+          todayStats={liveBotTodayStats}
+          currentMatrix={currentMatrix}
+          archive={archive}
+          cleanedData={cleanedData}
+          fgStock={effectiveFgStock}
+          materialSlocs={opsConfig.materialSlocs}
+          demandMeta={demandMeta}
+          onRunVl01nBot={handleRunVl01nBot}
+          onStopVl01nBot={handleStopVl01nBot}
+          onStopBillBot={handleStopBillBot}
+          onOpenSetupModal={(mode) => {
+            setFioriBotInitialMode(mode);
+            setShowFioriBotGlobal(true);
+          }}
+          onOpenBulkObdModal={() => setShowBulkObdModal(true)}
+          onOpenVl06oReco={() => setActiveTab('vl06o_reco')}
+        />
+      )}
+
+      {showVl01nDemoModal && (
+        <SapVl01nDemoModal
+          open={showVl01nDemoModal}
+          onClose={() => setShowVl01nDemoModal(false)}
+          onPublishedQueue={(msg) => pushToast('success', 'Demo Queue Sent', msg)}
+        />
+      )}
+
+      {showThermalModal && (
+        <ThermalTicketModal
+          open={showThermalModal}
+          onClose={() => setShowThermalModal(false)}
+          matrix={currentMatrix}
+          archive={archive}
+          logisticsMeta={currentMatrix ? getDemandMetaEntry(demandMeta, currentMatrix.demandId) : undefined}
+          defaultBagWeightKg={defaultBagWeightKg}
+          branding={activeBranding}
+          shortNameAliases={shortNameAliases}
+          onToast={(tone, title, detail) => pushToast(tone, title, detail || '')}
+        />
+      )}
+
+      {showBrandStampModal && (
+        <BrandStampSignatureModal
+          open={showBrandStampModal}
+          onClose={() => setShowBrandStampModal(false)}
+          branding={activeBranding}
+          onSaveBranding={handleSaveBranding}
+          notify={(tone, title, detail) => pushToast(tone, title, detail || '')}
+        />
+      )}
+
+      {showDeliveryBillingModal && (
+        <DeliveryBillingDocModal
+          open={showDeliveryBillingModal}
+          onClose={() => setShowDeliveryBillingModal(false)}
+          activeMatrix={currentMatrix}
+          archive={archive}
+          cleanedData={cleanedData}
+          demandMeta={demandMeta}
+          defaultBagWeightKg={defaultBagWeightKg}
+          branding={activeBranding}
+          onSaveBranding={handleSaveBranding}
+          savedSkuRates={opsConfig.billingSkuRates || {}}
+          onSaveSkuRates={handleSaveBillingSkuRates}
+          partyBillingDetails={opsConfig.partyBillingDetails || {}}
+          onSavePartyBillingDetails={handleSavePartyBillingDetails}
+          onAdvanceDocSequence={handleAdvanceDocSequence}
+          onOpenBrandStudio={() => setShowBrandStampModal(true)}
+          notify={(tone, title, detail) => pushToast(tone, title, detail || '')}
+        />
+      )}
+
+      {showMultiSapDropModal && (
+        <MultiFileSapDropModal
+          open={showMultiSapDropModal}
+          onClose={() => setShowMultiSapDropModal(false)}
+          watchConfig={watchConfig}
+          onSyncFiles={handleSyncMultiSapFiles}
+        />
+      )}
+
+      {showDailyAuditModal && (
+        <DailyAuditModal
+          open={showDailyAuditModal}
+          onClose={() => setShowDailyAuditModal(false)}
+          issues={dailyAuditIssues}
+          dateLabel={localDateIso()}
+          onJumpToTab={(tabId, targetDemandId) => {
+            setShowDailyAuditModal(false);
+            if (targetDemandId && tabId === 'demand_view') {
+              handleLoadSingleDemand(targetDemandId);
+            } else {
+              setActiveTab(tabId as SheetTabId);
+            }
+          }}
+        />
+      )}
 
       {/* Quick Input Popup Window (All Functions · Minimize / Maximize / Restore · Ctrl+Enter = Create & Close) */}
       {showQuickInputPopup && quickPopupWindowMode === 'minimized' && (

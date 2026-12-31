@@ -78,7 +78,7 @@ function slugifyId(prefix: string, label: string): string {
   return `${prefix}_${base || 'item'}_${rand}`;
 }
 
-export const SelfBuilderView: React.FC<SelfBuilderViewProps> = ({
+export const SelfBuilderView: React.FC<SelfBuilderViewProps> = React.memo(({
   config,
   archive,
   cleanedData,
@@ -1718,4 +1718,4 @@ export const SelfBuilderView: React.FC<SelfBuilderViewProps> = ({
       )}
     </div>
   );
-};
+});

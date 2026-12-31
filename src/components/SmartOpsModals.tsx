@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Building2,
@@ -387,7 +387,7 @@ interface SapBillingReconcilerModalProps {
   };
 }
 
-export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps> = ({
+const SapBillingReconcilerModalInner: React.FC<SapBillingReconcilerModalProps> = React.memo(({
   open,
   embedded = false,
   onClose,
@@ -415,6 +415,17 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
   const fileRef = useRef<HTMLInputElement | null>(null);
   const lastUploadedFileRef = useRef<File | null>(null);
   const lastHydratedSnapIdRef = useRef<string>('');
+  const lastRecoRunSigRef = useRef<{
+    contextKey: string;
+    archiveRef: ArchiveRecord[];
+    backupIdsRef: Set<string> | undefined;
+  } | null>(null);
+  const lastDemandSelectionContextRef = useRef<string>('');
+  const seenEligibleDemandIdsRef = useRef<Set<string>>(new Set());
+  const lastUnmatchedSelectionContextRef = useRef<string>('');
+  const seenUnmatchedGroupKeysRef = useRef<Set<string>>(new Set());
+  const [showAllAuditRows, setShowAllAuditRows] = useState(false);
+  const [showAllUnmatchedRows, setShowAllUnmatchedRows] = useState(false);
   const [parsedPayload, setParsedPayload] =
     useState<PersistedSapBillingParsedPayload | null>(null);
   const [selectedQtyCol, setSelectedQtyCol] = useState<number>(-1);
@@ -604,6 +615,14 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
           }))
         : payload.lines;
 
+    const effectiveDate = recoDateOverride || recoDateIso;
+    const contextKey = `${payload.fileName}::${payload.lines.length}::${qtyColIndex}::${effectiveDate}::${activePlant}`;
+    lastRecoRunSigRef.current = {
+      contextKey,
+      archiveRef: archiveSource,
+      backupIdsRef: backupDemandIds,
+    };
+
     const rec = reconcileSapBillingAgainstArchive(
       adjustedLines,
       archiveSource,
@@ -613,19 +632,43 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
         detectedSoHeader: payload.detectedSoHeader,
         detectedObdHeader: payload.detectedObdHeader,
         detectedMatHeader: payload.detectedMatHeader,
-        recoDateIso: recoDateOverride || recoDateIso,
+        recoDateIso: effectiveDate,
         vl06oPlantOverride: activePlant || undefined,
         backupDemandIds,
       }
     );
     setResult(rec);
-    const autoCheck = new Set<string>();
+
+    const eligibleIds = new Set<string>();
+    const allMatchIds = new Set<string>();
     for (const m of rec.demandMatches) {
+      allMatchIds.add(m.demandId);
       if (m.suggestedObdNos.length > 0 && (!m.existingObdNo || m.needsObdUpdate)) {
-        autoCheck.add(m.demandId);
+        eligibleIds.add(m.demandId);
       }
     }
-    setSelectedDemands(autoCheck);
+
+    if (lastDemandSelectionContextRef.current !== contextKey) {
+      lastDemandSelectionContextRef.current = contextKey;
+      seenEligibleDemandIdsRef.current = new Set(eligibleIds);
+      setSelectedDemands(eligibleIds);
+    } else {
+      const prevSeen = seenEligibleDemandIdsRef.current;
+      setSelectedDemands((prev) => {
+        const next = new Set<string>();
+        prev.forEach((id) => {
+          if (allMatchIds.has(id)) next.add(id);
+        });
+        eligibleIds.forEach((id) => {
+          if (!prevSeen.has(id)) next.add(id);
+        });
+        if (next.size === prev.size && Array.from(next).every((id) => prev.has(id))) {
+          return prev;
+        }
+        return next;
+      });
+      seenEligibleDemandIdsRef.current = new Set(eligibleIds);
+    }
     return rec;
   };
 
@@ -637,11 +680,12 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
       const snapPlant = normalizePlantCode(
         initialSnapshot.vl06oPlantOverride || initialSnapshot.result?.vl06oPlantOverride
       );
+      const snapDate = initialSnapshot.recoDateIso || localDateIso();
       setParsedPayload(initialSnapshot.parsedPayload);
       setRawFileHeaders(initialSnapshot.parsedPayload.detectedHeaders || []);
       setSelectedQtyCol(initialSnapshot.selectedQtyCol);
       setVl06oPlantOverride(snapPlant);
-      setRecoDateIso(initialSnapshot.recoDateIso || localDateIso());
+      setRecoDateIso(snapDate);
       setSnapshotMeta({
         source: initialSnapshot.source,
         capturedAtIso: initialSnapshot.savedAtIso,
@@ -653,7 +697,7 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
         initialSnapshot.parsedPayload,
         initialSnapshot.selectedQtyCol,
         archive,
-        initialSnapshot.recoDateIso || localDateIso(),
+        snapDate,
         snapPlant
       );
       if (initialSubTab) {
@@ -675,8 +719,19 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
 
   useEffect(() => {
     if (!open || !parsedPayload) return;
+    const activePlant = normalizePlantCode(vl06oPlantOverride);
+    const contextKey = `${parsedPayload.fileName}::${parsedPayload.lines.length}::${selectedQtyCol}::${recoDateIso}::${activePlant}`;
+    const lastSig = lastRecoRunSigRef.current;
+    if (
+      lastSig &&
+      lastSig.contextKey === contextKey &&
+      lastSig.archiveRef === archive &&
+      lastSig.backupIdsRef === backupDemandIds
+    ) {
+      return;
+    }
     runReconcileForQtyCol(parsedPayload, selectedQtyCol, archive, recoDateIso, vl06oPlantOverride);
-  }, [archive, open, recoDateIso, vl06oPlantOverride]);
+  }, [archive, backupDemandIds, open, parsedPayload, selectedQtyCol, recoDateIso, vl06oPlantOverride]);
 
   const baseUnmatchedGroups = useMemo(() => {
     if (!result || result.unmatchedSapRows.length === 0) return [];
@@ -745,14 +800,380 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
 
   useEffect(() => {
     const activeRecoDate = recoDateIso || localDateIso();
-    setSelectedUnmatchedGroups(
-      new Set(
-        unmatchedGroups
-          .filter((g) => !(g.docDateIso && g.docDateIso < activeRecoDate))
-          .map((g) => g.groupKey)
-      )
+    const ctxKey = `${parsedPayload?.fileName || ''}::${activeRecoDate}::${unmatchedGroupBy}::${normalizePlantCode(vl06oPlantOverride)}`;
+    const allKeys = new Set(unmatchedGroups.map((g) => g.groupKey));
+    const defaultEligible = new Set(
+      unmatchedGroups
+        .filter((g) => !(g.docDateIso && g.docDateIso < activeRecoDate))
+        .map((g) => g.groupKey)
     );
-  }, [unmatchedGroups, recoDateIso]);
+
+    if (lastUnmatchedSelectionContextRef.current !== ctxKey) {
+      lastUnmatchedSelectionContextRef.current = ctxKey;
+      seenUnmatchedGroupKeysRef.current = allKeys;
+      setSelectedUnmatchedGroups(defaultEligible);
+      return;
+    }
+
+    const prevSeen = seenUnmatchedGroupKeysRef.current;
+    setSelectedUnmatchedGroups((prev) => {
+      const next = new Set<string>();
+      prev.forEach((k) => {
+        if (allKeys.has(k)) next.add(k);
+      });
+      defaultEligible.forEach((k) => {
+        if (!prevSeen.has(k)) next.add(k);
+      });
+      if (next.size === prev.size && Array.from(next).every((k) => prev.has(k))) {
+        return prev;
+      }
+      return next;
+    });
+    seenUnmatchedGroupKeysRef.current = allKeys;
+  }, [unmatchedGroups, recoDateIso, parsedPayload?.fileName, unmatchedGroupBy, vl06oPlantOverride]);
+
+  const dateSummaryDerived = useMemo(() => {
+    const ds = result?.dateSummary;
+    if (!ds) return null;
+    const effectiveRecoIso = ds.recoDateIso || ds.todayIso;
+    const recoDateLabel = formatDisplayDate(effectiveRecoIso);
+    const availableDates = ds.dateBuckets.map((b) => b.dateIso);
+    const absentSapAutoRows = ds.demandRows.filter((r) => r.sapAutoObdAbsent);
+    const priorObdTotalCount = ds.demandRows.filter(
+      (r) => r.alreadyObdEarlier || r.sapAutoObdAbsent || r.obdPunchedNotInFile
+    ).length;
+
+    const visibleDateBuckets = ds.dateBuckets.filter((bk) => {
+      if (dateScopeMode === 'SINGLE_DATE') {
+        return bk.dateIso === (customViewDateIso || effectiveRecoIso);
+      }
+      if (dateScopeMode === 'DATE_RANGE') {
+        if (customRangeFromIso && bk.dateIso < customRangeFromIso) return false;
+        if (customRangeToIso && bk.dateIso > customRangeToIso) return false;
+        return true;
+      }
+      if (dateScopeMode === 'ACTIVE_OPEN') {
+        if (!hidePriorObdDone) return true;
+        return (
+          bk.dateIso >= effectiveRecoIso ||
+          bk.vl06oMatchedDemands > 0 ||
+          bk.vl06oPendingDemands > 0
+        );
+      }
+      return true;
+    });
+
+    const hiddenClosedDatesCount = ds.dateBuckets.length - visibleDateBuckets.length;
+
+    const scopeAndPriorFilteredRows = ds.demandRows.filter((dr) => {
+      if (
+        hidePriorObdDone &&
+        (dr.alreadyObdEarlier || dr.sapAutoObdAbsent || dr.obdPunchedNotInFile)
+      ) {
+        return false;
+      }
+      if (dateScopeMode === 'SINGLE_DATE') {
+        return dr.demandDateIso === (customViewDateIso || effectiveRecoIso);
+      }
+      if (dateScopeMode === 'DATE_RANGE') {
+        if (customRangeFromIso && dr.demandDateIso < customRangeFromIso) return false;
+        if (customRangeToIso && dr.demandDateIso > customRangeToIso) return false;
+        return true;
+      }
+      if (dateScopeMode === 'ACTIVE_OPEN') {
+        return (
+          dr.demandDateIso >= effectiveRecoIso ||
+          dr.obdDateIso === effectiveRecoIso ||
+          dr.vl06oMatched ||
+          (!dr.alreadyObdEarlier && !dr.sapAutoObdAbsent && !dr.obdPunchedNotInFile)
+        );
+      }
+      return true;
+    });
+
+    const filteredRows = scopeAndPriorFilteredRows.filter((dr) => {
+      if (dateSummaryFilter === 'ALL') return true;
+      if (dateSummaryFilter === 'TODAY') return dr.isToday;
+      if (dateSummaryFilter === 'BACKDATE') return dr.isBackdate;
+      if (dateSummaryFilter === 'TODAY_OBD_TODAY') {
+        return dr.recoCategory === 'TODAY_OBD_TODAY';
+      }
+      if (dateSummaryFilter === 'CARRY_FWD_OBD_TODAY') {
+        return dr.recoCategory === 'CARRY_FWD_OBD_TODAY';
+      }
+      if (dateSummaryFilter === 'TOTAL_OBD_TODAY') {
+        return (
+          dr.recoCategory === 'TODAY_OBD_TODAY' ||
+          dr.recoCategory === 'CARRY_FWD_OBD_TODAY'
+        );
+      }
+      if (dateSummaryFilter === 'CARRY_FWD_NEXT_DAY') {
+        return (
+          dr.recoCategory === 'CARRY_FWD_NEXT_DAY' ||
+          (dr.recoCategory === 'TODAY_OBD_TODAY' && dr.unbilledGapBags > 0) ||
+          (dr.recoCategory === 'CARRY_FWD_OBD_TODAY' && dr.unbilledGapBags > 0)
+        );
+      }
+      return dr.demandDateIso === dateSummaryFilter;
+    });
+
+    return {
+      effectiveRecoIso,
+      recoDateLabel,
+      availableDates,
+      absentSapAutoRows,
+      priorObdTotalCount,
+      visibleDateBuckets,
+      hiddenClosedDatesCount,
+      scopeAndPriorFilteredRows,
+      filteredRows,
+    };
+  }, [
+    result?.dateSummary,
+    dateScopeMode,
+    customViewDateIso,
+    customRangeFromIso,
+    customRangeToIso,
+    hidePriorObdDone,
+    dateSummaryFilter,
+  ]);
+
+  const auditSearchIndex = useMemo(() => {
+    const map = new Map<string, string>();
+    const rows = result?.lineAuditRows || [];
+    for (const row of rows) {
+      map.set(
+        row.auditId,
+        [
+          row.demandId,
+          row.colorCode,
+          row.vehicleNo,
+          row.sapVehicleNo,
+          row.plannedPlantCode,
+          row.sapPlantCode,
+          row.plantCode,
+          row.drCode,
+          row.agNo,
+          row.partyName,
+          row.salesOrder,
+          row.obdNo,
+          row.materialCode,
+          row.sapMaterialCode,
+          row.productDescription,
+          row.diagnosisReason,
+        ]
+          .join(' ')
+          .toLowerCase()
+      );
+    }
+    return map;
+  }, [result?.lineAuditRows]);
+
+  const auditDerivedStats = useMemo(() => {
+    const auditRows = result?.lineAuditRows || [];
+    const auditSum = result?.auditSummary;
+    const isRowKeptLocal = (row: SapBillingLineAuditRow) =>
+      row.isIssue && keptDemandAuditKeys.has(makeAuditKeepKey(row));
+
+    const activeIssueRows: SapBillingLineAuditRow[] = [];
+    const keptIssueRows: SapBillingLineAuditRow[] = [];
+    const absentSapAuditRows: SapBillingLineAuditRow[] = [];
+    const absentDemandIdSet = new Set<string>();
+    const nonIssueNoVl06oRows: SapBillingLineAuditRow[] = [];
+    let activeNoVl06oFallback = 0;
+    let visibleAllAuditCount = 0;
+    let extraSapIssueCount = 0;
+
+    const vehSwapFixByDemand = new Map<
+      string,
+      {
+        demandId: string;
+        colorCode: string;
+        oldVehicleNo: string;
+        sapVehicles: Set<string>;
+        lineCount: number;
+      }
+    >();
+    const qtyMismatchSyncItems: SapBillingMismatchSyncItem[] = [];
+    const plantSyncItems: SapBillingPlantSyncItem[] = [];
+    const unbilledLineReturnItems: SapBillingMismatchSyncItem[] = [];
+    const noVl06oDemandIdSet = new Set<string>();
+
+    for (const r of auditRows) {
+      const kept = isRowKeptLocal(r);
+      if (r.isIssue && !kept) activeIssueRows.push(r);
+      if (kept) keptIssueRows.push(r);
+      if (r.isSapAutoAbsent && Boolean(r.demandId)) {
+        absentSapAuditRows.push(r);
+        absentDemandIdSet.add(r.demandId);
+      }
+      if (!r.isIssue && r.auditStatus === 'NO_SAP_MATCH') {
+        nonIssueNoVl06oRows.push(r);
+      }
+      if (r.auditStatus === 'NO_SAP_MATCH' && r.isIssue) {
+        activeNoVl06oFallback += 1;
+      }
+      if (!hidePriorObdDone || r.isIssue || r.auditStatus !== 'NO_SAP_MATCH') {
+        visibleAllAuditCount += 1;
+      }
+
+      if (!kept) {
+        if (r.vehicleMismatch && r.demandId && r.sapVehicleNo) {
+          const tokens = r.sapVehicleNo
+            .split(/[,;/|]+/)
+            .map((s) => s.trim().toUpperCase().replace(/\s+/g, ''))
+            .filter(Boolean);
+          if (tokens.length > 0) {
+            const cur = vehSwapFixByDemand.get(r.demandId) || {
+              demandId: r.demandId,
+              colorCode: r.colorCode || '',
+              oldVehicleNo: (r.vehicleNo || '').trim().toUpperCase(),
+              sapVehicles: new Set<string>(),
+              lineCount: 0,
+            };
+            tokens.forEach((t) => cur.sapVehicles.add(t));
+            cur.lineCount += 1;
+            vehSwapFixByDemand.set(r.demandId, cur);
+          }
+        }
+        if (r.source === 'DEMAND_LINE' && r.sapBilledQty > 0 && Math.abs(r.diffQty) >= 0.001) {
+          qtyMismatchSyncItems.push({
+            demandId: r.demandId,
+            salesOrder: r.salesOrder,
+            drCode: r.drCode,
+            materialCode: r.materialCode,
+            sapBilledQty: r.sapBilledQty,
+            obdNo: r.obdNo,
+            plantCode: r.sapPlantCode || vl06oPlantOverride || undefined,
+          });
+        }
+        if (
+          r.source === 'DEMAND_LINE' &&
+          Boolean(r.sapPlantCode || vl06oPlantOverride) &&
+          Boolean(r.plantMismatch)
+        ) {
+          plantSyncItems.push({
+            demandId: r.demandId,
+            salesOrder: r.salesOrder,
+            drCode: r.drCode,
+            materialCode: r.materialCode,
+            plantCode: r.sapPlantCode || vl06oPlantOverride,
+          });
+        }
+        if (r.source === 'DEMAND_LINE' && r.auditStatus === 'UNBILLED_LINE' && r.plannedQty > 0) {
+          unbilledLineReturnItems.push({
+            demandId: r.demandId,
+            salesOrder: r.salesOrder,
+            drCode: r.drCode,
+            materialCode: r.materialCode,
+            sapBilledQty: 0,
+            obdNo: '',
+          });
+        }
+        if (
+          r.source === 'DEMAND_LINE' &&
+          r.auditStatus === 'NO_SAP_MATCH' &&
+          r.isIssue &&
+          Boolean(r.demandId)
+        ) {
+          noVl06oDemandIdSet.add(r.demandId);
+        }
+        if (r.auditStatus === 'EXTRA_UNPLANNED_SAP' && r.isIssue) {
+          extraSapIssueCount += 1;
+        }
+      }
+    }
+
+    const unambiguousVehFixes: Array<{
+      demandId: string;
+      colorCode: string;
+      oldVehicleNo: string;
+      newVehicleNo: string;
+      lineCount: number;
+    }> = [];
+    for (const entry of vehSwapFixByDemand.values()) {
+      if (entry.sapVehicles.size === 1) {
+        const [newVehicleNo] = Array.from(entry.sapVehicles);
+        if (newVehicleNo && newVehicleNo !== entry.oldVehicleNo) {
+          unambiguousVehFixes.push({
+            demandId: entry.demandId,
+            colorCode: entry.colorCode,
+            oldVehicleNo: entry.oldVehicleNo,
+            newVehicleNo,
+            lineCount: entry.lineCount,
+          });
+        }
+      }
+    }
+
+    const readyToPunchMatches = (result?.demandMatches || []).filter(
+      (m) => m.suggestedObdNos.length > 0 && (!m.existingObdNo || m.needsObdUpdate)
+    );
+
+    return {
+      activeIssueRows,
+      keptIssueRows,
+      totalAuditIssues: activeIssueRows.length,
+      totalRawIssues: activeIssueRows.length + keptIssueRows.length,
+      absentSapAuditRows,
+      absentSapAuditDemandIds: Array.from(absentDemandIdSet),
+      nonIssueNoVl06oRows,
+      activeNoVl06oCount: auditSum?.activeNoSapMatchTruckCount ?? activeNoVl06oFallback,
+      visibleAllAuditCount,
+      vehSwapFixByDemand,
+      unambiguousVehFixes,
+      qtyMismatchSyncItems,
+      plantSyncItems,
+      unbilledLineReturnItems,
+      noVl06oDemandIds: Array.from(noVl06oDemandIdSet),
+      extraSapIssueCount,
+      readyToPunchMatches,
+    };
+  }, [result, keptDemandAuditKeys, hidePriorObdDone, vl06oPlantOverride]);
+
+  const filteredAuditMemo = useMemo(() => {
+    const auditRows = result?.lineAuditRows || [];
+    const recoDt = result?.dateSummary?.recoDateIso || localDateIso();
+    const q = auditSearch.trim().toLowerCase();
+    const isRowKeptLocal = (row: SapBillingLineAuditRow) =>
+      row.isIssue && keptDemandAuditKeys.has(makeAuditKeepKey(row));
+
+    return auditRows.filter((row: SapBillingLineAuditRow) => {
+      if (auditOnlyToday && row.demandDateIso && row.demandDateIso !== recoDt) {
+        return false;
+      }
+      if (auditStatusFilter === 'ISSUES') {
+        if (!row.isIssue || isRowKeptLocal(row)) return false;
+      } else if (auditStatusFilter === 'KEPT_DEMAND') {
+        if (!isRowKeptLocal(row)) return false;
+      } else if (auditStatusFilter === 'SAP_ABSENT') {
+        if (!row.isSapAutoAbsent) return false;
+      } else if (auditStatusFilter === 'VEH_MISMATCH') {
+        if (!row.vehicleMismatch) return false;
+      } else if (auditStatusFilter === 'PLANT_MISMATCH') {
+        if (!row.plantMismatch) return false;
+      } else if (auditStatusFilter === 'NO_SAP_MATCH') {
+        if (row.auditStatus !== 'NO_SAP_MATCH') return false;
+        if (hidePriorObdDone && !q && !row.isIssue) return false;
+      } else if (auditStatusFilter !== 'ALL') {
+        if (row.auditStatus !== auditStatusFilter) return false;
+      } else if (hidePriorObdDone && !q && !row.isIssue && row.auditStatus === 'NO_SAP_MATCH') {
+        return false;
+      }
+      if (!q) return true;
+      const hay = auditSearchIndex.get(row.auditId) || '';
+      return hay.includes(q);
+    });
+  }, [
+    result?.lineAuditRows,
+    result?.dateSummary?.recoDateIso,
+    auditSearch,
+    auditOnlyToday,
+    auditStatusFilter,
+    hidePriorObdDone,
+    keptDemandAuditKeys,
+    auditSearchIndex,
+  ]);
 
   const parseAndApplyFile = async (
     file: File,
@@ -2239,7 +2660,10 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
                               </td>
                             </tr>
                           ) : (
-                            result.unmatchedSapRows.slice(0, 150).map((u, i) => (
+                            (showAllUnmatchedRows
+                              ? result.unmatchedSapRows
+                              : result.unmatchedSapRows.slice(0, 150)
+                            ).map((u, i) => (
                               <tr key={`${u.obdNo}_${u.salesOrder}_${i}`}>
                                 <td className="py-1.5 px-2.5 font-mono-num text-slate-500">#{u.rowNum}</td>
                                 <td className="py-1.5 px-2.5 font-mono-num font-semibold">{u.obdNo}</td>
@@ -2260,14 +2684,38 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
                           )}
                         </tbody>
                       </table>
+                      {result.unmatchedSapRows.length > 150 && (
+                        <div className="px-3 py-2 bg-amber-50 border-t border-amber-200 flex items-center justify-between text-[11px] text-amber-900">
+                          <span>
+                            Showing {showAllUnmatchedRows ? result.unmatchedSapRows.length : 150} of{' '}
+                            <strong>{result.unmatchedSapRows.length}</strong> unmatched SAP rows.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowAllUnmatchedRows((v) => !v)}
+                            className="px-2.5 py-0.5 rounded bg-white border border-amber-300 font-semibold hover:bg-amber-100"
+                          >
+                            {showAllUnmatchedRows ? 'Show First 150' : `Show All (${result.unmatchedSapRows.length})`}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
               )}
               {activeSubTab === 'date_summary' && result.dateSummary && (() => {
                 const ds = result.dateSummary;
-                const effectiveRecoIso = ds.recoDateIso || ds.todayIso;
-                const recoDateLabel = formatDisplayDate(effectiveRecoIso);
+                const {
+                  effectiveRecoIso,
+                  recoDateLabel,
+                  availableDates,
+                  absentSapAutoRows,
+                  priorObdTotalCount,
+                  visibleDateBuckets,
+                  hiddenClosedDatesCount,
+                  scopeAndPriorFilteredRows,
+                  filteredRows,
+                } = dateSummaryDerived!;
 
                 const recoCategoryMeta = (cat?: SapBillingRecoCategory) => {
                   switch (cat) {
@@ -2308,86 +2756,6 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
                       };
                   }
                 };
-
-                const availableDates = ds.dateBuckets.map((b) => b.dateIso);
-                const absentSapAutoRows = ds.demandRows.filter((r) => r.sapAutoObdAbsent);
-                const priorObdTotalCount = ds.demandRows.filter(
-                  (r) => r.alreadyObdEarlier || r.sapAutoObdAbsent || r.obdPunchedNotInFile
-                ).length;
-
-                const visibleDateBuckets = ds.dateBuckets.filter((bk) => {
-                  if (dateScopeMode === 'SINGLE_DATE') {
-                    return bk.dateIso === (customViewDateIso || effectiveRecoIso);
-                  }
-                  if (dateScopeMode === 'DATE_RANGE') {
-                    if (customRangeFromIso && bk.dateIso < customRangeFromIso) return false;
-                    if (customRangeToIso && bk.dateIso > customRangeToIso) return false;
-                    return true;
-                  }
-                  if (dateScopeMode === 'ACTIVE_OPEN') {
-                    if (!hidePriorObdDone) return true;
-                    return (
-                      bk.dateIso >= effectiveRecoIso ||
-                      bk.vl06oMatchedDemands > 0 ||
-                      bk.vl06oPendingDemands > 0
-                    );
-                  }
-                  return true;
-                });
-
-                const hiddenClosedDatesCount = ds.dateBuckets.length - visibleDateBuckets.length;
-
-                const scopeAndPriorFilteredRows = ds.demandRows.filter((dr) => {
-                  if (
-                    hidePriorObdDone &&
-                    (dr.alreadyObdEarlier || dr.sapAutoObdAbsent || dr.obdPunchedNotInFile)
-                  ) {
-                    return false;
-                  }
-                  if (dateScopeMode === 'SINGLE_DATE') {
-                    return dr.demandDateIso === (customViewDateIso || effectiveRecoIso);
-                  }
-                  if (dateScopeMode === 'DATE_RANGE') {
-                    if (customRangeFromIso && dr.demandDateIso < customRangeFromIso) return false;
-                    if (customRangeToIso && dr.demandDateIso > customRangeToIso) return false;
-                    return true;
-                  }
-                  if (dateScopeMode === 'ACTIVE_OPEN') {
-                    return (
-                      dr.demandDateIso >= effectiveRecoIso ||
-                      dr.obdDateIso === effectiveRecoIso ||
-                      dr.vl06oMatched ||
-                      (!dr.alreadyObdEarlier && !dr.sapAutoObdAbsent && !dr.obdPunchedNotInFile)
-                    );
-                  }
-                  return true;
-                });
-
-                const filteredRows = scopeAndPriorFilteredRows.filter((dr) => {
-                  if (dateSummaryFilter === 'ALL') return true;
-                  if (dateSummaryFilter === 'TODAY') return dr.isToday;
-                  if (dateSummaryFilter === 'BACKDATE') return dr.isBackdate;
-                  if (dateSummaryFilter === 'TODAY_OBD_TODAY') {
-                    return dr.recoCategory === 'TODAY_OBD_TODAY';
-                  }
-                  if (dateSummaryFilter === 'CARRY_FWD_OBD_TODAY') {
-                    return dr.recoCategory === 'CARRY_FWD_OBD_TODAY';
-                  }
-                  if (dateSummaryFilter === 'TOTAL_OBD_TODAY') {
-                    return (
-                      dr.recoCategory === 'TODAY_OBD_TODAY' ||
-                      dr.recoCategory === 'CARRY_FWD_OBD_TODAY'
-                    );
-                  }
-                  if (dateSummaryFilter === 'CARRY_FWD_NEXT_DAY') {
-                    return (
-                      dr.recoCategory === 'CARRY_FWD_NEXT_DAY' ||
-                      (dr.recoCategory === 'TODAY_OBD_TODAY' && dr.unbilledGapBags > 0) ||
-                      (dr.recoCategory === 'CARRY_FWD_OBD_TODAY' && dr.unbilledGapBags > 0)
-                    );
-                  }
-                  return dr.demandDateIso === dateSummaryFilter;
-                });
 
                 const buildTsvSummary = () => {
                   const lines = [
@@ -3218,197 +3586,26 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
                 const isRowKept = (row: SapBillingLineAuditRow) =>
                   row.isIssue && keptDemandAuditKeys.has(makeAuditKeepKey(row));
 
-                const activeIssueRows = auditRows.filter((r) => r.isIssue && !isRowKept(r));
-                const keptIssueRows = auditRows.filter((r) => isRowKept(r));
-                const totalAuditIssues = activeIssueRows.length;
-                const totalRawIssues = activeIssueRows.length + keptIssueRows.length;
-                const absentSapAuditRows = auditRows.filter(
-                  (r) => r.isSapAutoAbsent && Boolean(r.demandId)
-                );
-                const absentSapAuditDemandIds = Array.from(
-                  new Set(absentSapAuditRows.map((r) => r.demandId))
-                );
-                const nonIssueNoVl06oRows = auditRows.filter(
-                  (r) => !r.isIssue && r.auditStatus === 'NO_SAP_MATCH'
-                );
-                const activeNoVl06oCount =
-                  auditSum?.activeNoSapMatchTruckCount ??
-                  auditRows.filter((r) => r.auditStatus === 'NO_SAP_MATCH' && r.isIssue).length;
-                const visibleAllAuditCount = hidePriorObdDone
-                  ? auditRows.filter((r) => r.isIssue || r.auditStatus !== 'NO_SAP_MATCH').length
-                  : auditRows.length;
-
-                const filteredAudit = auditRows.filter((row: SapBillingLineAuditRow) => {
-                  if (auditOnlyToday && row.demandDateIso && row.demandDateIso !== recoDt) {
-                    return false;
-                  }
-                  if (auditStatusFilter === 'ISSUES') {
-                    if (!row.isIssue || isRowKept(row)) return false;
-                  } else if (auditStatusFilter === 'KEPT_DEMAND') {
-                    if (!isRowKept(row)) return false;
-                  } else if (auditStatusFilter === 'SAP_ABSENT') {
-                    if (!row.isSapAutoAbsent) return false;
-                  } else if (auditStatusFilter === 'VEH_MISMATCH') {
-                    if (!row.vehicleMismatch) return false;
-                  } else if (auditStatusFilter === 'PLANT_MISMATCH') {
-                    if (!row.plantMismatch) return false;
-                  } else if (auditStatusFilter === 'NO_SAP_MATCH') {
-                    if (row.auditStatus !== 'NO_SAP_MATCH') return false;
-                    if (hidePriorObdDone && !q && !row.isIssue) return false;
-                  } else if (auditStatusFilter !== 'ALL') {
-                    if (row.auditStatus !== auditStatusFilter) return false;
-                  } else if (hidePriorObdDone && !q && !row.isIssue && row.auditStatus === 'NO_SAP_MATCH') {
-                    return false;
-                  }
-                  if (!q) return true;
-                  const hay = [
-                    row.demandId,
-                    row.colorCode,
-                    row.vehicleNo,
-                    row.sapVehicleNo,
-                    row.plannedPlantCode,
-                    row.sapPlantCode,
-                    row.plantCode,
-                    row.drCode,
-                    row.agNo,
-                    row.partyName,
-                    row.salesOrder,
-                    row.obdNo,
-                    row.materialCode,
-                    row.sapMaterialCode,
-                    row.productDescription,
-                    row.diagnosisReason,
-                  ]
-                    .join(' ')
-                    .toLowerCase();
-                  return hay.includes(q);
-                });
-
-                // Compute 0-error actionable fix plans across active (non-kept) audit rows
-                const vehSwapFixByDemand = new Map<
-                  string,
-                  {
-                    demandId: string;
-                    colorCode: string;
-                    oldVehicleNo: string;
-                    sapVehicles: Set<string>;
-                    lineCount: number;
-                  }
-                >();
-                for (const r of auditRows) {
-                  if (!r.vehicleMismatch || !r.demandId || !r.sapVehicleNo || isRowKept(r)) continue;
-                  const tokens = r.sapVehicleNo
-                    .split(/[,;/|]+/)
-                    .map((s) => s.trim().toUpperCase().replace(/\s+/g, ''))
-                    .filter(Boolean);
-                  if (tokens.length === 0) continue;
-                  const cur = vehSwapFixByDemand.get(r.demandId) || {
-                    demandId: r.demandId,
-                    colorCode: r.colorCode || '',
-                    oldVehicleNo: (r.vehicleNo || '').trim().toUpperCase(),
-                    sapVehicles: new Set<string>(),
-                    lineCount: 0,
-                  };
-                  tokens.forEach((t) => cur.sapVehicles.add(t));
-                  cur.lineCount += 1;
-                  vehSwapFixByDemand.set(r.demandId, cur);
-                }
-
-                const unambiguousVehFixes: Array<{
-                  demandId: string;
-                  colorCode: string;
-                  oldVehicleNo: string;
-                  newVehicleNo: string;
-                  lineCount: number;
-                }> = [];
-                for (const entry of vehSwapFixByDemand.values()) {
-                  if (entry.sapVehicles.size === 1) {
-                    const [newVehicleNo] = Array.from(entry.sapVehicles);
-                    if (newVehicleNo && newVehicleNo !== entry.oldVehicleNo) {
-                      unambiguousVehFixes.push({
-                        demandId: entry.demandId,
-                        colorCode: entry.colorCode,
-                        oldVehicleNo: entry.oldVehicleNo,
-                        newVehicleNo,
-                        lineCount: entry.lineCount,
-                      });
-                    }
-                  }
-                }
-
-                const qtyMismatchSyncItems: SapBillingMismatchSyncItem[] = auditRows
-                  .filter(
-                    (r) =>
-                      !isRowKept(r) &&
-                      r.source === 'DEMAND_LINE' &&
-                      r.sapBilledQty > 0 &&
-                      Math.abs(r.diffQty) >= 0.001
-                  )
-                  .map((r) => ({
-                    demandId: r.demandId,
-                    salesOrder: r.salesOrder,
-                    drCode: r.drCode,
-                    materialCode: r.materialCode,
-                    sapBilledQty: r.sapBilledQty,
-                    obdNo: r.obdNo,
-                    plantCode: r.sapPlantCode || vl06oPlantOverride || undefined,
-                  }));
-
-                const plantSyncItems: SapBillingPlantSyncItem[] = auditRows
-                  .filter(
-                    (r) =>
-                      !isRowKept(r) &&
-                      r.source === 'DEMAND_LINE' &&
-                      Boolean(r.sapPlantCode || vl06oPlantOverride) &&
-                      Boolean(r.plantMismatch)
-                  )
-                  .map((r) => ({
-                    demandId: r.demandId,
-                    salesOrder: r.salesOrder,
-                    drCode: r.drCode,
-                    materialCode: r.materialCode,
-                    plantCode: r.sapPlantCode || vl06oPlantOverride,
-                  }));
-
-                const unbilledLineReturnItems: SapBillingMismatchSyncItem[] = auditRows
-                  .filter(
-                    (r) =>
-                      !isRowKept(r) &&
-                      r.source === 'DEMAND_LINE' &&
-                      r.auditStatus === 'UNBILLED_LINE' &&
-                      r.plannedQty > 0
-                  )
-                  .map((r) => ({
-                    demandId: r.demandId,
-                    salesOrder: r.salesOrder,
-                    drCode: r.drCode,
-                    materialCode: r.materialCode,
-                    sapBilledQty: 0,
-                    obdNo: '',
-                  }));
-
-                const noVl06oDemandIds = Array.from(
-                  new Set(
-                    auditRows
-                      .filter(
-                        (r) =>
-                          !isRowKept(r) &&
-                          r.source === 'DEMAND_LINE' &&
-                          r.auditStatus === 'NO_SAP_MATCH' &&
-                          r.isIssue &&
-                          Boolean(r.demandId)
-                      )
-                      .map((r) => r.demandId)
-                  )
-                );
-
-                const extraSapIssueCount = auditRows.filter(
-                  (r) => !isRowKept(r) && r.auditStatus === 'EXTRA_UNPLANNED_SAP' && r.isIssue
-                ).length;
-
-                const readyToPunchMatches = result.demandMatches.filter(
-                  (m) => m.suggestedObdNos.length > 0 && (!m.existingObdNo || m.needsObdUpdate)
-                );
+                const {
+                  activeIssueRows,
+                  keptIssueRows,
+                  totalAuditIssues,
+                  totalRawIssues,
+                  absentSapAuditRows,
+                  absentSapAuditDemandIds,
+                  nonIssueNoVl06oRows,
+                  activeNoVl06oCount,
+                  visibleAllAuditCount,
+                  vehSwapFixByDemand,
+                  unambiguousVehFixes,
+                  qtyMismatchSyncItems,
+                  plantSyncItems,
+                  unbilledLineReturnItems,
+                  noVl06oDemandIds,
+                  extraSapIssueCount,
+                  readyToPunchMatches,
+                } = auditDerivedStats;
+                const filteredAudit = filteredAuditMemo;
 
                 const getRowSuggestions = (r: SapBillingLineAuditRow): string[] => {
                   const tips: string[] = [];
@@ -4032,7 +4229,10 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
                               </td>
                             </tr>
                           ) : (
-                            filteredAudit.slice(0, 400).map((r, idx) => {
+                            (showAllAuditRows
+                              ? filteredAudit
+                              : filteredAudit.slice(0, 400)
+                            ).map((r, idx) => {
                               const badge = auditStatusBadge(r.auditStatus, r);
                               const rowKept = isRowKept(r);
                               const rowSuggestions = rowKept ? [] : getRowSuggestions(r);
@@ -4384,6 +4584,21 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
                           )}
                         </tbody>
                       </table>
+                      {filteredAudit.length > 400 && (
+                        <div className="px-3 py-2 bg-purple-50 border-t border-purple-200 flex items-center justify-between text-[11px] text-purple-950">
+                          <span>
+                            Showing {showAllAuditRows ? filteredAudit.length : 400} of{' '}
+                            <strong>{filteredAudit.length}</strong> audit lines.
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowAllAuditRows((v) => !v)}
+                            className="px-2.5 py-0.5 rounded bg-white border border-purple-300 font-semibold hover:bg-purple-100"
+                          >
+                            {showAllAuditRows ? 'Show First 400' : `Show All (${filteredAudit.length})`}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -4423,4 +4638,141 @@ export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps>
       </div>
     </div>
   );
+});
+
+export const SapBillingReconcilerModal: React.FC<SapBillingReconcilerModalProps> = (props) => {
+  const latestRef = useRef(props);
+  latestRef.current = props;
+
+  const onClose = useCallback(() => latestRef.current.onClose(), []);
+  const onPersistSnapshot = useCallback(
+    (snap: PersistedSapBillingRecoSnapshot) => latestRef.current.onPersistSnapshot?.(snap),
+    []
+  );
+  const onApplyMatchedObds = useCallback(
+    (
+      pairs: Array<{
+        demandId: string;
+        obdNo: string;
+        obdDateIso?: string;
+        matchedLineObds?: SapBillingMatchedLineObd[];
+      }>
+    ) => latestRef.current.onApplyMatchedObds(pairs),
+    []
+  );
+  const onSyncMismatchPlannedQty = useCallback(
+    (items: SapBillingMismatchSyncItem[]) => latestRef.current.onSyncMismatchPlannedQty?.(items),
+    []
+  );
+  const onSyncSapPlants = useCallback(
+    (items: SapBillingPlantSyncItem[]) => latestRef.current.onSyncSapPlants?.(items),
+    []
+  );
+  const onCreateDemandsFromSap = useCallback(
+    (
+      groups: Array<{
+        vehicleNo: string;
+        route: string;
+        demandDateIso: string;
+        rows: SapBillingExcelLine[];
+      }>,
+      opts?: { openDemandView?: boolean }
+    ): number => latestRef.current.onCreateDemandsFromSap?.(groups, opts) ?? 0,
+    []
+  );
+  const onMergeUnmatchedIntoDemand = useCallback(
+    (
+      demandId: string,
+      rows: SapBillingExcelLine[],
+      opts?: { openDemandView?: boolean }
+    ): boolean => latestRef.current.onMergeUnmatchedIntoDemand?.(demandId, rows, opts) ?? false,
+    []
+  );
+  const onMarkCarryForwardNextDay = useCallback(
+    (demandIds: string[], reason?: string) =>
+      latestRef.current.onMarkCarryForwardNextDay?.(demandIds, reason),
+    []
+  );
+  const onFixDemandVehicles = useCallback(
+    (fixes: Array<{ demandId: string; oldVehicleNo: string; newVehicleNo: string }>) =>
+      latestRef.current.onFixDemandVehicles?.(fixes),
+    []
+  );
+  const onDeleteStaleSapDemands = useCallback(
+    (demandIds: string[]) => latestRef.current.onDeleteStaleSapDemands?.(demandIds),
+    []
+  );
+  const onLoadDemand = useCallback(
+    (demandId: string) => latestRef.current.onLoadDemand?.(demandId),
+    []
+  );
+  const onOpenFullReco360 = useCallback(() => latestRef.current.onOpenFullReco360?.(), []);
+  const onSyncWatchFolder = useCallback(
+    () => latestRef.current.watchSyncInfo?.onSyncWatchFolder(),
+    []
+  );
+  const onOpenWatchModal = useCallback(
+    () => latestRef.current.watchSyncInfo?.onOpenWatchModal?.(),
+    []
+  );
+
+  const hasWatch = Boolean(props.watchSyncInfo);
+  const watchActive = Boolean(props.watchSyncInfo?.active);
+  const watchNeedsResume = Boolean(props.watchSyncInfo?.needsPermissionResume);
+  const watchFolderLabel = props.watchSyncInfo?.folderLabel;
+  const watchScanning = Boolean(props.watchSyncInfo?.scanning);
+  const hasWatchModal = Boolean(props.watchSyncInfo?.onOpenWatchModal);
+
+  const stableWatchSyncInfo = useMemo(
+    () =>
+      hasWatch
+        ? {
+            active: watchActive,
+            needsPermissionResume: watchNeedsResume,
+            folderLabel: watchFolderLabel,
+            scanning: watchScanning,
+            onSyncWatchFolder,
+            onOpenWatchModal: hasWatchModal ? onOpenWatchModal : undefined,
+          }
+        : undefined,
+    [
+      hasWatch,
+      watchActive,
+      watchNeedsResume,
+      watchFolderLabel,
+      watchScanning,
+      hasWatchModal,
+      onSyncWatchFolder,
+      onOpenWatchModal,
+    ]
+  );
+
+  return (
+    <SapBillingReconcilerModalInner
+      open={props.open}
+      embedded={props.embedded}
+      onClose={onClose}
+      archive={props.archive}
+      backupDemandIds={props.backupDemandIds}
+      cleanedData={props.cleanedData}
+      partyRouteMaster={props.partyRouteMaster}
+      historicalObdNos={props.historicalObdNos}
+      initialSnapshot={props.initialSnapshot}
+      initialSubTab={props.initialSubTab}
+      onPersistSnapshot={props.onPersistSnapshot ? onPersistSnapshot : undefined}
+      defaultBagWeightKg={props.defaultBagWeightKg}
+      onApplyMatchedObds={onApplyMatchedObds}
+      onSyncMismatchPlannedQty={props.onSyncMismatchPlannedQty ? onSyncMismatchPlannedQty : undefined}
+      onSyncSapPlants={props.onSyncSapPlants ? onSyncSapPlants : undefined}
+      onCreateDemandsFromSap={props.onCreateDemandsFromSap ? onCreateDemandsFromSap : undefined}
+      onMergeUnmatchedIntoDemand={props.onMergeUnmatchedIntoDemand ? onMergeUnmatchedIntoDemand : undefined}
+      onMarkCarryForwardNextDay={props.onMarkCarryForwardNextDay ? onMarkCarryForwardNextDay : undefined}
+      onFixDemandVehicles={props.onFixDemandVehicles ? onFixDemandVehicles : undefined}
+      onDeleteStaleSapDemands={props.onDeleteStaleSapDemands ? onDeleteStaleSapDemands : undefined}
+      onLoadDemand={props.onLoadDemand ? onLoadDemand : undefined}
+      onOpenFullReco360={props.onOpenFullReco360 ? onOpenFullReco360 : undefined}
+      watchSyncInfo={stableWatchSyncInfo}
+    />
+  );
 };
+

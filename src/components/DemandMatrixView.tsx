@@ -3054,7 +3054,7 @@ interface DemandViewPageProps {
   onOpenPasteVa05?: () => void;
 }
 
-export const DemandViewPage: React.FC<DemandViewPageProps> = ({
+export const DemandViewPage: React.FC<DemandViewPageProps> = React.memo(({
   matrix,
   cleanedData,
   archive,
@@ -6933,4 +6933,4 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = ({
       )}
     </div>
   );
-};
+});

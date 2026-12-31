@@ -2,12 +2,20 @@ import { createZipArchiveBlob } from './simpleZip';
 
 /* =====================================================================
    GAADIDISPATCH — SAP FIORI MANAGE OUTPUT ITEMS FOR DELIVERIES
-   DELIVERY NOTE BULK AUTO-PRINT BOT v1.6
+   DELIVERY NOTE BULK AUTO-PRINT BOT v1.7
    Edge & Chrome Extension (Manifest V3) — Zero external deps, Zero innerHTML
 
    Built specifically for:
    SAP S/4HANA Cloud -> Manage Output Items for Deliveries
    (#OutboundDelivery-manageOutputItems)
+
+   v1.7 10+ OBD Complete Scan & Scroll Fix:
+   - Auto-expands SAP "More [N/Total]" growing lists and scrolls virtualized/overflow
+     tables (sap.m.Table & sap.ui.table.Table) during Go+Scan, Auto-Print & Multi Loop
+     so earlier OBDs are never missed or blocked by lastPrintedDoc cutoff on 10+ OBD runs.
+   - Auto-scrolls / loads "More" when locating an off-screen Delivery Note before Display click.
+   - All v1.6 Speed Presets (1s/1.5s/4.5s/2x/Dlg), Zero Manual Next, Multi Loop, Landscape/Portrait,
+     Descending List, Vehicle-No Guard & Anti-Double-Print Lock 100% preserved.
 
    v1.6 Speed & Full-Automation Upgrades (Bill Print Bot Engine):
    1. Fully Automatic Zero-Click Default (+ v1.6 Auto-Migration):
@@ -63,9 +71,9 @@ const EXT_OBD_MANIFEST_JSON = JSON.stringify(
   {
     manifest_version: 3,
     name: 'GaadiDispatch Delivery Note Print Bot',
-    version: '1.6.0',
+    version: '1.7.0',
     description:
-      'Edge & Chrome SAP S/4HANA Cloud Manage Output Items for Deliveries Auto-Print Bot v1.6: Bill-Print-Bot Fast Auto Engine (1s/1.5s/4.5s/2x Presets), Zero Manual Next, Multi Loop, Landscape/Portrait, Descending List & Vehicle-No Guard.',
+      'Edge & Chrome SAP S/4HANA Cloud Manage Output Items for Deliveries Auto-Print Bot v1.7: 10+ OBD Auto "More" & Scroll Full-Table Scan, Fast Auto Engine (1s/1.5s/4.5s/2x), Zero Manual Next, Multi Loop, Landscape/Portrait & Vehicle-No Guard.',
     icons: {
       '32': 'icon.png',
       '48': 'icon.png',
@@ -132,7 +140,7 @@ const EXT_OBD_MANIFEST_JSON = JSON.stringify(
 );
 
 /* ---- MAIN-WORLD INTERCEPTOR (Captures SAP Delivery Note Display PDF URLs cleanly) ---- */
-const EXT_OBD_PAGE_HOOK_JS = `// GaadiDispatch Delivery Note Print Bot v1.6 — MAIN-world PDF URL Hook
+const EXT_OBD_PAGE_HOOK_JS = `// GaadiDispatch Delivery Note Print Bot v1.7 — MAIN-world PDF URL Hook
 (function () {
   if (window.__gdObdPrintPageHookInstalled) return;
   window.__gdObdPrintPageHookInstalled = true;
@@ -250,7 +258,7 @@ const EXT_OBD_PAGE_HOOK_JS = `// GaadiDispatch Delivery Note Print Bot v1.6 — 
 `;
 
 /* ---- BACKGROUND SERVICE WORKER (Strict Anti-Double-Print Lock + Powercut Recovery + Zero-Save Downloads) ---- */
-const EXT_OBD_BACKGROUND_JS = `// GaadiDispatch SAP Fiori Delivery Note Print Bot v1.6 — Service Worker
+const EXT_OBD_BACKGROUND_JS = `// GaadiDispatch SAP Fiori Delivery Note Print Bot v1.7 — Service Worker
 const KEY_LAST_DOC = 'gd_obd_last_printed';
 const KEY_PRINTED = 'gd_obd_printed_history';
 const KEY_SESSION = 'gd_obd_session';
@@ -1523,7 +1531,7 @@ const EXT_OBD_POPUP_HTML = `<!doctype html>
   <div class="card">
     <div class="hdr">
       <div class="title">Delivery Note Print Bot</div>
-      <div class="ver">v1.6</div>
+      <div class="ver">v1.7</div>
     </div>
     <div class="meta">SAP Manage Output Items for Deliveries</div>
     <div class="stat">
@@ -1599,7 +1607,7 @@ document.getElementById('stopBtn').addEventListener('click', async () => {
 refresh();`;
 
 /* ---- CONTENT SCRIPT (HUD + Sticky SAP Table Detector + %PDF- Verified Silent Print) ---- */
-const EXT_OBD_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Output Items for Deliveries Print Bot v1.6
+const EXT_OBD_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Output Items for Deliveries Print Bot v1.7
 (function () {
   if (window.__gdObdPrintContentLoaded) return;
   window.__gdObdPrintContentLoaded = true;
@@ -2053,6 +2061,225 @@ const EXT_OBD_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Output Items for D
     return rows;
   }
 
+  function parseMoreProgress(elNode) {
+    if (!elNode) return null;
+    const t = String(elNode.textContent || elNode.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+    const m = t.match(/\\[?\\s*(\\d+)\\s*\\/\\s*(\\d+)\\s*\\]?/);
+    if (m) return { loaded: Number(m[1]) || 0, total: Number(m[2]) || 0 };
+    return null;
+  }
+
+  function findMoreButton() {
+    const cands = document.querySelectorAll(
+      '.sapMGrowingListTrigger, [id*="triggerList"], [id*="-trigger"], button, [role="button"], [role="listitem"]'
+    );
+    for (let i = 0; i < cands.length; i++) {
+      const node = cands[i];
+      if (!node || (hudEl && hudEl.contains(node)) || !isVisible(node)) continue;
+      const txt = String(node.textContent || node.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+      if (!txt || txt.length > 60) continue;
+      if (/show\\s+more\\s+filter|more\\s+option|adapt\\s+filter|more\\s+info/i.test(txt)) continue;
+      if (node.classList && node.classList.contains('sapMGrowingListTrigger')) return node;
+      if (/^more(?:\\s*\\[?\\s*\\d+\\s*\\/\\s*\\d+\\s*\\]?)?$/i.test(txt) || /^load\\s*more\\b/i.test(txt)) {
+        return node;
+      }
+    }
+    return null;
+  }
+
+  function getOutputTableRoot() {
+    const tables = document.querySelectorAll('table, [role="grid"], [role="treegrid"]');
+    let best = null;
+    let bestRows = 0;
+    for (let ti = 0; ti < tables.length; ti++) {
+      const tbl = tables[ti];
+      if (hudEl && hudEl.contains(tbl)) continue;
+      if (!isVisible(tbl)) continue;
+      const cnt = tbl.querySelectorAll('tbody tr, [role="row"]').length;
+      if (cnt > bestRows) {
+        bestRows = cnt;
+        best = tbl;
+      }
+    }
+    return best;
+  }
+
+  function findOutputTableScrollContainer(tblEl) {
+    const tbl = tblEl || getOutputTableRoot();
+    if (!tbl) return null;
+    // 1. Check dedicated SAP UI5 GridTable virtual scrollbar sibling (.sapUiTableVSb)
+    const uiTblWrap = tbl.closest ? tbl.closest('.sapUiTable, [data-sap-ui-table]') : null;
+    if (uiTblWrap) {
+      const vsb = uiTblWrap.querySelector('.sapUiTableVSb, .sapUiTableVSbExternal');
+      if (vsb && vsb.scrollHeight > vsb.clientHeight + 16 && vsb.clientHeight >= 60) {
+        return vsb;
+      }
+    }
+    // 2. Walk up ancestors for scrollable DynamicPage / sap.m.Table container
+    let cur = tbl.parentElement;
+    for (let step = 0; step < 14 && cur && cur !== document.body && cur !== document.documentElement; step++) {
+      if (hudEl && hudEl.contains(cur)) break;
+      try {
+        const st = window.getComputedStyle(cur);
+        const ovY = String(st.overflowY || '').toLowerCase();
+        if ((ovY === 'auto' || ovY === 'scroll') && cur.scrollHeight > cur.clientHeight + 24 && cur.clientHeight >= 100) {
+          return cur;
+        }
+      } catch (e) {}
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function mergeScannedDeliveryRows(byNorm, rowsList) {
+    if (!Array.isArray(rowsList)) return 0;
+    let added = 0;
+    for (let i = 0; i < rowsList.length; i++) {
+      const r = rowsList[i];
+      if (!r || !r.norm) continue;
+      if (!byNorm.has(r.norm)) added += 1;
+      byNorm.set(r.norm, r);
+    }
+    return added;
+  }
+
+  let scanAllInProgress = false;
+  async function scanAllDeliveryOutputRows(statusPrefix) {
+    const initial = scanDeliveryOutputTable();
+    if (scanAllInProgress) return initial;
+    scanAllInProgress = true;
+    const byNorm = new Map();
+    mergeScannedDeliveryRows(byNorm, initial);
+    const label = statusPrefix || '[Scan All]';
+    try {
+      // 1. Expand SAP "More [N/Total]" growing list button if present (loads all rows > 10/20!)
+      for (let clickIdx = 0; clickIdx < 25; clickIdx++) {
+        const moreBtn = findMoreButton();
+        if (!moreBtn) break;
+        const prog = parseMoreProgress(moreBtn);
+        const prevCount = byNorm.size;
+        setStatus(label + ' Loading more Delivery Notes' + (prog && prog.total > 0 ? (' (' + prog.loaded + '/' + prog.total + ')') : '') + '...');
+        try { moreBtn.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (e) {}
+        sapClick(moreBtn);
+        const innerTrig = moreBtn.querySelector ? moreBtn.querySelector('.sapMGrowingListTriggerText, .sapMSLITitleOnly, button, [role="button"]') : null;
+        if (innerTrig && innerTrig !== moreBtn) {
+          sapClick(innerTrig);
+        }
+        const waitStart = Date.now();
+        let grew = false;
+        while (Date.now() - waitStart < 6000) {
+          await delay(260);
+          if (isSapBusyOverlayVisible()) continue;
+          const nowRows = scanDeliveryOutputTable();
+          const added = mergeScannedDeliveryRows(byNorm, nowRows);
+          if (added > 0) {
+            grew = true;
+            await delay(160);
+            mergeScannedDeliveryRows(byNorm, scanDeliveryOutputTable());
+            break;
+          }
+          if (!findMoreButton() && Date.now() - waitStart > 900) break;
+        }
+        if (!grew && byNorm.size === prevCount && !findMoreButton()) break;
+        if (!grew && byNorm.size === prevCount) break;
+      }
+
+      // 2. Scroll through virtualized/overflow output table (sap.ui.table.Table / sap.m.Table) so off-screen rows are captured!
+      const scrollBox = findOutputTableScrollContainer();
+      if (scrollBox && scrollBox.scrollHeight > scrollBox.clientHeight + 24) {
+        const origTop = scrollBox.scrollTop || 0;
+        const maxTop = Math.max(0, scrollBox.scrollHeight - scrollBox.clientHeight);
+        const stepPx = Math.max(120, Math.floor(scrollBox.clientHeight * 0.72));
+        if (origTop > 0) {
+          scrollBox.scrollTop = 0;
+          try { scrollBox.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+          await delay(200);
+          mergeScannedDeliveryRows(byNorm, scanDeliveryOutputTable());
+        }
+        let prevTop = scrollBox.scrollTop;
+        let idleBottomHops = 0;
+        for (let hop = 0; hop < 35; hop++) {
+          const curMax = Math.max(0, scrollBox.scrollHeight - scrollBox.clientHeight);
+          if (scrollBox.scrollTop >= curMax - 4) {
+            // Brief check for growingScrollToLoad adding new rows at bottom
+            const moreBottom = findMoreButton();
+            if (moreBottom) {
+              sapClick(moreBottom);
+              await delay(450);
+              const addedMore = mergeScannedDeliveryRows(byNorm, scanDeliveryOutputTable());
+              if (addedMore > 0) { idleBottomHops = 0; continue; }
+            }
+            if (idleBottomHops >= 1) break;
+            idleBottomHops += 1;
+            await delay(260);
+            const addedLazy = mergeScannedDeliveryRows(byNorm, scanDeliveryOutputTable());
+            if (addedLazy === 0 && scrollBox.scrollHeight <= prevTop + scrollBox.clientHeight + 24) break;
+            continue;
+          }
+          prevTop = scrollBox.scrollTop;
+          scrollBox.scrollTop = Math.min(curMax, prevTop + stepPx);
+          try { scrollBox.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+          await delay(240);
+          if (isSapBusyOverlayVisible()) await waitForSapSettled(8000, label);
+          mergeScannedDeliveryRows(byNorm, scanDeliveryOutputTable());
+          if (scrollBox.scrollTop <= prevTop + 2 && scrollBox.scrollTop >= maxTop - 4) break;
+        }
+        // Reset cleanly back to top
+        scrollBox.scrollTop = 0;
+        try { scrollBox.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+        await delay(180);
+        mergeScannedDeliveryRows(byNorm, scanDeliveryOutputTable());
+      }
+    } finally {
+      scanAllInProgress = false;
+    }
+    const merged = Array.from(byNorm.values());
+    if (merged.length > 0) scannedRows = merged;
+    return scannedRows;
+  }
+
+  async function locateRowWithScrollOrMore(docNo) {
+    let found = findRowForDocNo(docNo);
+    if (found) return found;
+
+    // 1. Scroll through output table container (handles virtualized rows beyond first ~10 visible!)
+    const scrollBox = findOutputTableScrollContainer();
+    if (scrollBox && scrollBox.scrollHeight > scrollBox.clientHeight + 24) {
+      const stepPx = Math.max(120, Math.floor(scrollBox.clientHeight * 0.72));
+      scrollBox.scrollTop = 0;
+      try { scrollBox.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+      await delay(180);
+      found = findRowForDocNo(docNo);
+      if (found) return found;
+      for (let hop = 0; hop < 35; hop++) {
+        const curMax = Math.max(0, scrollBox.scrollHeight - scrollBox.clientHeight);
+        if (scrollBox.scrollTop >= curMax - 4) break;
+        const prevTop = scrollBox.scrollTop;
+        scrollBox.scrollTop = Math.min(curMax, prevTop + stepPx);
+        try { scrollBox.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+        await delay(220);
+        if (isSapBusyOverlayVisible()) await waitForSapSettled(8000, '[Find Row]');
+        found = findRowForDocNo(docNo);
+        if (found) return found;
+        if (scrollBox.scrollTop <= prevTop + 2) break;
+      }
+    }
+
+    // 2. If still not found, expand "More" button (in case SAP reset list page size after refresh)
+    for (let m = 0; m < 15; m++) {
+      const moreBtn = findMoreButton();
+      if (!moreBtn) break;
+      try { moreBtn.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (e) {}
+      sapClick(moreBtn);
+      await delay(380);
+      if (isSapBusyOverlayVisible()) await waitForSapSettled(8000, '[Load More]');
+      found = findRowForDocNo(docNo);
+      if (found) return found;
+    }
+
+    return findRowForDocNo(docNo);
+  }
+
   function findRowForDocNo(docNo) {
     const want = normDoc(docNo);
     const tables = document.querySelectorAll('table, [role="grid"], [role="treegrid"]');
@@ -2406,14 +2633,17 @@ const EXT_OBD_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Output Items for D
     await waitForSapSettled(12000, '[Sync SAP]');
     if (!state.session || !state.session.running) return;
 
-    // Poll cleanly in case SAP UI5 table is still rendering rows
+    // Poll cleanly in case SAP UI5 table is still rendering rows, then auto-scroll / expand "More" if row is off-screen
     let found = findRowForDocNo(docNo);
     if (!found) {
-      for (let w = 0; w < 10; w++) {
-        await delay(500);
+      for (let w = 0; w < 6; w++) {
+        await delay(400);
         found = findRowForDocNo(docNo);
         if (found) break;
       }
+    }
+    if (!found) {
+      found = await locateRowWithScrollOrMore(docNo);
     }
 
     if (!found || !found.dispEl) {
@@ -2547,7 +2777,7 @@ const EXT_OBD_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Output Items for D
           setStatus('🔁 Loop #' + (msg.loopCount || 1) + ': Clicking Go & syncing SAP...');
           await waitForSapSettled(22000, '[Loop Sync]');
         }
-        scanDeliveryOutputTable();
+        await scanAllDeliveryOutputRows('[Loop Scan]');
         const ready = getReadySortedRows();
         renderHud();
         await send({ type: 'OBD_CONTINUE_LOOP_QUEUE', runId: msg.runId, queue: ready });
@@ -2621,7 +2851,7 @@ const EXT_OBD_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Output Items for D
       await send({ type: 'OBD_START_QUEUE', queue: fails, reprintMode: false });
       return;
     }
-    const all = scanDeliveryOutputTable();
+    const all = await scanAllDeliveryOutputRows('[Auto-Print Scan]');
     const onlyComp = (state.settings && state.settings.onlyCompletedStatus !== false);
     const skipDone = (state.settings && state.settings.skipAlreadyPrinted !== false);
     const loopOn = Boolean(state.settings && state.settings.multiLoopEnabled);
@@ -2674,7 +2904,7 @@ const EXT_OBD_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Output Items for D
     const hdr = el('div', 'background:#9a3412;color:#fff;padding:7px 10px;display:flex;align-items:center;justify-content:space-between;cursor:move;user-select:none;');
     const titleWrap = el('div', 'display:flex;align-items:center;gap:6px;');
     titleWrap.appendChild(el('span', 'font-weight:800;font-size:11.5px;', 'Delivery Note Print Bot'));
-    titleWrap.appendChild(el('span', 'font-size:9px;font-weight:800;background:#ffedd5;color:#9a3412;padding:1px 5px;border-radius:999px;', 'v1.6'));
+    titleWrap.appendChild(el('span', 'font-size:9px;font-weight:800;background:#ffedd5;color:#9a3412;padding:1px 5px;border-radius:999px;', 'v1.7'));
     hdr.appendChild(titleWrap);
 
     const hBtns = el('div', 'display:flex;align-items:center;gap:4px;');
@@ -2838,7 +3068,7 @@ const EXT_OBD_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Output Items for D
         setStatus('Clicked Go — SAP net speed sync wait...');
         await waitForSapSettled(22000, '[Sync SAP]');
       }
-      const list = scanDeliveryOutputTable();
+      const list = await scanAllDeliveryOutputRows('[Sync All]');
       const pending = getReadySortedRows();
       setStatus('Synced: ' + list.length + ' rows · Next: ' + (pending[0] ? pending[0].docNo : 'None') + ' (' + pending.length + ' ready)');
       renderHud();
@@ -3094,7 +3324,59 @@ const EXT_OBD_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Output Items for D
 })();
 `;
 
-const EXT_OBD_README_TXT = `GAADIDISPATCH — SAP FIORI DELIVERY NOTE PRINT BOT v1.6
+const EXT_OBD_README_TXT = `GAADIDISPATCH — SAP FIORI DELIVERY NOTE PRINT BOT v1.7
+=========================================================
+Target SAP App: Manage Output Items for Deliveries (#OutboundDelivery-manageOutputItems)
+
+SETUP:
+1. Unzip this folder to a permanent location (e.g. D:\\GaadiDispatch_DeliveryPrint_Bot_v1_7).
+2. Open edge://extensions (or chrome://extensions) -> Turn ON Developer mode -> Remove old version -> Load unpacked -> select v1.7 folder.
+3. For zero-click silent printing, launch Edge/Chrome with the --kiosk-printing shortcut (included in app Setup Modal).
+4. Open SAP S/4HANA Cloud -> Manage Output Items for Deliveries and press Alt+Shift+D.
+
+v1.7 10+ OBD SCROLL & "MORE" COMPLETE-SCAN FIX:
+- Auto-expands SAP "More [N/Total]" growing lists and scrolls virtualized/overflow tables during Go+Scan, Auto-Print & Multi Loop so earlier OBDs are never skipped on 10+ OBD batches.
+- Auto-scrolls / loads "More" when locating any off-screen Delivery Note before clicking Display.
+
+v1.6 FAST AUTO ENGINE (PRESERVED):
+- Default Fast Auto Mode (kiosk_auto + 1.5s gap + auto Last Printed update — NO manual Next!).
+- 1-Click Speed Presets: 🚀 1s · ⚡ 1.5s · ✅ 4.5s · 📄 2× Copies · 🖨 Dlg (Manual Print Preview).
+- Fast Isolated Iframe Engine: opacity:1, 450ms onload settle, 3× print retry, isolated 25s cleanup (zero page truncation).
+- Fast SAP busy barrier (140ms pass when idle) & faster Multi Loop polling (5s / 10s / 15s / 30s / 60s).
+- Preserved: Last Printed Mark Fix, Landscape/Portrait Toggle, Descending Delivery No List, Vehicle-No Guard & Powercut Recovery.
+`;
+
+export type DeliveryPrintBotVersionId = '1.7' | '1.6';
+
+export interface DeliveryPrintBotVersionMeta {
+  id: DeliveryPrintBotVersionId;
+  semver: string;
+  label: string;
+  tag: string;
+  note: string;
+  fileName: string;
+}
+
+export const DELIVERY_PRINT_BOT_VERSIONS: readonly DeliveryPrintBotVersionMeta[] = [
+  {
+    id: '1.7',
+    semver: '1.7.0',
+    label: 'v1.7',
+    tag: 'Latest',
+    note: '10+ OBD auto "More" & table-scroll complete scan (no skipped early OBDs)',
+    fileName: 'GaadiDispatch_Fiori_DeliveryPrint_Bot_v1_7.zip',
+  },
+  {
+    id: '1.6',
+    semver: '1.6.0',
+    label: 'v1.6',
+    tag: 'Previous',
+    note: 'Fast Auto Engine (1s/1.5s/4.5s/2×/Dlg) + Multi Loop + Landscape/Portrait',
+    fileName: 'GaadiDispatch_Fiori_DeliveryPrint_Bot_v1_6.zip',
+  },
+];
+
+const EXT_OBD_README_V1_6 = `GAADIDISPATCH — SAP FIORI DELIVERY NOTE PRINT BOT v1.6
 =========================================================
 Target SAP App: Manage Output Items for Deliveries (#OutboundDelivery-manageOutputItems)
 
@@ -3112,19 +3394,324 @@ v1.6 FAST AUTO ENGINE (BILL PRINT BOT SPEED):
 - Preserved: Last Printed Mark Fix, Landscape/Portrait Toggle, Descending Delivery No List, Vehicle-No Guard & Powercut Recovery.
 `;
 
-export async function downloadFioriDeliveryPrintExtensionZip(): Promise<string> {
-  const fileName = 'GaadiDispatch_Fiori_DeliveryPrint_Bot_v1_6.zip';
-  const blob = await createZipArchiveBlob([
-    { path: 'manifest.json', data: EXT_OBD_MANIFEST_JSON },
-    { path: 'background.js', data: EXT_OBD_BACKGROUND_JS },
-    { path: 'page_hook.js', data: EXT_OBD_PAGE_HOOK_JS },
-    { path: 'popup.html', data: EXT_OBD_POPUP_HTML },
-    { path: 'popup.css', data: EXT_OBD_POPUP_CSS },
-    { path: 'popup.js', data: EXT_OBD_POPUP_JS },
-    { path: 'content.js', data: EXT_OBD_CONTENT_JS },
-    { path: 'icon.png', data: base64ToUint8ArrayObd(EXT_OBD_ICON_B64) },
-    { path: 'README_SETUP.txt', data: EXT_OBD_README_TXT },
-  ]);
+function replaceObdExactOnce(src: string, target: string, replacement: string, label: string): string {
+  const idx = src.indexOf(target);
+  if (idx === -1) {
+    throw new Error(`Delivery Print rollback anchor missing: ${label}`);
+  }
+  return src.slice(0, idx) + replacement + src.slice(idx + target.length);
+}
+
+function buildRollbackObdContentV16(contentV17: string): string {
+  let c = contentV17;
+  c = replaceObdExactOnce(c, 'Deliveries Print Bot v1.7', 'Deliveries Print Bot v1.6', 'v16 header');
+  c = replaceObdExactOnce(c, "'v1.7'", "'v1.6'", 'v16 hud badge');
+  c = replaceObdExactOnce(
+    c,
+    `  function parseMoreProgress(elNode) {
+    if (!elNode) return null;
+    const t = String(elNode.textContent || elNode.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+    const m = t.match(/\\[?\\s*(\\d+)\\s*\\/\\s*(\\d+)\\s*\\]?/);
+    if (m) return { loaded: Number(m[1]) || 0, total: Number(m[2]) || 0 };
+    return null;
+  }
+
+  function findMoreButton() {
+    const cands = document.querySelectorAll(
+      '.sapMGrowingListTrigger, [id*="triggerList"], [id*="-trigger"], button, [role="button"], [role="listitem"]'
+    );
+    for (let i = 0; i < cands.length; i++) {
+      const node = cands[i];
+      if (!node || (hudEl && hudEl.contains(node)) || !isVisible(node)) continue;
+      const txt = String(node.textContent || node.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim();
+      if (!txt || txt.length > 60) continue;
+      if (/show\\s+more\\s+filter|more\\s+option|adapt\\s+filter|more\\s+info/i.test(txt)) continue;
+      if (node.classList && node.classList.contains('sapMGrowingListTrigger')) return node;
+      if (/^more(?:\\s*\\[?\\s*\\d+\\s*\\/\\s*\\d+\\s*\\]?)?$/i.test(txt) || /^load\\s*more\\b/i.test(txt)) {
+        return node;
+      }
+    }
+    return null;
+  }
+
+  function getOutputTableRoot() {
+    const tables = document.querySelectorAll('table, [role="grid"], [role="treegrid"]');
+    let best = null;
+    let bestRows = 0;
+    for (let ti = 0; ti < tables.length; ti++) {
+      const tbl = tables[ti];
+      if (hudEl && hudEl.contains(tbl)) continue;
+      if (!isVisible(tbl)) continue;
+      const cnt = tbl.querySelectorAll('tbody tr, [role="row"]').length;
+      if (cnt > bestRows) {
+        bestRows = cnt;
+        best = tbl;
+      }
+    }
+    return best;
+  }
+
+  function findOutputTableScrollContainer(tblEl) {
+    const tbl = tblEl || getOutputTableRoot();
+    if (!tbl) return null;
+    // 1. Check dedicated SAP UI5 GridTable virtual scrollbar sibling (.sapUiTableVSb)
+    const uiTblWrap = tbl.closest ? tbl.closest('.sapUiTable, [data-sap-ui-table]') : null;
+    if (uiTblWrap) {
+      const vsb = uiTblWrap.querySelector('.sapUiTableVSb, .sapUiTableVSbExternal');
+      if (vsb && vsb.scrollHeight > vsb.clientHeight + 16 && vsb.clientHeight >= 60) {
+        return vsb;
+      }
+    }
+    // 2. Walk up ancestors for scrollable DynamicPage / sap.m.Table container
+    let cur = tbl.parentElement;
+    for (let step = 0; step < 14 && cur && cur !== document.body && cur !== document.documentElement; step++) {
+      if (hudEl && hudEl.contains(cur)) break;
+      try {
+        const st = window.getComputedStyle(cur);
+        const ovY = String(st.overflowY || '').toLowerCase();
+        if ((ovY === 'auto' || ovY === 'scroll') && cur.scrollHeight > cur.clientHeight + 24 && cur.clientHeight >= 100) {
+          return cur;
+        }
+      } catch (e) {}
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+
+  function mergeScannedDeliveryRows(byNorm, rowsList) {
+    if (!Array.isArray(rowsList)) return 0;
+    let added = 0;
+    for (let i = 0; i < rowsList.length; i++) {
+      const r = rowsList[i];
+      if (!r || !r.norm) continue;
+      if (!byNorm.has(r.norm)) added += 1;
+      byNorm.set(r.norm, r);
+    }
+    return added;
+  }
+
+  let scanAllInProgress = false;
+  async function scanAllDeliveryOutputRows(statusPrefix) {
+    const initial = scanDeliveryOutputTable();
+    if (scanAllInProgress) return initial;
+    scanAllInProgress = true;
+    const byNorm = new Map();
+    mergeScannedDeliveryRows(byNorm, initial);
+    const label = statusPrefix || '[Scan All]';
+    try {
+      // 1. Expand SAP "More [N/Total]" growing list button if present (loads all rows > 10/20!)
+      for (let clickIdx = 0; clickIdx < 25; clickIdx++) {
+        const moreBtn = findMoreButton();
+        if (!moreBtn) break;
+        const prog = parseMoreProgress(moreBtn);
+        const prevCount = byNorm.size;
+        setStatus(label + ' Loading more Delivery Notes' + (prog && prog.total > 0 ? (' (' + prog.loaded + '/' + prog.total + ')') : '') + '...');
+        try { moreBtn.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (e) {}
+        sapClick(moreBtn);
+        const innerTrig = moreBtn.querySelector ? moreBtn.querySelector('.sapMGrowingListTriggerText, .sapMSLITitleOnly, button, [role="button"]') : null;
+        if (innerTrig && innerTrig !== moreBtn) {
+          sapClick(innerTrig);
+        }
+        const waitStart = Date.now();
+        let grew = false;
+        while (Date.now() - waitStart < 6000) {
+          await delay(260);
+          if (isSapBusyOverlayVisible()) continue;
+          const nowRows = scanDeliveryOutputTable();
+          const added = mergeScannedDeliveryRows(byNorm, nowRows);
+          if (added > 0) {
+            grew = true;
+            await delay(160);
+            mergeScannedDeliveryRows(byNorm, scanDeliveryOutputTable());
+            break;
+          }
+          if (!findMoreButton() && Date.now() - waitStart > 900) break;
+        }
+        if (!grew && byNorm.size === prevCount && !findMoreButton()) break;
+        if (!grew && byNorm.size === prevCount) break;
+      }
+
+      // 2. Scroll through virtualized/overflow output table (sap.ui.table.Table / sap.m.Table) so off-screen rows are captured!
+      const scrollBox = findOutputTableScrollContainer();
+      if (scrollBox && scrollBox.scrollHeight > scrollBox.clientHeight + 24) {
+        const origTop = scrollBox.scrollTop || 0;
+        const maxTop = Math.max(0, scrollBox.scrollHeight - scrollBox.clientHeight);
+        const stepPx = Math.max(120, Math.floor(scrollBox.clientHeight * 0.72));
+        if (origTop > 0) {
+          scrollBox.scrollTop = 0;
+          try { scrollBox.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+          await delay(200);
+          mergeScannedDeliveryRows(byNorm, scanDeliveryOutputTable());
+        }
+        let prevTop = scrollBox.scrollTop;
+        let idleBottomHops = 0;
+        for (let hop = 0; hop < 35; hop++) {
+          const curMax = Math.max(0, scrollBox.scrollHeight - scrollBox.clientHeight);
+          if (scrollBox.scrollTop >= curMax - 4) {
+            // Brief check for growingScrollToLoad adding new rows at bottom
+            const moreBottom = findMoreButton();
+            if (moreBottom) {
+              sapClick(moreBottom);
+              await delay(450);
+              const addedMore = mergeScannedDeliveryRows(byNorm, scanDeliveryOutputTable());
+              if (addedMore > 0) { idleBottomHops = 0; continue; }
+            }
+            if (idleBottomHops >= 1) break;
+            idleBottomHops += 1;
+            await delay(260);
+            const addedLazy = mergeScannedDeliveryRows(byNorm, scanDeliveryOutputTable());
+            if (addedLazy === 0 && scrollBox.scrollHeight <= prevTop + scrollBox.clientHeight + 24) break;
+            continue;
+          }
+          prevTop = scrollBox.scrollTop;
+          scrollBox.scrollTop = Math.min(curMax, prevTop + stepPx);
+          try { scrollBox.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+          await delay(240);
+          if (isSapBusyOverlayVisible()) await waitForSapSettled(8000, label);
+          mergeScannedDeliveryRows(byNorm, scanDeliveryOutputTable());
+          if (scrollBox.scrollTop <= prevTop + 2 && scrollBox.scrollTop >= maxTop - 4) break;
+        }
+        // Reset cleanly back to top
+        scrollBox.scrollTop = 0;
+        try { scrollBox.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+        await delay(180);
+        mergeScannedDeliveryRows(byNorm, scanDeliveryOutputTable());
+      }
+    } finally {
+      scanAllInProgress = false;
+    }
+    const merged = Array.from(byNorm.values());
+    if (merged.length > 0) scannedRows = merged;
+    return scannedRows;
+  }
+
+  async function locateRowWithScrollOrMore(docNo) {
+    let found = findRowForDocNo(docNo);
+    if (found) return found;
+
+    // 1. Scroll through output table container (handles virtualized rows beyond first ~10 visible!)
+    const scrollBox = findOutputTableScrollContainer();
+    if (scrollBox && scrollBox.scrollHeight > scrollBox.clientHeight + 24) {
+      const stepPx = Math.max(120, Math.floor(scrollBox.clientHeight * 0.72));
+      scrollBox.scrollTop = 0;
+      try { scrollBox.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+      await delay(180);
+      found = findRowForDocNo(docNo);
+      if (found) return found;
+      for (let hop = 0; hop < 35; hop++) {
+        const curMax = Math.max(0, scrollBox.scrollHeight - scrollBox.clientHeight);
+        if (scrollBox.scrollTop >= curMax - 4) break;
+        const prevTop = scrollBox.scrollTop;
+        scrollBox.scrollTop = Math.min(curMax, prevTop + stepPx);
+        try { scrollBox.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+        await delay(220);
+        if (isSapBusyOverlayVisible()) await waitForSapSettled(8000, '[Find Row]');
+        found = findRowForDocNo(docNo);
+        if (found) return found;
+        if (scrollBox.scrollTop <= prevTop + 2) break;
+      }
+    }
+
+    // 2. If still not found, expand "More" button (in case SAP reset list page size after refresh)
+    for (let m = 0; m < 15; m++) {
+      const moreBtn = findMoreButton();
+      if (!moreBtn) break;
+      try { moreBtn.scrollIntoView({ block: 'center', behavior: 'instant' }); } catch (e) {}
+      sapClick(moreBtn);
+      await delay(380);
+      if (isSapBusyOverlayVisible()) await waitForSapSettled(8000, '[Load More]');
+      found = findRowForDocNo(docNo);
+      if (found) return found;
+    }
+
+    return findRowForDocNo(docNo);
+  }\n\n`,
+    '',
+    'v16 scroll helpers'
+  );
+  c = replaceObdExactOnce(
+    c,
+    `    // Poll cleanly in case SAP UI5 table is still rendering rows, then auto-scroll / expand "More" if row is off-screen
+    let found = findRowForDocNo(docNo);
+    if (!found) {
+      for (let w = 0; w < 6; w++) {
+        await delay(400);
+        found = findRowForDocNo(docNo);
+        if (found) break;
+      }
+    }
+    if (!found) {
+      found = await locateRowWithScrollOrMore(docNo);
+    }`,
+    `    // Poll cleanly in case SAP UI5 table is still rendering rows
+    let found = findRowForDocNo(docNo);
+    if (!found) {
+      for (let w = 0; w < 10; w++) {
+        await delay(500);
+        found = findRowForDocNo(docNo);
+        if (found) break;
+      }
+    }`,
+    'v16 runCurrentDoc'
+  );
+  c = replaceObdExactOnce(c, "await scanAllDeliveryOutputRows('[Loop Scan]');", 'scanDeliveryOutputTable();', 'v16 loop');
+  c = replaceObdExactOnce(c, "const all = await scanAllDeliveryOutputRows('[Auto-Print Scan]');", 'const all = scanDeliveryOutputTable();', 'v16 startAuto');
+  c = replaceObdExactOnce(c, "const list = await scanAllDeliveryOutputRows('[Sync All]');", 'const list = scanDeliveryOutputTable();', 'v16 scanBtn');
+  return c;
+}
+
+export function buildFioriDeliveryPrintExtensionFiles(version: DeliveryPrintBotVersionId = '1.7'): {
+  fileName: string;
+  files: Array<{ path: string; data: string | Uint8Array }>;
+} {
+  let manifestJson = EXT_OBD_MANIFEST_JSON;
+  let backgroundJs = EXT_OBD_BACKGROUND_JS;
+  let pageHookJs = EXT_OBD_PAGE_HOOK_JS;
+  let popupHtml = EXT_OBD_POPUP_HTML;
+  let contentJs = EXT_OBD_CONTENT_JS;
+  let readmeTxt = EXT_OBD_README_TXT;
+  let fileName = 'GaadiDispatch_Fiori_DeliveryPrint_Bot_v1_7.zip';
+
+  if (version === '1.6') {
+    contentJs = buildRollbackObdContentV16(contentJs);
+    manifestJson = JSON.stringify(
+      {
+        ...JSON.parse(EXT_OBD_MANIFEST_JSON),
+        version: '1.6.0',
+        description:
+          'Edge & Chrome SAP S/4HANA Cloud Manage Output Items for Deliveries Auto-Print Bot v1.6: Bill-Print-Bot Fast Auto Engine (1s/1.5s/4.5s/2x Presets), Zero Manual Next, Multi Loop, Landscape/Portrait, Descending List & Vehicle-No Guard.',
+      },
+      null,
+      2
+    );
+    backgroundJs = backgroundJs.replace('Delivery Note Print Bot v1.7', 'Delivery Note Print Bot v1.6');
+    pageHookJs = pageHookJs.replace('Delivery Note Print Bot v1.7', 'Delivery Note Print Bot v1.6');
+    popupHtml = popupHtml.replace('v1.7', 'v1.6');
+    readmeTxt = EXT_OBD_README_V1_6;
+    fileName = 'GaadiDispatch_Fiori_DeliveryPrint_Bot_v1_6.zip';
+  }
+
+  return {
+    fileName,
+    files: [
+      { path: 'manifest.json', data: manifestJson },
+      { path: 'background.js', data: backgroundJs },
+      { path: 'page_hook.js', data: pageHookJs },
+      { path: 'popup.html', data: EXT_OBD_POPUP_HTML === popupHtml ? EXT_OBD_POPUP_HTML : popupHtml },
+      { path: 'popup.css', data: EXT_OBD_POPUP_CSS },
+      { path: 'popup.js', data: EXT_OBD_POPUP_JS },
+      { path: 'content.js', data: contentJs },
+      { path: 'icon.png', data: base64ToUint8ArrayObd(EXT_OBD_ICON_B64) },
+      { path: 'README_SETUP.txt', data: readmeTxt },
+    ],
+  };
+}
+
+export async function downloadFioriDeliveryPrintExtensionZip(
+  version: DeliveryPrintBotVersionId = '1.7'
+): Promise<string> {
+  const { fileName, files } = buildFioriDeliveryPrintExtensionFiles(version);
+  const blob = await createZipArchiveBlob(files);
 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

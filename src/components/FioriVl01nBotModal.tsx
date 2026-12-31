@@ -44,6 +44,8 @@ import {
   DEFAULT_DC10_SEPARATE_OBD_SKUS,
   DemandBotSignalEntry,
   downloadFioriVl01nExtensionZip,
+  VL01N_BOT_VERSIONS,
+  type Vl01nBotVersionId,
   findSkuLedgerEntry,
   FioriVl01nSalesOrderJob,
   getTodayDemandSummaries,
@@ -67,13 +69,23 @@ import {
   SkuLedgerEntry,
 } from '../utils/fioriVl01nExtension';
 import {
+  BILL_PRINT_BOT_VERSIONS,
+  BillPrintBotVersionId,
   downloadChromeAutoPrintBat,
   downloadEdgeAutoPrintBat,
   downloadFioriBillPrintExtensionZip,
   downloadPermanentShortcutBat,
 } from '../utils/fioriBillPrintExtension';
-import { downloadFioriDeliveryPrintExtensionZip } from '../utils/fioriDeliveryPrintExtension';
-import { downloadFioriSapSyncExtensionZip } from '../utils/fioriSapSyncExtension';
+import {
+  DELIVERY_PRINT_BOT_VERSIONS,
+  DeliveryPrintBotVersionId,
+  downloadFioriDeliveryPrintExtensionZip,
+} from '../utils/fioriDeliveryPrintExtension';
+import {
+  downloadFioriSapSyncExtensionZip,
+  SAP_SYNC_BOT_VERSIONS,
+  SapSyncBotVersionId,
+} from '../utils/fioriSapSyncExtension';
 import {
   clearVl02nQueueInExtension,
   collectArchiveObdSummaries,
@@ -84,7 +96,9 @@ import {
   parseBulkVl02nRows,
   publishVl02nQueueToExtension,
   saveVl02nCustomFields,
+  VL02N_BOT_VERSIONS,
   Vl02nActionMode,
+  Vl02nBotVersionId,
   Vl02nBulkEditJob,
   Vl02nCustomFieldRule,
   Vl02nQueuePayload,
@@ -100,6 +114,7 @@ interface FioriVl01nBotModalProps {
   archive: ArchiveRecord[];
   cleanedData: CleanedOrderRow[];
   materialSlocs: Record<string, string>;
+  demandMeta?: Record<string, { driverMobile?: string }>;
   cloudConnected?: boolean;
   syncBusy?: boolean;
   onPullCloudNow?: () => void;
@@ -123,6 +138,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
   archive,
   cleanedData,
   materialSlocs,
+  demandMeta,
   cloudConnected = false,
   syncBusy = false,
   onPullCloudNow,
@@ -330,10 +346,11 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
         archive,
         cleanedData,
         materialSlocs,
+        demandMeta,
         skipAutoDc10Split: true,
         dc10SeparateSkus,
       }),
-    [scope, selectedDateIso, selectedDemandIds, currentMatrix, archive, cleanedData, materialSlocs, dc10SeparateSkus]
+    [scope, selectedDateIso, selectedDemandIds, currentMatrix, archive, cleanedData, materialSlocs, demandMeta, dc10SeparateSkus]
   );
 
   const ledgerFiltered = useMemo(
@@ -414,6 +431,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
       archive,
       cleanedData,
       materialSlocs,
+      demandMeta,
       skipAutoDc10Split: true,
       dc10SeparateSkus,
     });
@@ -437,6 +455,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
     archive,
     cleanedData,
     materialSlocs,
+    demandMeta,
     dc10SeparateSkus,
     effectiveArchiveSeedLedger,
     scope,
@@ -478,6 +497,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
       archive,
       cleanedData,
       materialSlocs,
+      demandMeta,
       skipAutoDc10Split: true,
       dc10SeparateSkus,
     });
@@ -545,6 +565,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
       archive,
       cleanedData,
       materialSlocs,
+      demandMeta,
       skipAutoDc10Split: true,
       dc10SeparateSkus,
     });
@@ -770,24 +791,24 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
     [capturedRaw]
   );
 
-  const handleDownloadExtension = async () => {
+  const handleDownloadExtension = async (version: Vl01nBotVersionId = '8.15') => {
     setDownloading(true);
     setDownloadMsg('');
     try {
-      const fileName = await downloadFioriVl01nExtensionZip();
-      setDownloadMsg(`Downloaded ${fileName} — Unzip karke edge://extensions (ya chrome://extensions) me Load unpacked karein.`);
+      const fileName = await downloadFioriVl01nExtensionZip(version);
+      setDownloadMsg(`Downloaded ${fileName} (v${version}) — Unzip karke edge://extensions (ya chrome://extensions) me Load unpacked karein.`);
     } catch {
-      setDownloadMsg('Extension ZIP download failed. Kripya dubara try karein.');
+      setDownloadMsg(`Extension v${version} ZIP download failed. Kripya dubara try karein.`);
     } finally {
       setDownloading(false);
     }
   };
 
-  const handleDownloadBillExtension = async () => {
+  const handleDownloadBillExtension = async (version: BillPrintBotVersionId = '3.4') => {
     setBillDownloading(true);
     setBillDownloadMsg('');
     try {
-      const fileName = await downloadFioriBillPrintExtensionZip();
+      const fileName = await downloadFioriBillPrintExtensionZip(version);
       setBillDownloadMsg(`Downloaded ${fileName} — Unzip karke edge://extensions (ya chrome://extensions) me Load unpacked karein.`);
     } catch {
       setBillDownloadMsg('Billing Print Extension ZIP download failed. Kripya dubara try karein.');
@@ -796,11 +817,13 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
     }
   };
 
-  const handleDownloadDeliveryPrintExtension = async () => {
+  const handleDownloadDeliveryPrintExtension = async (
+    version: DeliveryPrintBotVersionId = '1.7'
+  ) => {
     setObdPrintDownloading(true);
     setObdPrintDownloadMsg('');
     try {
-      const fileName = await downloadFioriDeliveryPrintExtensionZip();
+      const fileName = await downloadFioriDeliveryPrintExtensionZip(version);
       setObdPrintDownloadMsg(
         `Downloaded ${fileName} — Unzip karke edge://extensions (ya chrome://extensions) me Load unpacked karein. Manage Output Items for Deliveries tab me Alt+Shift+D dabayein.`
       );
@@ -811,11 +834,11 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
     }
   };
 
-  const handleDownloadSapSyncExtension = async () => {
+  const handleDownloadSapSyncExtension = async (version: SapSyncBotVersionId = '1.4') => {
     setSyncDownloading(true);
     setSyncDownloadMsg('');
     try {
-      const fileName = await downloadFioriSapSyncExtensionZip();
+      const fileName = await downloadFioriSapSyncExtensionZip(version);
       setSyncDownloadMsg(`Downloaded ${fileName} — Unzip karke edge://extensions (ya chrome://extensions) me Load unpacked karein.`);
     } catch {
       setSyncDownloadMsg('SAP Auto-Sync Extension ZIP download failed. Kripya dubara try karein.');
@@ -907,11 +930,11 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
     setVl02nNewFieldValue('');
   };
 
-  const handleDownloadVl02nExtension = async () => {
+  const handleDownloadVl02nExtension = async (version: Vl02nBotVersionId = '1.0') => {
     setVl02nDownloading(true);
     setVl02nDownloadMsg('');
     try {
-      const fileName = await downloadFioriVl02nExtensionZip();
+      const fileName = await downloadFioriVl02nExtensionZip(version);
       setVl02nDownloadMsg(
         `Downloaded ${fileName} — Unzip karke edge://extensions (ya chrome://extensions) me Load unpacked karein. SAP VL02N par Alt+Shift+V dabayein.`
       );
@@ -1527,16 +1550,16 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
             <div className="min-w-0">
               <h2 className="text-sm font-bold truncate">
                 {activeBotTab === 'billing'
-                  ? 'Edge & Chrome SAP Fiori Manage Billing Bulk Print Bot v3.3'
+                  ? 'Edge & Chrome SAP Fiori Manage Billing Bulk Print Bot v3.4'
                   : activeBotTab === 'delivery_print'
-                  ? 'Edge & Chrome SAP Fiori Delivery Note Print Bot v1.6'
+                  ? 'Edge & Chrome SAP Fiori Delivery Note Print Bot v1.7'
                   : activeBotTab === 'sap_sync'
                   ? 'Edge & Chrome SAP Fiori Auto-Sync Bot v1.4 (Pending + Stock Multi-Material)'
                   : activeBotTab === 'vl02n'
                   ? 'Edge & Chrome SAP Fiori VL02N Bulk Edit & Vehicle Swap Bot v1.0'
                   : activeBotTab === 'cheatsheet'
                   ? 'VL01N Bot Operational Cheat Sheet & Daily Rule Book'
-                  : 'Edge & Chrome SAP Fiori VL01N Auto-Punch Bot v8.8'}
+                  : 'Edge & Chrome SAP Fiori VL01N Auto-Punch Bot v8.15'}
               </h2>
               <p className="text-[11px] text-slate-300 truncate">
                 {activeBotTab === 'billing'
@@ -1575,7 +1598,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
             }`}
           >
             <Bot className="w-3.5 h-3.5" />
-            1. VL01N Auto-Punch (v8.8)
+            1. VL01N Auto-Punch (v8.15)
           </button>
           <button
             type="button"
@@ -1599,7 +1622,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
             }`}
           >
             <Printer className="w-3.5 h-3.5" />
-            3. Billing Print (v3.3)
+            3. Billing Print (v3.4)
           </button>
           <button
             type="button"
@@ -1611,7 +1634,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
             }`}
           >
             <Printer className="w-3.5 h-3.5" />
-            4. Delivery Print (v1.6)
+            4. Delivery Print (v1.7)
           </button>
           <button
             type="button"
@@ -1654,7 +1677,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-white border border-slate-300 text-slate-800 hover:bg-slate-50 transition-colors"
-              title="Alag browser tab me khol kar Alt+Shift+B se apni asli v8.8 extension test karein"
+              title="Alag browser tab me khol kar Alt+Shift+B se apni asli v8.15 extension test karein"
             >
               <ExternalLink className="w-3.5 h-3.5 text-indigo-700" />
               New Tab SAP Test
@@ -1670,7 +1693,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
               <div className="p-3.5 rounded-lg border border-emerald-300 bg-emerald-50/70 space-y-2.5">
                 <div className="font-bold text-emerald-950 text-sm flex items-center gap-2">
                   <BookOpen className="w-4 h-4 text-emerald-700" />
-                  <span>VL01N Bot v8.8 Chalane Ka Sahi Tarika (Daily Workflow)</span>
+                  <span>VL01N Bot v8.15 Chalane Ka Sahi Tarika (Daily Workflow)</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
                   <div className="bg-white border border-emerald-200 rounded p-2.5 space-y-1">
@@ -1809,7 +1832,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                 <div className="p-3 rounded-lg border border-blue-200 bg-blue-50/50 space-y-1.5">
                   <div className="font-bold text-blue-950">Truck Tally Check &amp; Print Presets</div>
                   <p className="text-slate-700">
-                    Har truck par <strong>Ordered vs Punched CS Tally Check</strong> apne aap hota hai (<strong>✓ Tally OK</strong> vs <strong>⚠ Short: -Y CS</strong>). Bill Print Bot v3.3 me <strong>Auto-Go &amp; Go Auto-Print dono Default OFF (+ auto-migration)</strong>, <strong>🚛 Veh Check Guard</strong>, <strong>Strict Print Verification (Zero Silent Skips)</strong>, <strong>Fast Multi Mode &amp; &quot;🚀 Multi&quot; Preset</strong>, <strong>Double-Print Guard</strong>, <strong>Sequence Lock</strong>, aur <strong>Created-By Filter Guard</strong> milta hai!
+                    Har truck par <strong>Ordered vs Punched CS Tally Check</strong> apne aap hota hai (<strong>✓ Tally OK</strong> vs <strong>⚠ Short: -Y CS</strong>). Bill Print Bot v3.4 me <strong>60+ Bill Batch Back &amp; Full Deselect Fix</strong>, <strong>Auto-Go &amp; Go Auto-Print dono Default OFF (+ auto-migration)</strong>, <strong>🚛 Veh Check Guard</strong>, <strong>Strict Print Verification (Zero Silent Skips)</strong>, <strong>Fast Multi Mode &amp; &quot;🚀 Multi&quot; Preset</strong>, <strong>Double-Print Guard</strong>, <strong>Sequence Lock</strong>, aur <strong>Created-By Filter Guard</strong> milta hai!
                   </p>
                 </div>
               </div>
@@ -1867,7 +1890,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                       <Download className="w-3.5 h-3.5" />
                       {billDownloading
                         ? 'Preparing Billing Print ZIP...'
-                        : 'Download Bill Print Bot v3.3 (.zip)'}
+                        : 'Download Bill Print Bot v3.4 (.zip)'}
                     </button>
                     {onApplyPrintedBills && (
                       <button
@@ -1882,7 +1905,36 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                     )}
                   </div>
                   <div className="text-[10.5px] text-teal-950 bg-white/80 border border-teal-200 rounded px-2.5 py-1.5">
-                    <strong>New v3.3 Upgrades:</strong> <strong>🚛 Veh Check: ON</strong> (SAP table ya Billing Display me Vehicle No blank ho to print block + Sequence Lock pause) · <strong>Auto-Go &amp; Go Auto-Print dono Default OFF</strong> · <strong>Strict %PDF- Verification</strong> · <strong>Fast Multi Mode + 🚀 Multi (1.2s) Preset</strong>!
+                    <strong>New v3.4 Upgrades:</strong> <strong>60+ Bill Back &amp; Deselect Fix</strong> (bade batch print ke baad filters safe rakhte hue seedha list par Back + &quot;More&quot; / Header Select-All se sabhi rows Deselect) · <strong>🚛 Veh Check: ON</strong> · <strong>Auto-Go &amp; Go Auto-Print Default OFF</strong> · <strong>Strict %PDF- Verification</strong>!
+                  </div>
+                  <div className="rounded border border-teal-200 bg-white/90 px-2.5 py-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[10.5px] font-bold text-slate-700">
+                      <span>Rollback Archive (Saved Versions)</span>
+                      <span className="text-[9.5px] font-semibold text-slate-500">1-click ZIP</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {BILL_PRINT_BOT_VERSIONS.map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          disabled={billDownloading}
+                          onClick={() => void handleDownloadBillExtension(v.id)}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-teal-200 bg-teal-50/40 hover:bg-teal-50 text-left disabled:opacity-60 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-900">
+                              <span>Bill Print {v.label}</span>
+                              <span className="text-[9px] font-semibold px-1 py-0.5 rounded bg-teal-100 text-teal-800">{v.tag}</span>
+                            </div>
+                            <div className="text-[9.5px] text-slate-600 truncate">{v.note}</div>
+                          </div>
+                          <Download className="w-3.5 h-3.5 text-teal-700 shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                    <div className="text-[9.5px] text-slate-500">
+                      Ab se har naye update par purana version yahan automatic rollback ke liye save hoga.
+                    </div>
                   </div>
                   {billDownloadMsg && (
                     <div className="text-[11px] font-medium text-teal-900 bg-white border border-teal-200 rounded px-2.5 py-1.5">
@@ -2051,15 +2103,41 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                     <Download className="w-3.5 h-3.5" />
                     {obdPrintDownloading
                       ? 'Preparing Delivery Note Print ZIP...'
-                      : 'Download Delivery Note Print Bot v1.6 (.zip)'}
+                      : 'Download Delivery Note Print Bot v1.7 (.zip)'}
                   </button>
                   <div className="text-[10.5px] text-orange-950 bg-white/90 border border-orange-200 rounded px-2.5 py-1.5 space-y-1">
                     <div>
-                      <strong>⚡ Fast Auto Engine [Default — Bill Print Bot Jaisa]:</strong> Ab default <strong>⚡ Fast Auto (1.5s gap)</strong> mode hai — <strong>Display</strong> click se lekar <strong>RAM %PDF- verify, print, Last Printed update, aur next Delivery Note</strong> sab apne aap hota hai (manual Next dabane ki zaroorat nahi!).
+                      <strong>New v1.7 Fix (10+ OBD Complete Scan):</strong> Ab <strong>Go+Scan</strong>, <strong>Auto-Print</strong> aur <strong>Multi Loop</strong> apne aap SAP <strong>"More"</strong> button expand karke aur poori table scroll karke sabhi OBDs scan karte hain (aur off-screen row ko scroll karke dhoondh kar print karte hain) — 10 se zyada OBD hone par shuru ke OBD kabhi skip nahi honge!
                     </div>
                     <div>
-                      <strong>🎯 v1.6 Speed Presets &amp; Upgrades:</strong>{' '}
+                      <strong>🎯 v1.6 Speed Presets &amp; Upgrades (Preserved):</strong>{' '}
                       <strong>🚀 1s · ⚡ 1.5s · ✅ 4.5s · 📄 2× · 🖨 Dlg</strong> presets, isolated 25s iframe spool cleanup, 3× retry, fast <strong>Multi Loop (5s–60s)</strong>, <strong>↔ Landscape / ↕ Portrait Toggle</strong>, aur <strong>Descending Delivery No List</strong>!
+                    </div>
+                  </div>
+                  <div className="rounded border border-orange-200 bg-white/90 px-2.5 py-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[10.5px] font-bold text-slate-700">
+                      <span>Rollback Archive (Purane Versions — kabhi bhi wapas jayein)</span>
+                      <span className="text-[9.5px] font-semibold text-slate-500">1-click ZIP</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {DELIVERY_PRINT_BOT_VERSIONS.filter((v) => v.id !== '1.7').map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          disabled={obdPrintDownloading}
+                          onClick={() => void handleDownloadDeliveryPrintExtension(v.id)}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-orange-200 bg-orange-50/50 hover:bg-orange-50 text-left disabled:opacity-60 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-900">
+                              <span>Delivery Print {v.label}</span>
+                              <span className="text-[9px] font-semibold px-1 py-0.5 rounded bg-orange-100 text-orange-900">{v.tag}</span>
+                            </div>
+                            <div className="text-[9.5px] text-slate-600 truncate">{v.note}</div>
+                          </div>
+                          <Download className="w-3.5 h-3.5 text-orange-700 shrink-0" />
+                        </button>
+                      ))}
                     </div>
                   </div>
                   {obdPrintDownloadMsg && (
@@ -2242,6 +2320,35 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                   <div className="text-[10.5px] text-sky-950 bg-white/80 border border-sky-200 rounded px-2.5 py-1.5">
                     <strong>Smart Dual-Tab Sequence:</strong> Jab SAP page par Go button alive ho to Bot bina page reload kiye (unsaved Plant/Filter safe rakhkar) seedha <strong>Go + 13s wait</strong>, Table scrape/live sync aur <strong className="font-mono">stock.xlsx / va05.xlsx</strong> overwrite karta hai!
                   </div>
+                  <div className="rounded border border-sky-200 bg-white/90 px-2.5 py-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[10.5px] font-bold text-slate-700">
+                      <span>Rollback Archive (Saved Versions)</span>
+                      <span className="text-[9.5px] font-semibold text-slate-500">1-click ZIP</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {SAP_SYNC_BOT_VERSIONS.map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          disabled={syncDownloading}
+                          onClick={() => void handleDownloadSapSyncExtension(v.id)}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-sky-200 bg-sky-50/40 hover:bg-sky-50 text-left disabled:opacity-60 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-900">
+                              <span>SAP Sync {v.label}</span>
+                              <span className="text-[9px] font-semibold px-1 py-0.5 rounded bg-sky-100 text-sky-800">{v.tag}</span>
+                            </div>
+                            <div className="text-[9.5px] text-slate-600 truncate">{v.note}</div>
+                          </div>
+                          <Download className="w-3.5 h-3.5 text-sky-700 shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                    <div className="text-[9.5px] text-slate-500">
+                      Ab se har naye update par purana version yahan automatic rollback ke liye save hoga.
+                    </div>
+                  </div>
                   {syncDownloadMsg && (
                     <div className="text-[11px] font-medium text-sky-900 bg-white border border-sky-200 rounded px-2.5 py-1.5">
                       {syncDownloadMsg}
@@ -2321,7 +2428,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-700 leading-relaxed">
-                    Alag standalone bot (VL01N v8.8 bilkul untouched rahega!). Unzip →{' '}
+                    Alag standalone bot (VL01N v8.15 bilkul untouched rahega!). Unzip →{' '}
                     <strong className="font-mono">edge://extensions</strong> /{' '}
                     <strong className="font-mono">chrome://extensions</strong> → <strong>Load unpacked</strong>. SAP VL02N (Change Outbound Delivery) tab me <strong className="font-mono">Alt+Shift+V</strong> dabayein.
                   </p>
@@ -2336,6 +2443,35 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                       ? 'Preparing VL02N Bot ZIP...'
                       : 'Download VL02N Bulk Edit & Vehicle Swap Bot v1.0 (.zip)'}
                   </button>
+                  <div className="rounded border border-violet-200 bg-white/90 px-2.5 py-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2 text-[10.5px] font-bold text-slate-700">
+                      <span>Rollback Archive (Saved Versions)</span>
+                      <span className="text-[9.5px] font-semibold text-slate-500">1-click ZIP</span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {VL02N_BOT_VERSIONS.map((v) => (
+                        <button
+                          key={v.id}
+                          type="button"
+                          disabled={vl02nDownloading}
+                          onClick={() => void handleDownloadVl02nExtension(v.id)}
+                          className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-violet-200 bg-violet-50/40 hover:bg-violet-50 text-left disabled:opacity-60 transition-colors"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-900">
+                              <span>VL02N {v.label}</span>
+                              <span className="text-[9px] font-semibold px-1 py-0.5 rounded bg-violet-100 text-violet-800">{v.tag}</span>
+                            </div>
+                            <div className="text-[9.5px] text-slate-600 truncate">{v.note}</div>
+                          </div>
+                          <Download className="w-3.5 h-3.5 text-violet-700 shrink-0" />
+                        </button>
+                      ))}
+                    </div>
+                    <div className="text-[9.5px] text-slate-500">
+                      Ab se har naye update par purana version yahan automatic rollback ke liye save hoga.
+                    </div>
+                  </div>
                   {vl02nDownloadMsg && (
                     <div className="text-[11px] font-medium text-violet-900 bg-white border border-violet-200 rounded px-2.5 py-1.5">
                       {vl02nDownloadMsg}
@@ -2677,7 +2813,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                   className="flex-1 min-w-[200px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 rounded-md transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  {downloading ? 'Preparing Extension ZIP...' : 'Download Fiori VL01N Bot v8.8 (.zip)'}
+                  {downloading ? 'Preparing Extension ZIP...' : 'Download Fiori VL01N Bot v8.15 (.zip)'}
                 </button>
                 {onOpenDemo && (
                   <button
@@ -2691,7 +2827,34 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                 )}
               </div>
               <div className="text-[10.5px] text-slate-900 bg-white border border-slate-300 rounded px-2.5 py-1.5">
-                <strong>New v8.8 Update:</strong> <strong>Skip-Exit &amp; Sync Fix</strong> (Skip ke dauran Cancel Delivery Processing popup par safe Yes exit + Save/PGI se pehle OBD mark lock + Skipped Retry All sync + Partial Dispatch v8.6 fix) · Normal VL01N flow 100% safe!
+                <strong>New v8.15 Update:</strong> <strong>Full 8+ Line (9–40+ SKU) Demand OBD Support</strong> (Batch Split, Picking ATP sync, extra-line delete loop aur strict final check sab ab 8 visible rows se neeche PageDown/PageUp se poori table demand ke hisab se process &amp; verify karte hain — Single aur Multi-OBD dono me!) · Baaki v8.14/v8.13/v8.12/v8.11/v8.10/v8.9 features &amp; <strong>Alt+S</strong> Sync 100% preserved!
+              </div>
+              {/* In-App Rollback / Previous Versions Archive */}
+              <div className="rounded border border-slate-300 bg-white/90 px-2.5 py-2 space-y-1.5">
+                <div className="flex items-center justify-between gap-2 text-[10.5px] font-bold text-slate-700">
+                  <span>Rollback Archive (Purane Versions — kabhi bhi wapas jayein)</span>
+                  <span className="text-[9.5px] font-semibold text-slate-500">1-click ZIP</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-1.5">
+                  {VL01N_BOT_VERSIONS.filter((v) => v.id !== '8.15').map((v) => (
+                    <button
+                      key={v.id}
+                      type="button"
+                      disabled={downloading}
+                      onClick={() => void handleDownloadExtension(v.id)}
+                      className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-slate-300 bg-slate-50 hover:bg-indigo-50 hover:border-indigo-300 text-left disabled:opacity-60 transition-colors"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-slate-900">
+                          <span>VL01N {v.label}</span>
+                          <span className="text-[9px] font-semibold px-1 py-0.5 rounded bg-slate-200 text-slate-700">{v.tag}</span>
+                        </div>
+                        <div className="text-[9.5px] text-slate-600 truncate">{v.note}</div>
+                      </div>
+                      <Download className="w-3.5 h-3.5 text-indigo-700 shrink-0" />
+                    </button>
+                  ))}
+                </div>
               </div>
               {downloadMsg && (
                 <div className="text-[11px] font-medium text-indigo-900 bg-white border border-indigo-200 rounded px-2.5 py-1.5">

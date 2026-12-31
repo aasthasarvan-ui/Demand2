@@ -661,12 +661,12 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
               onClick={onOpenVl01nBot}
               className="px-2 py-0.5 rounded border border-indigo-300 bg-white hover:bg-indigo-50 text-indigo-800 text-[10.5px] font-bold whitespace-nowrap transition-colors"
             >
-              VL01N Bot v8.8
+              VL01N Bot v8.15
             </button>
           </div>
         </div>
 
-        {/* Right: Bill Print Bot v3.3 Live Telemetry & Strip Collapse */}
+        {/* Right: Bill Print Bot v3.4 Live Telemetry & Strip Collapse */}
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
           <div className="flex items-center gap-1.5 shrink-0">
             <Printer className="w-3.5 h-3.5 text-teal-700 shrink-0" />
@@ -751,7 +751,7 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
               onClick={onOpenBillBot}
               className="px-2 py-0.5 rounded border border-teal-300 bg-white hover:bg-teal-50 text-teal-800 text-[10.5px] font-bold whitespace-nowrap transition-colors"
             >
-              Print Bot v3.3
+              Print Bot v3.4
             </button>
             <span className="h-3.5 w-px bg-slate-300 hidden sm:inline-block" aria-hidden="true" />
             <div className="flex items-center gap-1.5 shrink-0">

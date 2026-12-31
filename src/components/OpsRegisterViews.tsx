@@ -66,7 +66,7 @@ const SHORTAGE_REASON_PRESETS = [
   'Manual Quantity Cut',
 ];
 
-export const PartialMaterialsView: React.FC<PartialMaterialsViewProps> = ({
+export const PartialMaterialsView: React.FC<PartialMaterialsViewProps> = React.memo(({
   cleanedData,
   archive,
   onLoadDemand,
@@ -752,7 +752,7 @@ export const PartialMaterialsView: React.FC<PartialMaterialsViewProps> = ({
       )}
     </div>
   );
-};
+});
 
 /* =========================================================
    DAILY DISPATCH REGISTER (DASHBOARD + SUMMARY + DETAILS)
@@ -875,7 +875,7 @@ const SummaryGroupTable: React.FC<{
   );
 };
 
-export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
+export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = React.memo(({
   cleanedData,
   archive,
   defaultBagWeightKg,
@@ -2067,4 +2067,4 @@ export const DispatchRegisterView: React.FC<DispatchRegisterViewProps> = ({
       )}
     </div>
   );
-};
+});

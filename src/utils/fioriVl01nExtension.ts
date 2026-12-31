@@ -62,6 +62,7 @@ export interface FioriVl01nTruckQueue {
   reObdReason?: string;
   hasNewOrders?: boolean;
   newOrderKeys?: string[];
+  driverMobile?: string;
   orders: FioriVl01nSalesOrderJob[];
 }
 
@@ -1064,6 +1065,7 @@ export function buildFioriVl01nQueuePayload(params: {
   archive: ArchiveRecord[];
   cleanedData: CleanedOrderRow[];
   materialSlocs: Record<string, string>;
+  demandMeta?: Record<string, { driverMobile?: string }>;
   skipAutoDc10Split?: boolean;
   dc10SeparateSkus?: string[];
 }): FioriVl01nQueuePayload {
@@ -1071,6 +1073,19 @@ export function buildFioriVl01nQueuePayload(params: {
   const trucks: FioriVl01nTruckQueue[] = [];
   const todayIso = params.todayDateIso || getLocalDateIso();
   const wantDateIso = (params.targetDateIso || todayIso).trim();
+  const getDriverMob = (demandId: string): string => {
+    if (!params.demandMeta || !demandId) return '';
+    const raw = demandId.trim();
+    const up = raw.toUpperCase();
+    const direct = params.demandMeta[raw] || params.demandMeta[up];
+    if (direct?.driverMobile?.trim()) return direct.driverMobile.trim();
+    for (const [k, v] of Object.entries(params.demandMeta)) {
+      if (k.trim().toUpperCase() === up && v?.driverMobile?.trim()) {
+        return v.driverMobile.trim();
+      }
+    }
+    return '';
+  };
   const selSet =
     Array.isArray(params.selectedDemandIds) && params.selectedDemandIds.length > 0
       ? new Set(params.selectedDemandIds.map((d) => String(d || '').trim().toUpperCase()))
@@ -1107,6 +1122,8 @@ export function buildFioriVl01nQueuePayload(params: {
       recMatch
     );
     tq.dateIso = recMatch[0]?.dateTime ? getLocalDateIso(recMatch[0].dateTime) : todayIso;
+    const curMob = getDriverMob(tq.demandId);
+    if (curMob) tq.driverMobile = curMob;
     trucks.push(tq);
   } else {
     const grouped = new Map<string, ArchiveRecord[]>();
@@ -1154,6 +1171,8 @@ export function buildFioriVl01nQueuePayload(params: {
       const enriched = enrichMatrixOrderMetadata(rebuilt, params.cleanedData, params.archive);
       const tq = getTruckQueueFromMatrix(enriched, params.materialSlocs, openLookup, state, recs);
       tq.dateIso = recDateIso;
+      const dm = getDriverMob(tq.demandId);
+      if (dm) tq.driverMobile = dm;
       if (tq.orders.length > 0) trucks.push(tq);
     }
 
@@ -1177,6 +1196,8 @@ export function buildFioriVl01nQueuePayload(params: {
           'OPEN'
         );
         curTq.dateIso = todayIso;
+        const dm = getDriverMob(curTq.demandId);
+        if (dm) curTq.driverMobile = dm;
         if (curTq.orders.length > 0) trucks.push(curTq);
       }
     }
@@ -1689,9 +1710,9 @@ const EXT_MANIFEST_JSON = JSON.stringify(
   {
     manifest_version: 3,
     name: 'GaadiDispatch SAP Fiori VL01N Bot',
-    version: '8.8.0',
+    version: '8.15.0',
     description:
-      'Edge & Chrome SAP S/4HANA Cloud VL01N Workstation v8.8: Cancel-Exit Popup Fix (Yes on Cancel Delivery Processing during Skip-Exit, No when staying inside VL01N) + OBD Capture Sync Lock + Partial Dispatch v8.6 fix.',
+      'Edge & Chrome SAP S/4HANA Cloud VL01N Workstation v8.15: Full 8+ line (9-40+ SKU) demand-based OBD support — PageDown scan in initial check, delete pass, Batch Split, Picking ATP sync & final verification (all v8.14-v8.9 features preserved).',
     icons: {
       '32': 'icon.png',
       '48': 'icon.png',
@@ -1735,7 +1756,7 @@ const EXT_MANIFEST_JSON = JSON.stringify(
   2
 );
 
-const EXT_BACKGROUND_JS = `// GaadiDispatch SAP Fiori VL01N Bot v8.8 — Edge & Chrome Pro Auto-Sync Service Worker
+const EXT_BACKGROUND_JS = `// GaadiDispatch SAP Fiori VL01N Bot v8.15 — Edge & Chrome Pro Auto-Sync Service Worker
 const KEY_QUEUE = 'gd_vl01n_queue';
 const KEY_CURSOR = 'gd_vl01n_cursor';
 const KEY_LOG = 'gd_vl01n_obd_log';
@@ -2039,7 +2060,7 @@ function buildLiveStatusBg(res) {
   const tally = computeTruckTallyBg(truck, ledger);
   return {
     app: 'VL01N',
-    version: '8.8.0',
+    version: '8.15.0',
     running: Boolean(ar.running),
     phase: String(ar.phase || 'IDLE'),
     pauseBeforePgi: Boolean(res[KEY_PAUSE_BEFORE_PGI]),
@@ -3877,7 +3898,7 @@ const EXT_POPUP_HTML = `<!doctype html>
   <div class="shell">
     <header class="hdr">
       <div class="hdr-left">
-        <div class="title">GD · VL01N <span class="ver">v8.8</span></div>
+        <div class="title">GD · VL01N <span class="ver">v8.15</span></div>
         <div class="sub">SAP S/4HANA Delivery Workstation · Alt+Shift+B</div>
       </div>
       <span id="statusBadge" class="badge">IDLE</span>
@@ -4216,7 +4237,7 @@ render().then(() => {
 });
 `;
 
-const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punch Engine v8.8
+const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.15
 // Workstation HUD · Scope-Locked Auto Engine · Verified ATP Picking · Session-Safe Ledger
 (function () {
   if (window.__GD_VL01N_BOT_V8_1__) return;
@@ -4331,7 +4352,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
   }
 
   let pickMode = null;
-  let lastStatusMsg = 'Ready — Alt+Shift+B (Show/Hide) · Esc (Stop)';
+  let lastStatusMsg = 'Ready — Alt+Shift+B (Show/Hide) · Alt+S (Sync) · Esc (Stop)';
   let lastCapturedObd = '';
   let lastLineReport = [];
   let lineSelections = {}; // { [jobKey]: { [matNorm]: { checked, qty, origQty, itm, mat, openQty, source } } }
@@ -4358,6 +4379,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
   let localSaveClickedAt = 0;
   let enqueueCooldownUntil = 0;
   let lastVerifiedVehJobKey = '';
+  let step2AutoRetryMap = {};
 
   function normalizeValidVehicleNo(raw) {
     const compact = String(raw || '').replace(/\\s+/g, '').trim().toUpperCase();
@@ -4563,7 +4585,10 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     const plan = selMap[matchedKey];
     if (!plan) return true;
     if (/^9\\d{3,}/.test(String(row.itm || ''))) return false;
-    const mainRows = allRows.filter((x) => !/^9\\d{3,}/.test(String(x.itm || '')));
+    const refRows = (isSharedSo && opts && Array.isArray(opts.allScannedRows) && opts.allScannedRows.length > 0)
+      ? opts.allScannedRows
+      : allRows;
+    const mainRows = refRows.filter((x) => !/^9\\d{3,}/.test(String(x.itm || '')));
     const sameMatRows = matchSapRowsForPlan(mainRows, matchedKey, 0);
     const wantNum = normItmNum(plan.itm);
     if (isSharedSo && wantNum === 0) return false;
@@ -5177,6 +5202,152 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     );
   }
 
+  const DRIVER_CONTACT_REJECT_RE = /actual\\s*vehicle|vehicle\\s*no|\\bveh\\b|security|supervisor|remarks|exchange|gate\\s*entry|gr\\/|mge|mrn|unloading\\s*slip|bill\\s*no|challan|driver\\s*name|\\bin\\b|incoming|date|time/i;
+
+  function getNearestLeftLabelText(inp) {
+    if (!inp || !isVisible(inp)) return '';
+    const iRect = inp.getBoundingClientRect();
+    const iMidY = iRect.top + iRect.height / 2;
+    const nodes = document.querySelectorAll('label, span, td, th, div, bdi');
+    let bestTxt = '';
+    let bestDist = Infinity;
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (!n || (hudEl && hudEl.contains(n)) || n.contains(inp) || n.children.length > 2) continue;
+      if (!isVisible(n)) continue;
+      const txt = (n.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+      if (!txt || txt.length > 40 || !/[a-z]{2,}/i.test(txt)) continue;
+      const r = n.getBoundingClientRect();
+      if (Math.abs((r.top + r.height / 2) - iMidY) > 18) continue;
+      const dx = iRect.left - r.right;
+      if (dx < -6 || dx > 190) continue;
+      if (dx < bestDist) {
+        bestDist = dx;
+        bestTxt = txt;
+      }
+    }
+    return bestTxt;
+  }
+
+  function getInputFullLabelMeta(inp) {
+    if (!inp) return '';
+    const parts = [
+      inp.getAttribute ? (inp.getAttribute('aria-label') || '') : '',
+      inp.getAttribute ? (inp.getAttribute('title') || '') : '',
+      inp.getAttribute ? (inp.getAttribute('name') || '') : '',
+      inp.getAttribute ? (inp.getAttribute('id') || '') : '',
+    ];
+    try {
+      const labelledBy = inp.getAttribute ? (inp.getAttribute('aria-labelledby') || '') : '';
+      if (labelledBy) {
+        labelledBy.split(/\\s+/).forEach((lid) => {
+          const ln = lid ? document.getElementById(lid) : null;
+          if (ln && ln.textContent) parts.push(ln.textContent);
+        });
+      }
+      if (inp.id) {
+        const forLbl = document.querySelector('label[for="' + CSS.escape(inp.id) + '"]');
+        if (forLbl && forLbl.textContent) parts.push(forLbl.textContent);
+      }
+    } catch (e) {}
+    return parts.join(' ').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+  }
+
+  function isDriverContactCandidateInvalid(inp) {
+    if (!inp || !isEditableInput(inp)) return true;
+    const meta = getInputFullLabelMeta(inp);
+    const leftLbl = getNearestLeftLabelText(inp);
+    if (leftLbl && DRIVER_CONTACT_REJECT_RE.test(leftLbl)) return true;
+    if (meta && /actual\\s*vehicle|vehicle\\s*no|security|supervisor|remarks|driver\\s*name|bill\\s*no|challan|gate\\s*entry|unloading\\s*slip|mrn|mge|gr\\//i.test(meta)) return true;
+    if (leftLbl && /\\bin\\b|incoming/i.test(leftLbl) && !/\\bout\\b/i.test(leftLbl)) return true;
+    if (meta && /contact.*\\bin\\b|mob.*\\bin\\b|incoming/i.test(meta) && !/out/i.test(meta)) return true;
+    return false;
+  }
+
+  function hasInterveningLabelBetween(leftRect, rightRect, midY) {
+    const nodes = document.querySelectorAll('label, span, td, th, div, bdi');
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (!n || (hudEl && hudEl.contains(n)) || n.children.length > 2) continue;
+      if (!isVisible(n)) continue;
+      const txt = (n.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+      if (!txt || txt.length < 3 || txt.length > 40 || !/[a-z]{3,}/i.test(txt)) continue;
+      const r = n.getBoundingClientRect();
+      if (Math.abs((r.top + r.height / 2) - midY) > 16) continue;
+      if (r.left >= leftRect.right - 2 && r.right <= rightRect.left + 4) return true;
+    }
+    return false;
+  }
+
+  function findDriverContactOutField() {
+    const cal = getCalEl('driverContactField');
+    if (cal && !isDriverContactCandidateInvalid(cal)) return cal;
+
+    const inputs = document.querySelectorAll('input');
+    for (let i = 0; i < inputs.length; i++) {
+      const inp = inputs[i];
+      if (!isEditableInput(inp)) continue;
+      if (hudEl && hudEl.contains(inp)) continue;
+      const meta = getInputFullLabelMeta(inp);
+      if (/driver.*contact.*out|contact.*no\\.?\\s*out|driver.*mob.*out/i.test(meta) && !isDriverContactCandidateInvalid(inp)) {
+        return inp;
+      }
+    }
+
+    const labelPatterns = [/^driver\\s*contact\\s*no\\.?\\s*out\\s*:?\\*?$/i, /^contact\\s*no\\.?\\s*out\\s*:?\\*?$/i];
+    const labelNodes = document.querySelectorAll('label, span, td, th, div, bdi');
+    for (let p = 0; p < labelPatterns.length; p++) {
+      const pat = labelPatterns[p];
+      for (let i = 0; i < labelNodes.length; i++) {
+        const lbl = labelNodes[i];
+        if (hudEl && hudEl.contains(lbl)) continue;
+        if (lbl.children.length > 3) continue;
+        if (!isVisible(lbl)) continue;
+        const txt = (lbl.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+        if (!txt || txt.length > 36) continue;
+        if (DRIVER_CONTACT_REJECT_RE.test(txt)) continue;
+        if (!pat.test(txt)) continue;
+
+        const forId = lbl.getAttribute('for');
+        if (forId) {
+          const byFor = document.getElementById(forId);
+          if (byFor && !isDriverContactCandidateInvalid(byFor)) return byFor;
+        }
+
+        const cell = lbl.closest('td, th') || lbl;
+        let sib = cell.nextElementSibling;
+        for (let hops = 0; hops < 2 && sib; hops++) {
+          const inp = sib.tagName === 'INPUT' ? sib : (sib.querySelector ? sib.querySelector('input') : null);
+          if (inp && isEditableInput(inp)) {
+            if (!isDriverContactCandidateInvalid(inp)) return inp;
+            break;
+          }
+          const sibTxt = (sib.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+          if (sibTxt && /[a-z]{3,}/i.test(sibTxt)) break;
+          sib = sib.nextElementSibling;
+        }
+
+        const lRect = lbl.getBoundingClientRect();
+        const lMidY = lRect.top + lRect.height / 2;
+        let best = null;
+        let bestDist = Infinity;
+        for (let k = 0; k < inputs.length; k++) {
+          const inp = inputs[k];
+          if (!isEditableInput(inp) || (hudEl && hudEl.contains(inp))) continue;
+          const iRect = inp.getBoundingClientRect();
+          if (Math.abs((iRect.top + iRect.height / 2) - lMidY) > 18) continue;
+          const dx = iRect.left - lRect.right;
+          if (dx < -4 || dx > 160) continue;
+          if (hasInterveningLabelBetween(lRect, iRect, lMidY)) continue;
+          if (isDriverContactCandidateInvalid(inp)) continue;
+          if (dx < bestDist) { bestDist = dx; best = inp; }
+        }
+        if (best) return best;
+      }
+    }
+    return null;
+  }
+
   const SAP_BTN_SEL = 'button, a, div[role="button"], span[role="button"], td[role="button"], [ct="B"], [class*="lsButton"], [class*="urBtn"], input[type="button"], input[type="submit"], span.lsButton--content';
 
   function findSaveObdButton() {
@@ -5277,7 +5448,10 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
         const b = closestClickable(btns[i]);
         if (!b || b === pgi || seen.indexOf(b) !== -1) continue;
         if (hudEl && hudEl.contains(b)) continue;
-        if (!isVisible(b)) continue;
+        if (!isVisible(b) || isButtonDisabled(b) || isForbiddenNavEl(b)) continue;
+        const bId = String(b.id || '');
+        const bLbl = cleanHdrText(getElLabel(b));
+        if (bId === 'backBtn' || /-backBtn$/i.test(bId) || /\\b(back|exit|cancel|navigate\\s*back|delete|remove|log\\s*off|sign\\s*out|save|post\\s*goods\\s*issue|print|home)\\b/i.test(bLbl)) continue;
         seen.push(b);
         const r = b.getBoundingClientRect();
         if (Math.abs((r.top + r.height / 2) - pMidY) <= 18 && r.right <= pRect.left + 2 && r.width >= 16 && r.width <= 54) {
@@ -6769,11 +6943,11 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
       }
       cur = cur.parentElement;
     }
-    const scrollers = document.querySelectorAll('[class*="urST"], [class*="lsTbl"], [role="grid"]');
+    const scrollers = document.querySelectorAll('[class*="urST"], [class*="lsTbl"], [class*="lsScroll"], [class*="lsST"], [role="grid"], [id*="tbl"], [id*="grid"]');
     for (let i = 0; i < scrollers.length; i++) {
       const s = scrollers[i];
       if (hudEl && hudEl.contains(s)) continue;
-      if (s.scrollHeight > s.clientHeight + 24 && s.clientHeight >= 60 && s.contains(anchor)) return s;
+      if (s.scrollHeight > s.clientHeight + 20 && s.clientHeight >= 60 && s.contains(anchor)) return s;
     }
     return null;
   }
@@ -8423,8 +8597,44 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     let tbl = detectItemTable();
     if (!tbl) return { ok: false, err: 'Item Overview not visible for Batch Split (' + targetMatNorm + ')' };
 
-    const initMatches = matchSapRowsForPlan(tbl.rows, targetMatNorm, targetItm);
-    const initRow = initMatches[0] || null;
+    let initMatches = matchSapRowsForPlan(tbl.rows, targetMatNorm, targetItm);
+    let initRow = initMatches[0] || null;
+    if (!initRow) {
+      const bsScroller = findVerticalItemScroller(tbl);
+      if (bsScroller) {
+        const stepPx = Math.max(80, Math.floor(bsScroller.clientHeight * 0.72));
+        const maxTop = Math.max(0, bsScroller.scrollHeight - bsScroller.clientHeight);
+        bsScroller.scrollTop = 0;
+        try { bsScroller.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+        await delay(180);
+        for (let h = 0; h < 20; h++) {
+          const tSc = detectItemTable();
+          if (tSc && tSc.rows && matchSapRowsForPlan(tSc.rows, targetMatNorm, targetItm).length > 0) {
+            tbl = tSc;
+            initMatches = matchSapRowsForPlan(tbl.rows, targetMatNorm, targetItm);
+            initRow = initMatches[0] || null;
+            break;
+          }
+          if (bsScroller.scrollTop >= maxTop - 4) break;
+          bsScroller.scrollTop = Math.min(maxTop, bsScroller.scrollTop + stepPx);
+          try { bsScroller.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+          await delay(220);
+        }
+      }
+      if (!initRow) {
+        const pgBs = await scanItemRowsViaPageDown(
+          detectItemTable() || tbl,
+          tbl.rows,
+          (_acc, pgT) => Boolean(pgT && pgT.rows && matchSapRowsForPlan(pgT.rows, targetMatNorm, targetItm).length > 0),
+          { returnToTop: false, maxHops: 8 }
+        );
+        if (pgBs && pgBs.tbl && pgBs.tbl.rows && pgBs.tbl.rows.length > 0) {
+          tbl = pgBs.tbl;
+          initMatches = matchSapRowsForPlan(tbl.rows, targetMatNorm, targetItm);
+          initRow = initMatches[0] || null;
+        }
+      }
+    }
     if (!initRow) return { ok: false, err: 'Line ' + targetMatNorm + ' not found for Batch Split' };
     const resolvedMatNorm = initRow.matNorm || targetMatNorm;
 
@@ -9079,7 +9289,50 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
           const pRow = child || (targetItmNum > 0 ? tblNow.rows.find((pr) => isMatMatch(ln.mk, pr.matNorm) && normItmNum(pr.itm) === targetItmNum) : null) || matchSapRowsForPlan(tblNow.rows, ln.mk, ln.itm)[0];
           return { child, parent, pRow };
         };
+        const pagePickingTable = async (dir) => {
+          const curP = detectPickingTable() || pickTbl;
+          if (!curP || !curP.rows || curP.rows.length === 0) return null;
+          const rPick = dir === 'down' ? (curP.rows[curP.rows.length - 1] || curP.rows[0]) : curP.rows[0];
+          const cell = (rPick && (rPick.pickCell || rPick.matCell || rPick.tr)) || document.activeElement || document.body;
+          const target = cell && cell.tagName === 'INPUT' ? cell : (cell && cell.querySelector ? (cell.querySelector('input, [tabindex]') || cell) : cell);
+          const key = dir === 'down' ? 'PageDown' : 'PageUp';
+          const kc = dir === 'down' ? 34 : 33;
+          try { if (target && target.focus) target.focus(); } catch (e) {}
+          try {
+            const ko = { key, code: key, keyCode: kc, which: kc, bubbles: true, cancelable: true };
+            target.dispatchEvent(new KeyboardEvent('keydown', ko));
+            target.dispatchEvent(new KeyboardEvent('keyup', ko));
+          } catch (e) {}
+          await delay(320);
+          await waitForSapReady(3500, 130, 'Scrolling Picking rows...');
+          return detectPickingTable();
+        };
         let tgs = findTargets(pickTbl);
+        if (!tgs.pRow && pickTbl.rows.length > 0) {
+          const origSig = pickTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+          let lastSig = origSig;
+          for (let pd = 0; pd < 6 && !tgs.pRow; pd++) {
+            const nextP = await pagePickingTable('down');
+            if (!nextP || !nextP.rows || nextP.rows.length === 0) break;
+            const nSig = nextP.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+            pickTbl = nextP;
+            tgs = findTargets(pickTbl);
+            if (nSig === lastSig) break;
+            lastSig = nSig;
+          }
+          if (!tgs.pRow) {
+            lastSig = pickTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+            for (let pu = 0; pu < 6 && !tgs.pRow; pu++) {
+              const prevP = await pagePickingTable('up');
+              if (!prevP || !prevP.rows || prevP.rows.length === 0) break;
+              const pSig = prevP.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+              pickTbl = prevP;
+              tgs = findTargets(pickTbl);
+              if (pSig === lastSig) break;
+              lastSig = pSig;
+            }
+          }
+        }
         // If a 9000.. batch split child exists, clear any stale Picked Qty on the parent row (fixes Msg 632 VL)!
         if (tgs.child && tgs.parent && !Number.isNaN(tgs.parent.pickedQty) && tgs.parent.pickedQty > 0.001) {
           setStatus('[ATP Pick] Clearing stale parent Picked Qty ' + ln.mat + ' (' + tgs.parent.pickedQty + ' -> 0)...');
@@ -9166,6 +9419,84 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     return { ok: errors.length === 0, err: errors[0] || '', errors };
   }
 
+  async function scanItemRowsViaPageDown(baseTbl, seedRows, stopEarlyFn, opts) {
+    const startTbl = baseTbl || detectItemTable();
+    if (!startTbl || !Array.isArray(startTbl.rows) || startTbl.rows.length === 0) return null;
+    const returnToTop = !(opts && opts.returnToTop === false);
+    const maxHops = Math.max(1, Math.min(10, Number((opts && opts.maxHops) || 6)));
+    const pgAcc = [];
+    const pgSeen = new Set();
+    (Array.isArray(seedRows) && seedRows.length > 0 ? seedRows : startTbl.rows).forEach((r) => mergeScannedRow(pgAcc, pgSeen, r));
+    const pickFocusAnchor = (t, useLast) => {
+      if (!t || !Array.isArray(t.rows) || t.rows.length === 0) return (t && t.headerRow) || document.activeElement || document.body;
+      const idx = useLast ? t.rows.length - 1 : 0;
+      const rPick = t.rows[idx] || t.rows[0];
+      if (rPick && rPick.qtyCell) {
+        const inp = rPick.qtyCell.tagName === 'INPUT' ? rPick.qtyCell : (rPick.qtyCell.querySelector ? rPick.qtyCell.querySelector('input, [tabindex]') : null);
+        if (inp) return inp;
+      }
+      if (rPick && rPick.matCell) {
+        const inp2 = rPick.matCell.tagName === 'INPUT' ? rPick.matCell : (rPick.matCell.querySelector ? rPick.matCell.querySelector('input, [tabindex]') : null);
+        if (inp2) return inp2;
+      }
+      return (rPick && (rPick.qtyCell || rPick.matCell || rPick.tr)) || t.headerRow || document.activeElement || document.body;
+    };
+    const fireKey = (el, key, code, keyCode) => {
+      try { if (el && el.focus) el.focus(); } catch (e) {}
+      try {
+        const kOpts = { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true };
+        el.dispatchEvent(new KeyboardEvent('keydown', kOpts));
+        el.dispatchEvent(new KeyboardEvent('keyup', kOpts));
+      } catch (e) {}
+    };
+    let curTbl = startTbl;
+    let lastSig = startTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+    let didPageDown = 0;
+    let retriedFocus = false;
+    for (let hop = 0; hop < maxHops; hop++) {
+      if (stopEarlyFn && stopEarlyFn(pgAcc, curTbl)) break;
+      const liveTarget = pickFocusAnchor(curTbl, retriedFocus);
+      fireKey(liveTarget, 'PageDown', 'PageDown', 34);
+      didPageDown += 1;
+      await delay(340);
+      await waitForSapReady(4000, 140, 'Scrolling virtual SAP rows...');
+      let pgTbl = detectItemTable();
+      if (!pgTbl || !pgTbl.rows || pgTbl.rows.length === 0) break;
+      let curSig = pgTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+      if (curSig === lastSig) {
+        await delay(280);
+        await waitForSapReady(3000, 120, 'Waiting for virtual SAP rows...');
+        const pgTbl2 = detectItemTable();
+        if (pgTbl2 && pgTbl2.rows && pgTbl2.rows.length > 0) {
+          pgTbl = pgTbl2;
+          curSig = pgTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+        }
+      }
+      curTbl = pgTbl;
+      pgTbl.rows.forEach((r) => mergeScannedRow(pgAcc, pgSeen, r));
+      if (curSig === lastSig) {
+        if (!retriedFocus && curTbl.rows.length >= 2) {
+          retriedFocus = true;
+          continue;
+        }
+        break;
+      }
+      retriedFocus = false;
+      lastSig = curSig;
+    }
+    if (didPageDown > 0 && returnToTop) {
+      for (let up = 0; up < didPageDown; up++) {
+        const topTarget = pickFocusAnchor(detectItemTable() || curTbl, false);
+        fireKey(topTarget, 'PageUp', 'PageUp', 33);
+        await delay(220);
+      }
+      await waitForSapReady(3000, 120);
+      const backTbl = detectItemTable();
+      if (backTbl && backTbl.rows && backTbl.rows.length > 0) curTbl = backTbl;
+    }
+    return { tbl: curTbl, rows: pgAcc, didPageDown };
+  }
+
   async function runStep2FillSkus(overridePlan, overridePolicy) {
     const job = getActiveJob();
     if (!job) return { ok: false, verified: false, msg: 'No active SO in queue.', blockingErrors: ['Queue empty'] };
@@ -9230,6 +9561,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
       return {
         ok: false,
         verified: false,
+        tableNotSettled: true,
         msg: 'STOPPED (Safe Guard): SAP table headers fully load nahi hue — galat delete/split se bachne ke liye ruka gaya. Dubara "2. Match & Prep" dabayein.',
         blockingErrors: ['Table headers not settled'],
       };
@@ -9314,6 +9646,19 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
           }
         }
       }
+      // Fast virtual-scroll fallback (PageDown) whenever any demand SKU is still missing — even if an outer DOM vScroller existed (SAP WebGUI virtualizes rows past row 8)
+      if (initialKeys.some((mk) => matchSapRowsForPlan(scannedRows, mk, workPlan[mk].itm).length === 0)) {
+        const pgRes = await scanItemRowsViaPageDown(
+          tbl,
+          scannedRows,
+          (rowsSoFar) => initialKeys.every((mk) => matchSapRowsForPlan(rowsSoFar, mk, workPlan[mk].itm).length > 0),
+          { returnToTop: true, maxHops: 8 }
+        );
+        if (pgRes) {
+          scannedRows = pgRes.rows;
+          if (pgRes.tbl && pgRes.tbl.rows && pgRes.tbl.rows.length > 0) tbl = pgRes.tbl;
+        }
+      }
       // Double-check open order identity AFTER All items load — if a completely different SO/party is open, report WRONG ORDER instead of MISSING SKU!
       const openIdRe = detectOpenOrderIdentity();
       const idCheckRe = checkOpenOrderMatchesJob(openIdRe, job);
@@ -9337,6 +9682,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     const varianceLines = [];
     let planAdjusted = false;
     let skippedMissingCount = 0;
+    const autoDroppedMissingKeys = [];
 
     // 1. Check live SAP ATP availability against Demand under the active policy ('take_atp' | 'skip_short' | 'strict')
     for (let i = 0; i < initialKeys.length; i++) {
@@ -9351,6 +9697,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
           report.push({ mat: plan.mat, qty: wantQty, state: 'MISSING ON SAP!' });
         } else {
           workPlan[mk].checked = false;
+          autoDroppedMissingKeys.push(mk);
           planAdjusted = true;
           skippedMissingCount += 1;
           varianceLines.push({
@@ -9525,10 +9872,12 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
       }
     }
     let deletedCount = 0;
-    const maxDelPasses = vScroller ? 8 : (isMultiObdSplit ? 6 : 4);
+    const hasOver8Lines = activeKeys.length > 7 || (Array.isArray(scannedRows) && scannedRows.length > 8);
+    const maxDelPasses = (vScroller || isMultiObdSplit || hasOver8Lines) ? 8 : 4;
+    const sharedRowOpts = isSharedSo ? { sharedSo: true, allScannedRows: scannedRows } : { sharedSo: false };
     for (let pass = 0; pass < maxDelPasses; pass++) {
       let curTbl = detectItemTable() || tbl;
-      let extraRows = curTbl.rows.filter((r) => isRowExtraForActivePlan(r, curTbl.rows, workPlan, activeKeys, { sharedSo: isSharedSo }));
+      let extraRows = curTbl.rows.filter((r) => isRowExtraForActivePlan(r, curTbl.rows, workPlan, activeKeys, sharedRowOpts));
       if (extraRows.length === 0 && vScroller) {
         const curScroll = findVerticalItemScroller(curTbl);
         if (curScroll) {
@@ -9539,25 +9888,80 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
             try { curScroll.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
             await delay(220);
             const t2 = detectItemTable();
-            if (t2 && t2.rows.some((r) => isRowExtraForActivePlan(r, t2.rows, workPlan, activeKeys, { sharedSo: isSharedSo }))) {
+            if (t2 && t2.rows.some((r) => isRowExtraForActivePlan(r, t2.rows, workPlan, activeKeys, sharedRowOpts))) {
               curTbl = t2;
-              extraRows = t2.rows.filter((r) => isRowExtraForActivePlan(r, t2.rows, workPlan, activeKeys, { sharedSo: isSharedSo }));
+              extraRows = t2.rows.filter((r) => isRowExtraForActivePlan(r, t2.rows, workPlan, activeKeys, sharedRowOpts));
               break;
             }
           }
         }
       }
+      if (extraRows.length === 0 && (isMultiObdSplit || hasOver8Lines || curTbl.rows.length >= 7 || (Array.isArray(scannedRows) && scannedRows.some((r) => isRowExtraForActivePlan(r, scannedRows, workPlan, activeKeys, sharedRowOpts))))) {
+        // Virtual 8-row SAP Overview fallback: check rows past row 8 via PageDown even if an outer DOM vScroller existed!
+        let foundExtraOnPg = false;
+        const pgDel = await scanItemRowsViaPageDown(
+          curTbl,
+          curTbl.rows,
+          (_acc, pgT) => {
+            if (pgT && pgT.rows && pgT.rows.some((r) => isRowExtraForActivePlan(r, pgT.rows, workPlan, activeKeys, sharedRowOpts))) {
+              foundExtraOnPg = true;
+              return true;
+            }
+            return false;
+          },
+          { returnToTop: false, maxHops: 8 }
+        );
+        if (foundExtraOnPg && pgDel && pgDel.tbl) {
+          curTbl = pgDel.tbl;
+          extraRows = curTbl.rows.filter((r) => isRowExtraForActivePlan(r, curTbl.rows, workPlan, activeKeys, sharedRowOpts));
+        } else if (pgDel && pgDel.didPageDown > 0) {
+          for (let up = 0; up < pgDel.didPageDown; up++) {
+            const tUp = detectItemTable() || curTbl;
+            const r0 = tUp && tUp.rows && tUp.rows[0];
+            const topT = (r0 && (r0.qtyCell || r0.matCell || r0.tr)) || document.activeElement || document.body;
+            const topFocus = topT && topT.tagName === 'INPUT' ? topT : (topT && topT.querySelector ? (topT.querySelector('input, [tabindex]') || topT) : topT);
+            try { if (topFocus && topFocus.focus) topFocus.focus(); } catch (e) {}
+            try {
+              const puOpts = { key: 'PageUp', code: 'PageUp', keyCode: 33, which: 33, bubbles: true, cancelable: true };
+              topFocus.dispatchEvent(new KeyboardEvent('keydown', puOpts));
+              topFocus.dispatchEvent(new KeyboardEvent('keyup', puOpts));
+            } catch (e) {}
+            await delay(200);
+          }
+          await waitForSapReady(2500, 110);
+          curTbl = detectItemTable() || curTbl;
+        }
+      }
       if (extraRows.length === 0) { tbl = curTbl; break; }
+      // Safety Guard: NEVER delete a SAP row that matches a Demand SKU previously auto-dropped as missing/scrolled!
+      if (autoDroppedMissingKeys.length > 0) {
+        const hitHiddenDemand = extraRows.find((r) => autoDroppedMissingKeys.some((dk) => isMatMatch(dk, r.matNorm)));
+        if (hitHiddenDemand) {
+          lastLineReport = report;
+          return {
+            ok: false,
+            verified: false,
+            sharedSoSafeStop: Boolean(isSharedSo),
+            hiddenDemandSafeStop: true,
+            msg: '⛔ SAFETY STOP: Demand SKU ' + hitHiddenDemand.mat + ' scroll/view ke baad SAP par mila — galat line delete se bachne ke liye ruka gaya! Dubara "2. Match & Prep" dabayein.',
+            blockingErrors: ['Refused deleting hidden demand SKU: ' + hitHiddenDemand.mat],
+            report,
+          };
+        }
+      }
       if (isSharedSo && extraRows.length >= curTbl.rows.length) {
-        lastLineReport = report;
-        return {
-          ok: false,
-          verified: false,
-          sharedSoSafeStop: true,
-          msg: 'Shared SO (' + job.order.salesOrder + ') par sabhi visible lines delete hone wali thi — safety ke liye bot roka gaya. Item No aur party verify karein.',
-          blockingErrors: ['Refused deleting all rows on shared SO'],
-          report,
-        };
+        const hasActiveInFullScan = Array.isArray(scannedRows) && scannedRows.some((r) => !isRowExtraForActivePlan(r, scannedRows, workPlan, activeKeys, sharedRowOpts));
+        if (!hasActiveInFullScan) {
+          lastLineReport = report;
+          return {
+            ok: false,
+            verified: false,
+            sharedSoSafeStop: true,
+            msg: 'Shared SO (' + job.order.salesOrder + ') par sabhi visible lines delete hone wali thi — safety ke liye bot roka gaya. Item No aur party verify karein.',
+            blockingErrors: ['Refused deleting all rows on shared SO'],
+            report,
+          };
+        }
       }
 
       setStatus('[Auto] Deleting ' + extraRows.length + ' extra/short SKU line(s)...');
@@ -9566,7 +9970,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
       for (let i = 0; i < curTbl.rows.length; i++) {
         const rr = curTbl.rows[i];
         if (!rr.chkEl) continue;
-        const shouldDel = isRowExtraForActivePlan(rr, curTbl.rows, workPlan, activeKeys, { sharedSo: isSharedSo });
+        const shouldDel = isRowExtraForActivePlan(rr, curTbl.rows, workPlan, activeKeys, sharedRowOpts);
         const okChk = await setRowChecked(rr, shouldDel);
         if (shouldDel && okChk) checkedAny = true;
       }
@@ -9594,6 +9998,17 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
 
       if (waitRes.shrunk && waitRes.tbl) {
         const removed = beforeCount - waitRes.tbl.rows.length;
+        if (removed > extraRows.length) {
+          lastLineReport = report;
+          return {
+            ok: false,
+            verified: false,
+            sharedSoSafeStop: Boolean(isSharedSo),
+            msg: '⛔ SAFETY STOP: Bot ne ' + extraRows.length + ' extra line delete ki thi, lekin SAP ne ' + removed + ' line delete kar di — galat OBD block kiya!',
+            blockingErrors: ['Over-deleted rows: expected ' + extraRows.length + ', removed ' + removed],
+            report,
+          };
+        }
         deletedCount += removed;
         extraRows.forEach((r) => {
           const stillThere = waitRes.tbl.rows.some((x) => isMatMatch(r.matNorm, x.matNorm) && (!r.itm || !x.itm || normItmNum(x.itm) === normItmNum(r.itm)));
@@ -9602,6 +10017,17 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
           }
         });
         tbl = waitRes.tbl;
+        await waitForSapReady(2500, 100);
+        if (!detectItemTable()) {
+          const tBack = document.activeElement || document.body;
+          try {
+            const puOpts = { key: 'PageUp', code: 'PageUp', keyCode: 33, which: 33, bubbles: true, cancelable: true };
+            tBack.dispatchEvent(new KeyboardEvent('keydown', puOpts));
+            tBack.dispatchEvent(new KeyboardEvent('keyup', puOpts));
+          } catch (e) {}
+          await delay(220);
+          await waitForSapReady(2500, 100);
+        }
       } else {
         await delay(300);
       }
@@ -9617,6 +10043,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
       return {
         ok: false,
         verified: false,
+        sharedSoSafeStop: Boolean(isSharedSo),
         msg: 'STOPPED! Unmatched SKU delete failed (' + names + '). Click "Pick Del" once & select the minus (-) icon.',
         blockingErrors,
         report,
@@ -9704,10 +10131,30 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     let finalRows = finalTblRaw.rows;
     const finalScroller = findVerticalItemScroller(finalTblRaw);
     if (finalScroller) {
-      const scFinal = await scanAllItemRowsAcrossScroll(finalScroller, (rowsSoFar) =>
-        activeKeys.every((mk) => matchSapRowsForPlan(rowsSoFar, mk, workPlan[mk].itm).length > 0)
+      // On multi-OBD splits or 8+ line orders, scan ALL rows (do not stop early) so leftovers past row 8 are caught too!
+      const scFinal = await scanAllItemRowsAcrossScroll(
+        finalScroller,
+        (isMultiObdSplit || activeKeys.length > 7)
+          ? null
+          : (rowsSoFar) => activeKeys.every((mk) => matchSapRowsForPlan(rowsSoFar, mk, workPlan[mk].itm).length > 0)
       );
       if (scFinal) finalRows = scFinal.rows;
+    }
+    if (
+      activeKeys.some((mk) => matchSapRowsForPlan(finalRows, mk, workPlan[mk].itm).length === 0) ||
+      ((isMultiObdSplit || activeKeys.length > 7 || hasOver8Lines) && finalRows.length >= 7) ||
+      (!finalScroller && ((isMultiObdSplit && activeKeys.length > 7) || (finalRows.length >= 7 && activeKeys.length > 7)))
+    ) {
+      // Virtual 8-row SAP Overview fallback: verify ALL 9+ lines (and confirm zero extra leftovers) across PageDown!
+      const pgFinal = await scanItemRowsViaPageDown(
+        finalTblRaw,
+        finalRows,
+        (isMultiObdSplit || activeKeys.length > 7 || hasOver8Lines)
+          ? null
+          : (rowsSoFar) => activeKeys.every((mk) => matchSapRowsForPlan(rowsSoFar, mk, workPlan[mk].itm).length > 0),
+        { returnToTop: true, maxHops: 8 }
+      );
+      if (pgFinal && pgFinal.rows) finalRows = pgFinal.rows;
     }
 
     const leftovers = finalRows.filter((r) => isRowExtraForActivePlan(r, finalRows, workPlan, activeKeys));
@@ -9807,9 +10254,36 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     return { ok: true, msg: 'Vehicle Out verified: ' + wantVeh, vehicleNo: wantVeh };
   }
 
+  function fillDriverContactOutOptional() {
+    try {
+      const job = getActiveJob();
+      const rawMob = (job && job.truck && job.truck.driverMobile) ? String(job.truck.driverMobile) : '';
+      const cleanMob = rawMob.replace(/[^\\d+]/g, '').trim();
+      if (!cleanMob || cleanMob.replace(/\\D/g, '').length < 6) {
+        return { ok: true, skipped: true };
+      }
+      const mobEl = findDriverContactOutField();
+      if (!mobEl || isDriverContactCandidateInvalid(mobEl)) {
+        return { ok: true, skipped: true };
+      }
+      const curVal = String(mobEl.value || '').replace(/[^\\d+]/g, '').trim();
+      if (curVal === cleanMob) {
+        return { ok: true, alreadySet: true, driverMobile: cleanMob };
+      }
+      flashEl(mobEl, '#0284c7');
+      setSapInputValue(mobEl, cleanMob, false);
+      return { ok: true, filled: true, driverMobile: cleanMob };
+    } catch (e) {
+      return { ok: true, skipped: true };
+    }
+  }
+
   function runStep3HeaderVehicleOnly() {
     const direct = fillVehicleOutNow();
-    if (direct.ok) return direct;
+    if (direct.ok) {
+      fillDriverContactOutOptional();
+      return direct;
+    }
     const ct = findCustomTab();
     if (ct) {
       sapClick(ct);
@@ -9845,6 +10319,12 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     if (!job) return '';
     const arNow = currentState.autoRun || {};
     const saveClickFresh = localSaveClickedAt > 0 && (Date.now() - localSaveClickedAt) < 90000;
+    if (!saveClickFresh && Date.now() < manualStopGuardUntil) {
+      return '';
+    }
+    if (!arNow.running && !saveClickFresh && !readyForNewObdCapture) {
+      return '';
+    }
     const phaseAllowsObdCapture = !arNow.running || arNow.phase === 'WAIT_BACK' || arNow.phase === 'WAIT_PGI_ACK' || arNow.phase === 'WAIT_PAUSE_PGI' || saveClickFresh;
     // STRICT SYNC LOCK: NEVER capture/mark an OBD while Auto-Run is still on INIT, WAIT_OVW, AT_OVW, WAIT_VERIFY, WAIT_HDR, or AT_HDR!
     if (!phaseAllowsObdCapture) {
@@ -9882,7 +10362,11 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
           continue;
         }
         const prevLogs = Array.isArray(currentState.log) ? currentState.log : [];
-        const dupLogOther = prevLogs.some((l) => l && String(l.obdNo || '').toUpperCase() === obd && (normSoKeyClient(l.salesOrder) !== normSoKeyClient(activeSoUpper) || (splitTag && String(l.splitTag || '') !== splitTag)));
+        const dupLogOther = prevLogs.some((l) => l && String(l.obdNo || '').toUpperCase() === obd && (
+          normSoKeyClient(l.salesOrder) !== normSoKeyClient(activeSoUpper) ||
+          (splitTag && String(l.splitTag || '') !== splitTag) ||
+          (job.order.drCode && l.drCode && normPartyCode(l.drCode) !== normPartyCode(job.order.drCode))
+        ));
         if (dupLogOther) continue;
 
         capturedObdsSeen[obd] = { jobKey: curJobKey, ts: Date.now() };
@@ -9894,6 +10378,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
             salesOrder: activeSoUpper,
             jobKey: curJobKey,
             splitTag,
+            fromSaveClick: Boolean(saveClickFresh),
           });
         } catch (e) {}
         const obdMats = Array.isArray(job.order.lines)
@@ -10029,6 +10514,13 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     manualStopGuardUntil = Date.now() + 8000;
     awaitingCleanInitScreen = false;
     lastVerifiedVehJobKey = '';
+    readyForNewObdCapture = false;
+    localSaveClickedAt = 0;
+    step2AutoRetryMap = {};
+    latestScreen.savedObd = '';
+    latestScreen.savedJobKey = '';
+    latestScreen.savedBannerTs = 0;
+    try { send({ type: 'RELAY_TO_FRAMES', payload: { action: 'RESET_OBD_CAPTURE_LOCK' } }); } catch (e) {}
     if (autoNudgeTimer) { clearTimeout(autoNudgeTimer); autoNudgeTimer = null; }
     if (autoLoopTimer) { clearInterval(autoLoopTimer); autoLoopTimer = null; }
     autoBusy = false;
@@ -10236,6 +10728,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     punchedJobsThisRun = {};
     readyForNewObdCapture = false;
     localSaveClickedAt = 0;
+    step2AutoRetryMap = {};
     enqueueCooldownUntil = 0;
     latestScreen.savedBannerTs = 0;
     latestScreen.savedObd = '';
@@ -10563,7 +11056,8 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     let age = Date.now() - (ar.ts || 0);
     const curJobKey = getJobKey(job);
     const isSplitActive = Boolean(job.order && Number(job.order.splitTotal || 1) > 1);
-    const canAutoSkip = currentState.skipOnError !== false && !isSplitActive;
+    const isSharedActive = isSharedSoInQueue(job);
+    const canAutoSkip = currentState.skipOnError !== false && !isSplitActive && !isSharedActive;
     const saveObdMode = Boolean(currentState.saveObdOnly);
     const mainFrameFresh = Date.now() - (latestScreen.mainTs || 0) < 3200;
     const topBusy = isSapBusy() || (mainFrameFresh
@@ -10665,7 +11159,11 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
           const nextScopedDone = findNextScopedSlot(job.ti, job.oi, initScopedDemandIds, initScopedOrderKeys, true)
             || findNextScopedSlot(0, -1, initScopedDemandIds, initScopedOrderKeys, true);
           if (!nextScopedDone) {
-            stopAutoRun('DONE! Selected demand / order(s) already have OBDs.');
+            const skippedListNow = Array.isArray(currentState.skippedLog) ? currentState.skippedLog : [];
+            const isInSkip = skippedListNow.some((sk) => isSkipEntryForJob(sk, job.truck && job.truck.demandId, job.order.salesOrder, job.order.drCode, job.order.jobId));
+            stopAutoRun(isInSkip
+              ? 'DONE-LOCK: SO ' + job.order.salesOrder + ' pehle se DONE mark hai (double OBD block). Force dubara run karne ke liye "Ignore Done" OFF karein.'
+              : 'DONE! Selected demand / order(s) already have OBDs.');
             return;
           }
           setStatus('IGNORED SO ' + job.order.salesOrder + ' (Already punched) -> Next Selected...');
@@ -11217,10 +11715,13 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
       currentState.hudStyle = Object.assign({}, currentState.hudStyle || {}, { collapsed: next });
       send({ type: 'SET_HUD_STYLE', style: currentState.hudStyle });
       applyHudStyle(currentState.hudStyle);
+    } else if (cmd === 'SYNC_APP') {
+      setStatus('SAP Sync (Alt+S): GaadiDispatch queue pull ho raha hai...');
+      void tryAutoPullQueue(true);
     }
   }
 
-  /* ---- KEYBOARD SHORTCUTS (Edge & Chrome): Alt+Shift+B HUD · Alt+P Run/Pause · Alt+N Next/Skip · Alt+M Mini · Esc Stop ---- */
+  /* ---- KEYBOARD SHORTCUTS (Edge & Chrome): Alt+Shift+B HUD · Alt+P Run/Pause · Alt+S Sync · Alt+N Next/Skip · Alt+M Mini · Esc Stop ---- */
   document.addEventListener('keydown', (e) => {
     if (e.altKey && e.shiftKey && (e.key === 'B' || e.key === 'b' || e.code === 'KeyB')) {
       e.preventDefault();
@@ -11236,6 +11737,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
       if (k === 'p' || c === 'KeyP') hk = 'RUN_PAUSE';
       else if (k === 'n' || c === 'KeyN') hk = 'NEXT_SKIP';
       else if (k === 'm' || c === 'KeyM') hk = 'MINI_TOGGLE';
+      else if (k === 's' || c === 'KeyS') hk = 'SYNC_APP';
       if (hk) {
         if (IS_TOP) {
           if (currentState.hudOpen || (currentState.autoRun && currentState.autoRun.running)) {
@@ -11445,6 +11947,9 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
       if (arNowObd.running && arNowObd.phase !== 'WAIT_BACK' && arNowObd.phase !== 'WAIT_PGI_ACK' && arNowObd.phase !== 'WAIT_PAUSE_PGI') {
         return;
       }
+      if (!arNowObd.running && !d.fromSaveClick && !readyForNewObdCapture && !(localSaveClickedAt > 0 && (Date.now() - localSaveClickedAt) < 90000)) {
+        return;
+      }
       if (d.obd) {
         lastCapturedObd = String(d.obd).trim().toUpperCase();
         lastVerifiedVehJobKey = '';
@@ -11501,17 +12006,24 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
       if (d.fatalPopup) {
         const aj = getActiveJob();
         const isSplitFatal = Boolean(aj && aj.order && Number(aj.order.splitTotal || 1) > 1);
-        if (currentState.autoRun && currentState.autoRun.running && currentState.skipOnError !== false && !isSplitFatal) {
+        const isSharedFatal = isSharedSoInQueue(aj);
+        if (currentState.autoRun && currentState.autoRun.running && currentState.skipOnError !== false && !isSplitFatal && !isSharedFatal) {
           skipCurrentOrderAndContinue('SAP Block: ' + d.fatalPopup, true);
           return;
         }
-        stopAutoRun((isSplitFatal ? '⛔ MULTI-OBD SAFE STOP: ' : 'SAP Block: ') + d.fatalPopup);
+        stopAutoRun((isSplitFatal ? '⛔ MULTI-OBD SAFE STOP: ' : (isSharedFatal ? '⛔ 03 RETAIL SAFE STOP (No Skip / No Exit): ' : 'SAP Block: ')) + d.fatalPopup);
         syncHud();
         return;
+      }
+      if (d.fromAction === 'RUN_PGI' && d.ok) {
+        localSaveClickedAt = Date.now();
+        readyForNewObdCapture = true;
       }
       if (d.fromAction === 'RUN_FILL_VEH_AND_PGI') {
         const aj = getActiveJob();
         if (d.pgiClicked && aj) {
+          localSaveClickedAt = Date.now();
+          readyForNewObdCapture = true;
           const jkNow = getJobKey(aj);
           const nowTs = Date.now();
           pgiLock = { jobKey: jkNow, clicked: true, clickedAt: nowTs, stableInitCount: 0, obdNo: '' };
@@ -11545,6 +12057,11 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
   async function handleFrameAction(action, d) {
     const reqId = d && d.reqId ? d.reqId : '';
     if (action !== 'QUERY_SCREEN' && isForbiddenVa02Page()) {
+      return;
+    }
+    if (action === 'RESET_OBD_CAPTURE_LOCK') {
+      readyForNewObdCapture = false;
+      localSaveClickedAt = 0;
       return;
     }
     if (action === 'NAV_BACK_TO_INIT') {
@@ -11600,6 +12117,9 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     if (action === 'RUN_STEP_1' || action === 'RUN_STEP_2') {
       localSaveClickedAt = 0;
     }
+    if (action === 'RUN_STEP_2') {
+      readyForNewObdCapture = false;
+    }
     if (action === 'RUN_STEP_1' || action === 'RUN_FILL_VEH_AND_PGI' || action === 'RUN_PGI') {
       readyForNewObdCapture = true;
     }
@@ -11619,9 +12139,9 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
       postToTop('ACTION_ACK', { reqId });
       const r = await runStep2FillSkus(d.plan || null, d.stockPolicy || null);
       if (d.fromAuto) {
-        postToTop('STEP2_VERIFIED', { reqId, verified: Boolean(r.verified), hasStockShortage: Boolean(r.hasStockShortage), wrongOpenOrder: Boolean(r.wrongOpenOrder), msg: r.msg, report: r.report, varianceLines: r.varianceLines || [], updatedPlan: r.updatedPlan, soKey: r.soKey });
+        postToTop('STEP2_VERIFIED', { reqId, verified: Boolean(r.verified), hasStockShortage: Boolean(r.hasStockShortage), wrongOpenOrder: Boolean(r.wrongOpenOrder), sharedSoSafeStop: Boolean(r.sharedSoSafeStop), alreadyDoneLocked: Boolean(r.alreadyDoneLocked), tableNotSettled: Boolean(r.tableNotSettled), msg: r.msg, report: r.report, varianceLines: r.varianceLines || [], updatedPlan: r.updatedPlan, soKey: r.soKey });
       } else {
-        postToTop('RESULT', { reqId, fromAction: action, ok: Boolean(r.ok), hasStockShortage: Boolean(r.hasStockShortage), wrongOpenOrder: Boolean(r.wrongOpenOrder), msg: r.msg, report: r.report, varianceLines: r.varianceLines || [], updatedPlan: r.updatedPlan, soKey: r.soKey });
+        postToTop('RESULT', { reqId, fromAction: action, ok: Boolean(r.ok), hasStockShortage: Boolean(r.hasStockShortage), wrongOpenOrder: Boolean(r.wrongOpenOrder), sharedSoSafeStop: Boolean(r.sharedSoSafeStop), alreadyDoneLocked: Boolean(r.alreadyDoneLocked), tableNotSettled: Boolean(r.tableNotSettled), msg: r.msg, report: r.report, varianceLines: r.varianceLines || [], updatedPlan: r.updatedPlan, soKey: r.soKey });
       }
       return;
     }
@@ -11647,6 +12167,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
       if (!findVehicleOutField()) return;
       postToTop('ACTION_ACK', { reqId });
       const saveOnlyMode = Boolean((d && d.saveObdOnly !== undefined) ? d.saveObdOnly : currentState.saveObdOnly);
+      fillDriverContactOutOptional();
       const v = fillVehicleOutNow(false);
       if (v.ok) {
         const wantVeh = String(v.vehicleNo || '').replace(/\\s+/g, '').trim().toUpperCase();
@@ -11687,7 +12208,9 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
       if (!findVehicleOutField()) return;
       postToTop('ACTION_ACK', { reqId });
       const saveOnlyMode = Boolean((d && d.saveObdOnly !== undefined) ? d.saveObdOnly : currentState.saveObdOnly);
-      const v = fillVehicleOutNow(false);
+      // Commit Vehicle Out via Enter immediately so SAP WebGUI LightSpeed saves it server-side BEFORE PGI/Save click!
+      fillDriverContactOutOptional();
+      const v = fillVehicleOutNow(true);
       if (v.ok) {
         const wantVeh = String(v.vehicleNo || '').replace(/\\s+/g, '').trim().toUpperCase();
         await delay(saveOnlyMode ? 220 : 140);
@@ -11755,9 +12278,10 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
       }
       let vfCheck = findVehicleOutField();
       if (vfCheck) {
+        fillDriverContactOutOptional();
         let gotVeh = String(vfCheck.value || '').replace(/\\s+/g, '').trim().toUpperCase();
         if (gotVeh !== wantVeh) {
-          const fv = fillVehicleOutNow(false);
+          const fv = fillVehicleOutNow(true);
           if (!fv.ok) {
             postToTop('RESULT', { reqId, fromAction: action, ok: false, msg: fv.msg });
             return;
@@ -11799,6 +12323,9 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     if (d.verified) {
       lastStopWasStock = false;
       const job = getActiveJob();
+      if (job) {
+        delete step2AutoRetryMap[getJobKey(job)];
+      }
       const vLines = Array.isArray(d.varianceLines) ? d.varianceLines : [];
       if (job) {
         const effPlan = d.updatedPlan || lineSelections[getJobKey(job)] || ensureLineSelectionsForJob(job);
@@ -11823,6 +12350,18 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     } else {
       lastStopWasStock = Boolean(d.hasStockShortage) || /MISSING SKU|ZERO STOCK|SHORT QTY/i.test(String(d.msg || ''));
       const activeJ = getActiveJob();
+      const activeJk = getJobKey(activeJ);
+      if (activeJ && d.tableNotSettled && currentState.autoRun && currentState.autoRun.running && currentState.autoRun.phase === 'WAIT_VERIFY') {
+        const tried = Number(step2AutoRetryMap[activeJk] || 0);
+        if (tried < 2) {
+          step2AutoRetryMap[activeJk] = tried + 1;
+          setStatus('[SAP Wait] Table headers settle ho rahe hain — auto retry (' + (tried + 1) + '/2)...');
+          saveAutoRun(true, 'AT_OVW');
+          nudgeAutoTick(1200);
+          syncHud();
+          return;
+        }
+      }
       const isSplitJob = Boolean(activeJ && activeJ.order && Number(activeJ.order.splitTotal || 1) > 1);
       if (d.hasStockShortage && !d.wrongOpenOrder && activeJ && (currentState.stockPolicy === 'take_atp' || currentState.stockPolicy === 'skip_short')) {
         const zeroLines = [];
@@ -11875,11 +12414,14 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
           send({ type: 'RECORD_SKU_PUNCH', lines: zeroLines, obdNo: '' });
         }
       }
-      const canSkipVerifiedErr = currentState.skipOnError !== false && !isSplitJob && !d.sharedSoSafeStop;
+      const isSharedJob = isSharedSoInQueue(activeJ);
+      const canSkipVerifiedErr = currentState.skipOnError !== false && !isSplitJob && !isSharedJob && !d.sharedSoSafeStop && !d.hiddenDemandSafeStop;
       if (d.wrongOpenOrder) {
         stopAutoRun('⏸ ' + (d.msg || 'Wrong Sales Order open on SAP! Open VL01N Initial screen.'));
-      } else if (d.sharedSoSafeStop) {
+      } else if (d.sharedSoSafeStop || isSharedJob) {
         stopAutoRun('⛔ 03 RETAIL SAFE STOP (No Delete / No Skip): ' + (d.msg || 'Shared SO safety stop.'));
+      } else if (d.hiddenDemandSafeStop) {
+        stopAutoRun(d.msg || '⛔ SAFETY STOP: Hidden demand SKU found after scroll — paused safely!');
       } else if (d.alreadyDoneLocked && currentState.autoRun && currentState.autoRun.running && canSkipVerifiedErr) {
         skipCurrentOrderAndContinue(d.msg || 'All lines already have OBDs (Done-Line Lock)', true);
       } else if (currentState.autoRun && currentState.autoRun.running && canSkipVerifiedErr) {
@@ -11936,10 +12478,11 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
         if (action === 'RUN_STEP_2' && extra && extra.fromAuto) {
           const aj2 = getActiveJob();
           const isSplitMiss = Boolean(aj2 && aj2.order && Number(aj2.order.splitTotal || 1) > 1);
-          if (currentState.autoRun && currentState.autoRun.running && currentState.skipOnError !== false && !isSplitMiss) {
+          const isSharedMiss = isSharedSoInQueue(aj2);
+          if (currentState.autoRun && currentState.autoRun.running && currentState.skipOnError !== false && !isSplitMiss && !isSharedMiss) {
             skipCurrentOrderAndContinue(msgMap[action], true);
           } else {
-            stopAutoRun((isSplitMiss ? '⛔ MULTI-OBD SAFE STOP (No Skip): ' : '') + msgMap[action]);
+            stopAutoRun((isSplitMiss ? '⛔ MULTI-OBD SAFE STOP (No Skip): ' : (isSharedMiss ? '⛔ 03 RETAIL SAFE STOP (No Skip): ' : '')) + msgMap[action]);
           }
         } else {
           setStatus(msgMap[action] || 'Field not found on SAP screen.');
@@ -12200,7 +12743,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     hudEl.setAttribute('data-gd-vl01n-hud', '1');
 
     const hdr = el('div', 'background:#0f172a;color:#f8fafc;padding:6px 8px;display:flex;align-items:center;justify-content:space-between;gap:4px;cursor:move;user-select:none;flex-shrink:0;border-bottom:1px solid #1e293b;');
-    hdr.appendChild(el('span', 'font-weight:700;font-size:11px;letter-spacing:0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:Consolas,Segoe UI,monospace;', 'GD · VL01N v8.8'));
+    hdr.appendChild(el('span', 'font-weight:700;font-size:11px;letter-spacing:0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:Consolas,Segoe UI,monospace;', 'GD · VL01N v8.15'));
     const hdrRight = el('div', 'display:flex;align-items:center;gap:3px;flex-shrink:0;');
     const hdrStopBtn = el('button', 'background:#dc2626;color:#fff;border:1px solid #ef4444;border-radius:3px;padding:2px 6px;cursor:pointer;font-size:9.5px;font-weight:800;line-height:1.15;white-space:nowrap;', '■ STOP');
     hdrStopBtn.type = 'button';
@@ -12289,7 +12832,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     });
     qSyncBtn.style.padding = '3px 3px';
     qSyncBtn.style.fontSize = '9.5px';
-    qSyncBtn.title = 'App se fresh Demand/Queue Sync karein';
+    qSyncBtn.title = 'App se fresh Demand/Queue Sync karein (Alt+S)';
     const qStockBtn = makeBtn('Stock', '#334155', '#fff', () => {
       send({ type: 'OPEN_APP_VIEW', view: 'fg_pipeline' }, (res) => {
         if (!res || !res.ok) setStatus('GaadiDispatch tab open nahi mila — pehle app tab kholein.');
@@ -13252,7 +13795,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     contentWrap.appendChild(calToggleBtn);
 
     const calBar = el('div', 'display:flex;flex-wrap:wrap;gap:3px;border-top:1px solid #e2e8f0;padding-top:5px;');
-    calBar.appendChild(el('span', 'width:100%;font-size:9.5px;font-weight:700;color:#64748b;', '1-Time Field Pick (Alt+Shift+B Toggle · Esc Stop):'));
+    calBar.appendChild(el('span', 'width:100%;font-size:9.5px;font-weight:700;color:#64748b;', '1-Time Field Pick (Alt+Shift+B Toggle · Alt+S Sync · Esc Stop):'));
     calBar.appendChild(makeBtn('Pick SO', '#fff', '#334155', () => dispatchAction('START_PICK', { fieldKey: 'soField', label: 'Order:* Input' })));
     calBar.appendChild(makeBtn('Pick Del', '#fff', '#991b1b', () => dispatchAction('START_PICK', { fieldKey: 'deleteBtn', label: 'Delete Item (-) Icon' })));
     calBar.appendChild(makeBtn('Pick Batch', '#fff', '#334155', () => dispatchAction('START_PICK', { fieldKey: 'batchBtn', label: 'Batch Split Button' })));
@@ -13260,6 +13803,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     calBar.appendChild(makeBtn('Pick Hdr', '#fff', '#334155', () => dispatchAction('START_PICK', { fieldKey: 'headerBtn', label: 'Header Hat Icon' })));
     calBar.appendChild(makeBtn('Pick Cust', '#fff', '#334155', () => dispatchAction('START_PICK', { fieldKey: 'customTab', label: 'Custom Tab' })));
     calBar.appendChild(makeBtn('Pick Veh', '#fff', '#334155', () => dispatchAction('START_PICK', { fieldKey: 'vehicleField', label: 'Vehicle No Out Field' })));
+    calBar.appendChild(makeBtn('Pick Mob', '#fff', '#0369a1', () => dispatchAction('START_PICK', { fieldKey: 'driverContactField', label: 'Driver Contact No Out Field' })));
     calBar.appendChild(makeBtn('Pick PGI', '#fff', '#334155', () => dispatchAction('START_PICK', { fieldKey: 'pgiBtn', label: 'Post Goods Issue Button' })));
     calBar.appendChild(makeBtn('Pick Save', '#fff', '#065f46', () => dispatchAction('START_PICK', { fieldKey: 'saveBtn', label: 'SAP Bottom Save Button' })));
     const importCalInp = document.createElement('input');
@@ -13291,7 +13835,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     calBar.appendChild(makeBtn('Export Pick', '#f1f5f9', '#0f172a', () => {
       const payload = {
         app: 'GD-VL01N-BOT',
-        version: '8.8.0',
+        version: '8.15.0',
         exportedAt: new Date().toISOString(),
         calibration: currentState.calibration || {},
         stockPolicy: currentState.stockPolicy || 'take_atp',
@@ -13396,6 +13940,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
     });
     pendSyncAppBtn.style.padding = '2px 6px';
     pendSyncAppBtn.style.fontSize = '9px';
+    pendSyncAppBtn.title = 'App se fresh Pending Orders Sync karein (Alt+S)';
     pendTopBar.appendChild(pendSummaryLbl);
     pendTopBar.appendChild(pendSyncAppBtn);
     pendingTabPane.appendChild(pendTopBar);
@@ -15464,39 +16009,1555 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP S/4HANA Cloud Fiori VL01N Auto-Punc
 })();
 `;
 
-const EXT_README_TXT = `GAADIDISPATCH — EDGE & CHROME SAP FIORI VL01N BOT v8.8
+const EXT_README_TXT = `GAADIDISPATCH — EDGE & CHROME SAP FIORI VL01N BOT v8.15
 ======================================================
 
-WHAT'S NEW IN v8.8:
-- SKIP-EXIT POPUP FIX + v8.7 SYNC LOCK + v8.6 PARTIAL DISPATCH:
-  1) Skip Order Exit Clean: Kisi order ko Skip karte waqt "Cancel Delivery Processing [Yes] [No]" aaye to bot "Yes" dabakar safely VL01N Initial screen par wapas aayega (aur next SO turant start karega). Partial Dispatch me andar rahte waqt ab bhi "No" dabata hai.
-  2) OBD Capture & Sync Lock (v8.7): Save/PGI se pehle kabhi OBD mark nahi hoga, error messages ignore honge, aur Retry All cursor sync karke chalega.
-  3) Partial Dispatch Fix (v8.6): Batch Split real-tab check + Picking Tab [+] & Parent sync preserved.
+WHAT'S NEW IN v8.15:
+- FULL 8+ LINE (9-40+ SKU) DEMAND-BASED OBD SUPPORT:
+  1) Batch Split & Partial Line Scroll: Agar koi partial/split line row 9, 10, 12+ par ho (8 visible rows ke neeche), bot ab DOM scroll + PageDown se us page par jaakar Batch Split & Picking cleanly complete karta hai.
+  2) Picking Tab ATP Sync Scroll: Picking tab par bhi agar ATP-short line row 9+ par ho to bot PageDown/PageUp se us line ka Picked Qty sync aur verify karta hai.
+  3) Delete Loop Fix (8+ Lines): Outer DOM scroller hone par bhi extra/non-demand lines ko PageDown se dhoondh kar delete karta hai (up to 8 passes / 8 pages), aur delete ke baad blank page na bache iske liye automatically PageUp karta hai.
+  4) Strict Final Check (Single + Multi-OBD): 8+ line orders par early-stop band karke poori table PageDown se verify karta hai taaki exact demand lines hi rahein aur ek bhi extra line na chhute.
+  5) All v8.14 / v8.13 / v8.12 / v8.11 / v8.10 / v8.9 features 100% preserved.
 
 INSTALL (EK HI BAAR):
 1. ZIP extract karein -> edge://extensions (ya chrome://extensions).
-2. Developer mode ON -> purana version Remove -> "Load unpacked" -> v8.8 folder select karein.
+2. Developer mode ON -> purana version Remove -> "Load unpacked" -> v8.15 folder select karein.
 
 SHORTCUT KEYS:
   Alt + Shift + B  -> Panel Open / Close (current tab)
   Alt + P          -> Start / Pause Auto-Run (jab HUD open/running ho)
+  Alt + S          -> Sync App / Fresh Demand Queue Pull (jab HUD open/running ho)
   Alt + N          -> Next / Skip SO (jab HUD open/running ho)
   Alt + M          -> Compact Bar Collapse / Expand (jab HUD open/running ho)
   Alt + Shift + S / Esc -> Auto-Run Immediate Stop
 `;
 
-export async function downloadFioriVl01nExtensionZip(): Promise<string> {
-  const fileName = 'GaadiDispatch_Fiori_VL01N_Bot_v8_8.zip';
-  const blob = await createZipArchiveBlob([
-    { path: 'manifest.json', data: EXT_MANIFEST_JSON },
-    { path: 'background.js', data: EXT_BACKGROUND_JS },
-    { path: 'popup.html', data: EXT_POPUP_HTML },
-    { path: 'popup.css', data: EXT_POPUP_CSS },
-    { path: 'popup.js', data: EXT_POPUP_JS },
-    { path: 'content.js', data: EXT_CONTENT_JS },
-    { path: 'icon.png', data: base64ToUint8ArrayVl01n(EXT_VL01N_ICON_B64) },
-    { path: 'README_SETUP.txt', data: EXT_README_TXT },
-  ]);
+const EXT_README_V8_14 = `GAADIDISPATCH — EDGE & CHROME SAP FIORI VL01N BOT v8.14
+======================================================
+
+WHAT'S NEW IN v8.14:
+- DRIVER CONTACT NO OUT COLUMN GUARD + 9+ LINE INITIAL VIRTUAL-SCROLL FIX:
+  1) Driver Contact No Out Guard: Ab Driver Contact No Out strictly apne hi column/field me fill hoga — right-side "Actual Vehicle No Out", "Security", "Supervisor", ya "Remarks" me galti se mobile number fill hona 100% block kiya gaya hai (even if calibrated selector shifted).
+  2) 9+ Line / 8-Row Overview Initial Scan Fix: Initial scan ab outer DOM scroller hone par bhi missing demand SKUs (jaise row #90) ko PageDown + smart focus retry se verify karta hai — false "SAFETY STOP" aur hidden demand miss khatam!
+  3) Safety Stop Pause Protection: Hidden-demand SAFETY STOP par order ab silently skip nahi hota — safe pause hota hai taaki aap check kar sakein.
+  4) All v8.13 / v8.12 / v8.11 / v8.10 / v8.9 features 100% preserved.
+
+INSTALL (EK HI BAAR):
+1. ZIP extract karein -> edge://extensions (ya chrome://extensions).
+2. Developer mode ON -> purana version Remove -> "Load unpacked" -> v8.14 folder select karein.
+
+SHORTCUT KEYS:
+  Alt + Shift + B  -> Panel Open / Close (current tab)
+  Alt + P          -> Start / Pause Auto-Run (jab HUD open/running ho)
+  Alt + S          -> Sync App / Fresh Demand Queue Pull (jab HUD open/running ho)
+  Alt + N          -> Next / Skip SO (jab HUD open/running ho)
+  Alt + M          -> Compact Bar Collapse / Expand (jab HUD open/running ho)
+  Alt + Shift + S / Esc -> Auto-Run Immediate Stop
+`;
+
+const EXT_README_V8_13 = `GAADIDISPATCH — EDGE & CHROME SAP FIORI VL01N BOT v8.13
+======================================================
+
+WHAT'S NEW IN v8.13:
+- 9+ LINE / DC 10 MULTI-OBD VIRTUAL SCROLL FIX (8-ROW ITEM OVERVIEW):
+  1) Final Verification Gate Fix: Jab 8-row Item Overview table me 9+ active lines hon (e.g. 12 line DC 10 -> 1-line solo OBD + 9-line OBD), ab final strict check bhi PageDown/PageUp se sabhi 9+ rows scan aur verify karta hai — OBD 2/2 bina ruke banega!
+  2) Delete Pass Virtual Scroll: Extra / non-demand rows row 8 ke neeche hon to delete pass PageDown se unhe dhoondh kar cleanly delete karta hai.
+  3) All v8.12 / v8.11 / v8.10 / v8.9 features (Optional Driver Contact Out, Vehicle Out Enter-commit, Over-Delete Guard, DC 03 guards, Alt+S Sync, DC 10, Partial Dispatch) 100% preserved.
+
+INSTALL (EK HI BAAR):
+1. ZIP extract karein -> edge://extensions (ya chrome://extensions).
+2. Developer mode ON -> purana version Remove -> "Load unpacked" -> v8.13 folder select karein.
+
+SHORTCUT KEYS:
+  Alt + Shift + B  -> Panel Open / Close (current tab)
+  Alt + P          -> Start / Pause Auto-Run (jab HUD open/running ho)
+  Alt + S          -> Sync App / Fresh Demand Queue Pull (jab HUD open/running ho)
+  Alt + N          -> Next / Skip SO (jab HUD open/running ho)
+  Alt + M          -> Compact Bar Collapse / Expand (jab HUD open/running ho)
+  Alt + Shift + S / Esc -> Auto-Run Immediate Stop
+`;
+
+const EXT_README_V8_12 = `GAADIDISPATCH — EDGE & CHROME SAP FIORI VL01N BOT v8.12
+======================================================
+
+WHAT'S NEW IN v8.12:
+- OPTIONAL DRIVER CONTACT NO OUT AUTO-FILL (ZERO BLOCK / ZERO SLOWDOWN!):
+  1) Quick Input me optional "Driver Contact Out" + "Skip Contact ↵: ON/OFF" (default ON so existing fast-entry speed 100% same).
+  2) Agar demand me Driver Contact Number hai to bot SAP Custom Tab ke "Driver Contact No Out" field ko (Contact No In ko ignore karke) auto-fill karta hai; "Pick Mob" button se 1-time calibration bhi available hai.
+  3) Strictly OPTIONAL: Number blank ho ya SAP screen par field na mile to bot bilkul nahi rukta — Vehicle No Out ke single Enter ke saath zero extra delay me dono commit hote hain!
+  4) All v8.11 / v8.10 / v8.9 / v8.8 features (Vehicle Out Enter-commit, 10+ SKU virtual scroll & over-delete guard, DC 03 guards, Alt+S Sync, DC 10, Partial Dispatch) 100% preserved.
+
+INSTALL (EK HI BAAR):
+1. ZIP extract karein -> edge://extensions (ya chrome://extensions).
+2. Developer mode ON -> purana version Remove -> "Load unpacked" -> v8.12 folder select karein.
+
+SHORTCUT KEYS:
+  Alt + Shift + B  -> Panel Open / Close (current tab)
+  Alt + P          -> Start / Pause Auto-Run (jab HUD open/running ho)
+  Alt + S          -> Sync App / Fresh Demand Queue Pull (jab HUD open/running ho)
+  Alt + N          -> Next / Skip SO (jab HUD open/running ho)
+  Alt + M          -> Compact Bar Collapse / Expand (jab HUD open/running ho)
+  Alt + Shift + S / Esc -> Auto-Run Immediate Stop
+`;
+
+export type Vl01nBotVersionId = '8.15' | '8.14' | '8.13' | '8.12' | '8.11' | '8.10' | '8.9';
+
+export interface Vl01nBotVersionMeta {
+  id: Vl01nBotVersionId;
+  semver: string;
+  label: string;
+  tag: string;
+  note: string;
+  fileName: string;
+}
+
+export const VL01N_BOT_VERSIONS: readonly Vl01nBotVersionMeta[] = [
+  {
+    id: '8.15',
+    semver: '8.15.0',
+    label: 'v8.15',
+    tag: 'Latest',
+    note: 'Full 8+ line (9-40+ SKU) demand OBD: Batch Split, Picking ATP, delete & strict check',
+    fileName: 'GaadiDispatch_Fiori_VL01N_Bot_v8_15.zip',
+  },
+  {
+    id: '8.14',
+    semver: '8.14.0',
+    label: 'v8.14',
+    tag: 'Previous',
+    note: 'Driver Contact No Out column guard + 9+ line initial PageDown scan fix + safety-stop pause',
+    fileName: 'GaadiDispatch_Fiori_VL01N_Bot_v8_14.zip',
+  },
+  {
+    id: '8.13',
+    semver: '8.13.0',
+    label: 'v8.13',
+    tag: 'Previous',
+    note: 'DC 10 / 9+ line virtual PageDown delete & final verification fix (no stop on OBD 2/2)',
+    fileName: 'GaadiDispatch_Fiori_VL01N_Bot_v8_13.zip',
+  },
+  {
+    id: '8.12',
+    semver: '8.12.0',
+    label: 'v8.12',
+    tag: 'Previous',
+    note: 'Optional Driver Contact No Out auto-fill + Pick Mob (zero block, zero slowdown)',
+    fileName: 'GaadiDispatch_Fiori_VL01N_Bot_v8_12.zip',
+  },
+  {
+    id: '8.11',
+    semver: '8.11.0',
+    label: 'v8.11',
+    tag: 'Previous',
+    note: 'Vehicle Out Enter-commit + 10+ SKU virtual-scroll & over-delete guard',
+    fileName: 'GaadiDispatch_Fiori_VL01N_Bot_v8_11.zip',
+  },
+  {
+    id: '8.10',
+    semver: '8.10.0',
+    label: 'v8.10',
+    tag: 'Previous',
+    note: 'DC 03 no-skip (fatalPopup/delete-fail) + Header Back/Exit block + Done-Lock hint',
+    fileName: 'GaadiDispatch_Fiori_VL01N_Bot_v8_10.zip',
+  },
+  {
+    id: '8.9',
+    semver: '8.9.0',
+    label: 'v8.9',
+    tag: 'Rollback',
+    note: 'DC 03 scroll-safe delete + header auto-retry + Stop OBD lock + Alt+S Sync',
+    fileName: 'GaadiDispatch_Fiori_VL01N_Bot_v8_9.zip',
+  },
+];
+
+const EXT_README_V8_11 = `GAADIDISPATCH — EDGE & CHROME SAP FIORI VL01N BOT v8.11
+======================================================
+
+WHAT'S NEW IN v8.11:
+- VEHICLE OUT ENTER-COMMIT + 10+ SKU VIRTUAL-SCROLL & OVER-DELETE SAFETY GUARD (ZERO SLOWDOWN!):
+  1) Vehicle No Commit Fix: PGI / Save OBD se pehle Vehicle No Out ko Enter se turant SAP server par commit + verify karta hai — bina Vehicle No ke OBD/PGI impossible!
+  2) 10+ SKU Virtual-Scroll Scan (8 visible lines): Agar koi demand SKU pehli 8 rows me na mile aur DOM scrollbar hidden ho, to fast PageDown scan se niche ke items read karke wapas top par aata hai (normal <=8 line orders par 0ms extra delay!).
+  3) Over-Delete & Hidden Demand Protection: Step 1 me missed/scrolled demand line ko delete hone se rokta hai, aur agar SAP targeted se zyada lines delete kare (e.g. 1 ki jagah 2) to turant OBD block karke safe stop karta hai.
+  4) All v8.10 / v8.9 / v8.8 features (DC 03 guards, Header fallback block, Alt+S Sync, DC 10, Partial Dispatch) 100% preserved.
+
+INSTALL (EK HI BAAR):
+1. ZIP extract karein -> edge://extensions (ya chrome://extensions).
+2. Developer mode ON -> purana version Remove -> "Load unpacked" -> v8.11 folder select karein.
+
+SHORTCUT KEYS:
+  Alt + Shift + B  -> Panel Open / Close (current tab)
+  Alt + P          -> Start / Pause Auto-Run (jab HUD open/running ho)
+  Alt + S          -> Sync App / Fresh Demand Queue Pull (jab HUD open/running ho)
+  Alt + N          -> Next / Skip SO (jab HUD open/running ho)
+  Alt + M          -> Compact Bar Collapse / Expand (jab HUD open/running ho)
+  Alt + Shift + S / Esc -> Auto-Run Immediate Stop
+`;
+
+function replaceExactOnce(src: string, target: string, replacement: string, label: string): string {
+  const idx = src.indexOf(target);
+  if (idx === -1) {
+    throw new Error(`Rollback patch anchor missing: ${label}`);
+  }
+  return src.slice(0, idx) + replacement + src.slice(idx + target.length);
+}
+
+const EXT_README_V8_10 = `GAADIDISPATCH — EDGE & CHROME SAP FIORI VL01N BOT v8.10
+======================================================
+
+WHAT'S NEW IN v8.10:
+- DC 03 SHARED SO SAVE/CANCEL POPUP & SKIP SAFETY FIX:
+  1) DC 03 Shared SO No-Skip Guard (fatalPopup + delete-fail + Step 2): Kisi SAP warning/error popup ya delete-fail par DC 03 party silently skip nahi hoga aur Back/Exit press hokar "Save Document / Cancel" popup nahi khulega — wahin safe pause hoga.
+  2) Header Fallback Safety: Header icon fallback me Back / Exit / Cancel / Delete / Save icons strict block kiye gaye hain, taaki Step 3 par galat toolbar icon click na ho.
+  3) Skipped Done-Lock Hint: Agar skipped order ledger me pehle se DONE mark hai, to clear message dikhega (Ignore Done OFF karke hi force dubara run hoga — double OBD se safety!).
+  4) All v8.9 & v8.8 features (Scroll-safe delete, Auto-Retry, Stop OBD Lock, Alt+S Sync, DC 10, Partial Dispatch) 100% preserved.
+
+INSTALL (EK HI BAAR):
+1. ZIP extract karein -> edge://extensions (ya chrome://extensions).
+2. Developer mode ON -> purana version Remove -> "Load unpacked" -> v8.10 folder select karein.
+
+SHORTCUT KEYS:
+  Alt + Shift + B  -> Panel Open / Close (current tab)
+  Alt + P          -> Start / Pause Auto-Run (jab HUD open/running ho)
+  Alt + S          -> Sync App / Fresh Demand Queue Pull (jab HUD open/running ho)
+  Alt + N          -> Next / Skip SO (jab HUD open/running ho)
+  Alt + M          -> Compact Bar Collapse / Expand (jab HUD open/running ho)
+  Alt + Shift + S / Esc -> Auto-Run Immediate Stop
+`;
+
+const EXT_README_V8_9 = `GAADIDISPATCH — EDGE & CHROME SAP FIORI VL01N BOT v8.9
+======================================================
+
+WHAT'S NEW IN v8.9:
+- DC 03 SHARED SO AUTO-CONTINUE + MANUAL STOP OBD LOCK + ALT+S SYNC SHORTCUT:
+  1) DC 03 Shared SO Fix: Agar matched items scroll me neeche hon to upar dusri party ki lines par false safe-stop nahi lagta, aur full scan me exact item verify karke hi extra lines hatata hai.
+  2) Table Header Auto-Retry: SAP table headers slow load hone par rukne/skip hone ke bajaye 2 baar safe auto-retry karta hai.
+  3) Manual Stop OBD Lock & Cross-Party Guard: Stop dabane par purane SAP message bar se galat DONE mark nahi hoga, aur same DC 03 SO par ek party ka OBD dusri party ko assign nahi hoga; Shared SO timeout/safe-stop par silently skip nahi balki safe pause hoga.
+  4) Alt+S Sync Shortcut: HUD open/running hone par Alt+S dabakar fresh queue pull karein. (Alt+Shift+S pehle ki tarah Emergency Stop hi hai.)
+  5) All v8.8 features (Skip-Exit popup, OBD Sync Lock, Partial Dispatch) 100% preserved.
+
+INSTALL (EK HI BAAR):
+1. ZIP extract karein -> edge://extensions (ya chrome://extensions).
+2. Developer mode ON -> purana version Remove -> "Load unpacked" -> v8.9 folder select karein.
+
+SHORTCUT KEYS:
+  Alt + Shift + B  -> Panel Open / Close (current tab)
+  Alt + P          -> Start / Pause Auto-Run (jab HUD open/running ho)
+  Alt + S          -> Sync App / Fresh Demand Queue Pull (jab HUD open/running ho)
+  Alt + N          -> Next / Skip SO (jab HUD open/running ho)
+  Alt + M          -> Compact Bar Collapse / Expand (jab HUD open/running ho)
+  Alt + Shift + S / Esc -> Auto-Run Immediate Stop
+`;
+
+function buildRollbackContentV814(contentV815: string): string {
+  let c = contentV815;
+  c = replaceExactOnce(c, 'Auto-Punch Engine v8.15', 'Auto-Punch Engine v8.14', 'v814 header');
+  c = replaceExactOnce(c, "'GD · VL01N v8.15'", "'GD · VL01N v8.14'", 'v814 hud title');
+  c = replaceExactOnce(c, "version: '8.15.0',", "version: '8.14.0',", 'v814 export version');
+  c = replaceExactOnce(
+    c,
+    `    let initMatches = matchSapRowsForPlan(tbl.rows, targetMatNorm, targetItm);
+    let initRow = initMatches[0] || null;
+    if (!initRow) {
+      const bsScroller = findVerticalItemScroller(tbl);
+      if (bsScroller) {
+        const stepPx = Math.max(80, Math.floor(bsScroller.clientHeight * 0.72));
+        const maxTop = Math.max(0, bsScroller.scrollHeight - bsScroller.clientHeight);
+        bsScroller.scrollTop = 0;
+        try { bsScroller.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+        await delay(180);
+        for (let h = 0; h < 20; h++) {
+          const tSc = detectItemTable();
+          if (tSc && tSc.rows && matchSapRowsForPlan(tSc.rows, targetMatNorm, targetItm).length > 0) {
+            tbl = tSc;
+            initMatches = matchSapRowsForPlan(tbl.rows, targetMatNorm, targetItm);
+            initRow = initMatches[0] || null;
+            break;
+          }
+          if (bsScroller.scrollTop >= maxTop - 4) break;
+          bsScroller.scrollTop = Math.min(maxTop, bsScroller.scrollTop + stepPx);
+          try { bsScroller.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+          await delay(220);
+        }
+      }
+      if (!initRow) {
+        const pgBs = await scanItemRowsViaPageDown(
+          detectItemTable() || tbl,
+          tbl.rows,
+          (_acc, pgT) => Boolean(pgT && pgT.rows && matchSapRowsForPlan(pgT.rows, targetMatNorm, targetItm).length > 0),
+          { returnToTop: false, maxHops: 8 }
+        );
+        if (pgBs && pgBs.tbl && pgBs.tbl.rows && pgBs.tbl.rows.length > 0) {
+          tbl = pgBs.tbl;
+          initMatches = matchSapRowsForPlan(tbl.rows, targetMatNorm, targetItm);
+          initRow = initMatches[0] || null;
+        }
+      }
+    }
+    if (!initRow) return { ok: false, err: 'Line ' + targetMatNorm + ' not found for Batch Split' };
+    const resolvedMatNorm = initRow.matNorm || targetMatNorm;`,
+    `    const initMatches = matchSapRowsForPlan(tbl.rows, targetMatNorm, targetItm);
+    const initRow = initMatches[0] || null;
+    if (!initRow) return { ok: false, err: 'Line ' + targetMatNorm + ' not found for Batch Split' };
+    const resolvedMatNorm = initRow.matNorm || targetMatNorm;`,
+    'v814 batch split scroll'
+  );
+  c = replaceExactOnce(
+    c,
+    `        const pagePickingTable = async (dir) => {
+          const curP = detectPickingTable() || pickTbl;
+          if (!curP || !curP.rows || curP.rows.length === 0) return null;
+          const rPick = dir === 'down' ? (curP.rows[curP.rows.length - 1] || curP.rows[0]) : curP.rows[0];
+          const cell = (rPick && (rPick.pickCell || rPick.matCell || rPick.tr)) || document.activeElement || document.body;
+          const target = cell && cell.tagName === 'INPUT' ? cell : (cell && cell.querySelector ? (cell.querySelector('input, [tabindex]') || cell) : cell);
+          const key = dir === 'down' ? 'PageDown' : 'PageUp';
+          const kc = dir === 'down' ? 34 : 33;
+          try { if (target && target.focus) target.focus(); } catch (e) {}
+          try {
+            const ko = { key, code: key, keyCode: kc, which: kc, bubbles: true, cancelable: true };
+            target.dispatchEvent(new KeyboardEvent('keydown', ko));
+            target.dispatchEvent(new KeyboardEvent('keyup', ko));
+          } catch (e) {}
+          await delay(320);
+          await waitForSapReady(3500, 130, 'Scrolling Picking rows...');
+          return detectPickingTable();
+        };
+        let tgs = findTargets(pickTbl);
+        if (!tgs.pRow && pickTbl.rows.length > 0) {
+          const origSig = pickTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+          let lastSig = origSig;
+          for (let pd = 0; pd < 6 && !tgs.pRow; pd++) {
+            const nextP = await pagePickingTable('down');
+            if (!nextP || !nextP.rows || nextP.rows.length === 0) break;
+            const nSig = nextP.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+            pickTbl = nextP;
+            tgs = findTargets(pickTbl);
+            if (nSig === lastSig) break;
+            lastSig = nSig;
+          }
+          if (!tgs.pRow) {
+            lastSig = pickTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+            for (let pu = 0; pu < 6 && !tgs.pRow; pu++) {
+              const prevP = await pagePickingTable('up');
+              if (!prevP || !prevP.rows || prevP.rows.length === 0) break;
+              const pSig = prevP.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+              pickTbl = prevP;
+              tgs = findTargets(pickTbl);
+              if (pSig === lastSig) break;
+              lastSig = pSig;
+            }
+          }
+        }
+        // If a 9000.. batch split child exists, clear any stale Picked Qty on the parent row (fixes Msg 632 VL)!`,
+    `        let tgs = findTargets(pickTbl);
+        // If a 9000.. batch split child exists, clear any stale Picked Qty on the parent row (fixes Msg 632 VL)!`,
+    'v814 picking scroll'
+  );
+  c = replaceExactOnce(
+    c,
+    `      if (initialKeys.some((mk) => matchSapRowsForPlan(scannedRows, mk, workPlan[mk].itm).length === 0)) {
+        const pgRes = await scanItemRowsViaPageDown(
+          tbl,
+          scannedRows,
+          (rowsSoFar) => initialKeys.every((mk) => matchSapRowsForPlan(rowsSoFar, mk, workPlan[mk].itm).length > 0),
+          { returnToTop: true, maxHops: 8 }
+        );`,
+    `      if (initialKeys.some((mk) => matchSapRowsForPlan(scannedRows, mk, workPlan[mk].itm).length === 0)) {
+        const pgRes = await scanItemRowsViaPageDown(tbl, scannedRows, (rowsSoFar) =>
+          initialKeys.every((mk) => matchSapRowsForPlan(rowsSoFar, mk, workPlan[mk].itm).length > 0)
+        );`,
+    'v814 initial pgRes maxHops'
+  );
+  c = replaceExactOnce(
+    c,
+    `    const hasOver8Lines = activeKeys.length > 7 || (Array.isArray(scannedRows) && scannedRows.length > 8);
+    const maxDelPasses = (vScroller || isMultiObdSplit || hasOver8Lines) ? 8 : 4;
+    const sharedRowOpts = isSharedSo ? { sharedSo: true, allScannedRows: scannedRows } : { sharedSo: false };
+    for (let pass = 0; pass < maxDelPasses; pass++) {
+      let curTbl = detectItemTable() || tbl;
+      let extraRows = curTbl.rows.filter((r) => isRowExtraForActivePlan(r, curTbl.rows, workPlan, activeKeys, sharedRowOpts));
+      if (extraRows.length === 0 && vScroller) {
+        const curScroll = findVerticalItemScroller(curTbl);
+        if (curScroll) {
+          const maxTop = Math.max(0, curScroll.scrollHeight - curScroll.clientHeight);
+          const stepPx = Math.max(80, Math.floor(curScroll.clientHeight * 0.72));
+          for (let h = 0; h < 20 && curScroll.scrollTop < maxTop - 4; h++) {
+            curScroll.scrollTop = Math.min(maxTop, curScroll.scrollTop + stepPx);
+            try { curScroll.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+            await delay(220);
+            const t2 = detectItemTable();
+            if (t2 && t2.rows.some((r) => isRowExtraForActivePlan(r, t2.rows, workPlan, activeKeys, sharedRowOpts))) {
+              curTbl = t2;
+              extraRows = t2.rows.filter((r) => isRowExtraForActivePlan(r, t2.rows, workPlan, activeKeys, sharedRowOpts));
+              break;
+            }
+          }
+        }
+      }
+      if (extraRows.length === 0 && (isMultiObdSplit || hasOver8Lines || curTbl.rows.length >= 7 || (Array.isArray(scannedRows) && scannedRows.some((r) => isRowExtraForActivePlan(r, scannedRows, workPlan, activeKeys, sharedRowOpts))))) {
+        // Virtual 8-row SAP Overview fallback: check rows past row 8 via PageDown even if an outer DOM vScroller existed!
+        let foundExtraOnPg = false;
+        const pgDel = await scanItemRowsViaPageDown(
+          curTbl,
+          curTbl.rows,
+          (_acc, pgT) => {
+            if (pgT && pgT.rows && pgT.rows.some((r) => isRowExtraForActivePlan(r, pgT.rows, workPlan, activeKeys, sharedRowOpts))) {
+              foundExtraOnPg = true;
+              return true;
+            }
+            return false;
+          },
+          { returnToTop: false, maxHops: 8 }
+        );
+        if (foundExtraOnPg && pgDel && pgDel.tbl) {
+          curTbl = pgDel.tbl;
+          extraRows = curTbl.rows.filter((r) => isRowExtraForActivePlan(r, curTbl.rows, workPlan, activeKeys, sharedRowOpts));
+        } else if (pgDel && pgDel.didPageDown > 0) {
+          for (let up = 0; up < pgDel.didPageDown; up++) {
+            const tUp = detectItemTable() || curTbl;
+            const r0 = tUp && tUp.rows && tUp.rows[0];
+            const topT = (r0 && (r0.qtyCell || r0.matCell || r0.tr)) || document.activeElement || document.body;
+            const topFocus = topT && topT.tagName === 'INPUT' ? topT : (topT && topT.querySelector ? (topT.querySelector('input, [tabindex]') || topT) : topT);
+            try { if (topFocus && topFocus.focus) topFocus.focus(); } catch (e) {}
+            try {
+              const puOpts = { key: 'PageUp', code: 'PageUp', keyCode: 33, which: 33, bubbles: true, cancelable: true };
+              topFocus.dispatchEvent(new KeyboardEvent('keydown', puOpts));
+              topFocus.dispatchEvent(new KeyboardEvent('keyup', puOpts));
+            } catch (e) {}
+            await delay(200);
+          }
+          await waitForSapReady(2500, 110);
+          curTbl = detectItemTable() || curTbl;
+        }
+      }
+      if (extraRows.length === 0) { tbl = curTbl; break; }`,
+    `    const maxDelPasses = vScroller ? 8 : (isMultiObdSplit ? 6 : 4);
+    const sharedRowOpts = isSharedSo ? { sharedSo: true, allScannedRows: scannedRows } : { sharedSo: false };
+    for (let pass = 0; pass < maxDelPasses; pass++) {
+      let curTbl = detectItemTable() || tbl;
+      let extraRows = curTbl.rows.filter((r) => isRowExtraForActivePlan(r, curTbl.rows, workPlan, activeKeys, sharedRowOpts));
+      if (extraRows.length === 0 && vScroller) {
+        const curScroll = findVerticalItemScroller(curTbl);
+        if (curScroll) {
+          const maxTop = Math.max(0, curScroll.scrollHeight - curScroll.clientHeight);
+          const stepPx = Math.max(80, Math.floor(curScroll.clientHeight * 0.72));
+          for (let h = 0; h < 20 && curScroll.scrollTop < maxTop - 4; h++) {
+            curScroll.scrollTop = Math.min(maxTop, curScroll.scrollTop + stepPx);
+            try { curScroll.dispatchEvent(new Event('scroll', { bubbles: true })); } catch (e) {}
+            await delay(220);
+            const t2 = detectItemTable();
+            if (t2 && t2.rows.some((r) => isRowExtraForActivePlan(r, t2.rows, workPlan, activeKeys, sharedRowOpts))) {
+              curTbl = t2;
+              extraRows = t2.rows.filter((r) => isRowExtraForActivePlan(r, t2.rows, workPlan, activeKeys, sharedRowOpts));
+              break;
+            }
+          }
+        }
+      } else if (extraRows.length === 0 && (isMultiObdSplit || curTbl.rows.length >= 7 || (Array.isArray(scannedRows) && scannedRows.some((r) => isRowExtraForActivePlan(r, scannedRows, workPlan, activeKeys, sharedRowOpts))))) {
+        // Virtual 8-row SAP Overview fallback: check rows past row 8 via PageDown so extra lines are deleted cleanly!
+        let foundExtraOnPg = false;
+        const pgDel = await scanItemRowsViaPageDown(
+          curTbl,
+          curTbl.rows,
+          (_acc, pgT) => {
+            if (pgT && pgT.rows && pgT.rows.some((r) => isRowExtraForActivePlan(r, pgT.rows, workPlan, activeKeys, sharedRowOpts))) {
+              foundExtraOnPg = true;
+              return true;
+            }
+            return false;
+          },
+          { returnToTop: false, maxHops: 5 }
+        );
+        if (foundExtraOnPg && pgDel && pgDel.tbl) {
+          curTbl = pgDel.tbl;
+          extraRows = curTbl.rows.filter((r) => isRowExtraForActivePlan(r, curTbl.rows, workPlan, activeKeys, sharedRowOpts));
+        } else if (pgDel && pgDel.didPageDown > 0) {
+          for (let up = 0; up < pgDel.didPageDown; up++) {
+            const topT = document.activeElement || document.body;
+            try {
+              const puOpts = { key: 'PageUp', code: 'PageUp', keyCode: 33, which: 33, bubbles: true, cancelable: true };
+              topT.dispatchEvent(new KeyboardEvent('keydown', puOpts));
+              topT.dispatchEvent(new KeyboardEvent('keyup', puOpts));
+            } catch (e) {}
+            await delay(140);
+          }
+          await waitForSapReady(2000, 100);
+          curTbl = detectItemTable() || curTbl;
+        }
+      }
+      if (extraRows.length === 0) { tbl = curTbl; break; }`,
+    'v814 delPass'
+  );
+  c = replaceExactOnce(
+    c,
+    `        tbl = waitRes.tbl;
+        await waitForSapReady(2500, 100);
+        if (!detectItemTable()) {
+          const tBack = document.activeElement || document.body;
+          try {
+            const puOpts = { key: 'PageUp', code: 'PageUp', keyCode: 33, which: 33, bubbles: true, cancelable: true };
+            tBack.dispatchEvent(new KeyboardEvent('keydown', puOpts));
+            tBack.dispatchEvent(new KeyboardEvent('keyup', puOpts));
+          } catch (e) {}
+          await delay(220);
+          await waitForSapReady(2500, 100);
+        }
+      } else {`,
+    `        tbl = waitRes.tbl;
+      } else {`,
+    'v814 after delete pageUp'
+  );
+  c = replaceExactOnce(
+    c,
+    `    if (
+      activeKeys.some((mk) => matchSapRowsForPlan(finalRows, mk, workPlan[mk].itm).length === 0) ||
+      ((isMultiObdSplit || activeKeys.length > 7 || hasOver8Lines) && finalRows.length >= 7) ||
+      (!finalScroller && ((isMultiObdSplit && activeKeys.length > 7) || (finalRows.length >= 7 && activeKeys.length > 7)))
+    ) {
+      // Virtual 8-row SAP Overview fallback: verify ALL 9+ lines (and confirm zero extra leftovers) across PageDown!
+      const pgFinal = await scanItemRowsViaPageDown(
+        finalTblRaw,
+        finalRows,
+        (isMultiObdSplit || activeKeys.length > 7 || hasOver8Lines)
+          ? null
+          : (rowsSoFar) => activeKeys.every((mk) => matchSapRowsForPlan(rowsSoFar, mk, workPlan[mk].itm).length > 0),
+        { returnToTop: true, maxHops: 8 }
+      );
+      if (pgFinal && pgFinal.rows) finalRows = pgFinal.rows;
+    }`,
+    `    if (
+      activeKeys.some((mk) => matchSapRowsForPlan(finalRows, mk, workPlan[mk].itm).length === 0) ||
+      (!finalScroller && ((isMultiObdSplit && activeKeys.length > 7) || (finalRows.length >= 7 && activeKeys.length > 7)))
+    ) {
+      // Virtual 8-row SAP Overview fallback: verify ALL 9+ lines across PageDown before MULTI-OBD GUARD fires!
+      const pgFinal = await scanItemRowsViaPageDown(
+        finalTblRaw,
+        finalRows,
+        isMultiObdSplit
+          ? null
+          : (rowsSoFar) => activeKeys.every((mk) => matchSapRowsForPlan(rowsSoFar, mk, workPlan[mk].itm).length > 0),
+        { returnToTop: true, maxHops: 5 }
+      );
+      if (pgFinal && pgFinal.rows) finalRows = pgFinal.rows;
+    }`,
+    'v814 final pgFinal'
+  );
+  return c;
+}
+
+function buildRollbackContentV813(contentV814: string): string {
+  let c = contentV814;
+  c = replaceExactOnce(c, 'Auto-Punch Engine v8.14', 'Auto-Punch Engine v8.13', 'v813 header');
+  c = replaceExactOnce(c, "'GD · VL01N v8.14'", "'GD · VL01N v8.13'", 'v813 hud title');
+  c = replaceExactOnce(c, "version: '8.14.0',", "version: '8.13.0',", 'v813 export version');
+  c = replaceExactOnce(
+    c,
+    `  const DRIVER_CONTACT_REJECT_RE = /actual\\s*vehicle|vehicle\\s*no|\\bveh\\b|security|supervisor|remarks|exchange|gate\\s*entry|gr\\/|mge|mrn|unloading\\s*slip|bill\\s*no|challan|driver\\s*name|\\bin\\b|incoming|date|time/i;
+
+  function getNearestLeftLabelText(inp) {
+    if (!inp || !isVisible(inp)) return '';
+    const iRect = inp.getBoundingClientRect();
+    const iMidY = iRect.top + iRect.height / 2;
+    const nodes = document.querySelectorAll('label, span, td, th, div, bdi');
+    let bestTxt = '';
+    let bestDist = Infinity;
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (!n || (hudEl && hudEl.contains(n)) || n.contains(inp) || n.children.length > 2) continue;
+      if (!isVisible(n)) continue;
+      const txt = (n.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+      if (!txt || txt.length > 40 || !/[a-z]{2,}/i.test(txt)) continue;
+      const r = n.getBoundingClientRect();
+      if (Math.abs((r.top + r.height / 2) - iMidY) > 18) continue;
+      const dx = iRect.left - r.right;
+      if (dx < -6 || dx > 190) continue;
+      if (dx < bestDist) {
+        bestDist = dx;
+        bestTxt = txt;
+      }
+    }
+    return bestTxt;
+  }
+
+  function getInputFullLabelMeta(inp) {
+    if (!inp) return '';
+    const parts = [
+      inp.getAttribute ? (inp.getAttribute('aria-label') || '') : '',
+      inp.getAttribute ? (inp.getAttribute('title') || '') : '',
+      inp.getAttribute ? (inp.getAttribute('name') || '') : '',
+      inp.getAttribute ? (inp.getAttribute('id') || '') : '',
+    ];
+    try {
+      const labelledBy = inp.getAttribute ? (inp.getAttribute('aria-labelledby') || '') : '';
+      if (labelledBy) {
+        labelledBy.split(/\\s+/).forEach((lid) => {
+          const ln = lid ? document.getElementById(lid) : null;
+          if (ln && ln.textContent) parts.push(ln.textContent);
+        });
+      }
+      if (inp.id) {
+        const forLbl = document.querySelector('label[for="' + CSS.escape(inp.id) + '"]');
+        if (forLbl && forLbl.textContent) parts.push(forLbl.textContent);
+      }
+    } catch (e) {}
+    return parts.join(' ').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+  }
+
+  function isDriverContactCandidateInvalid(inp) {
+    if (!inp || !isEditableInput(inp)) return true;
+    const meta = getInputFullLabelMeta(inp);
+    const leftLbl = getNearestLeftLabelText(inp);
+    if (leftLbl && DRIVER_CONTACT_REJECT_RE.test(leftLbl)) return true;
+    if (meta && /actual\\s*vehicle|vehicle\\s*no|security|supervisor|remarks|driver\\s*name|bill\\s*no|challan|gate\\s*entry|unloading\\s*slip|mrn|mge|gr\\//i.test(meta)) return true;
+    if (leftLbl && /\\bin\\b|incoming/i.test(leftLbl) && !/\\bout\\b/i.test(leftLbl)) return true;
+    if (meta && /contact.*\\bin\\b|mob.*\\bin\\b|incoming/i.test(meta) && !/out/i.test(meta)) return true;
+    return false;
+  }
+
+  function hasInterveningLabelBetween(leftRect, rightRect, midY) {
+    const nodes = document.querySelectorAll('label, span, td, th, div, bdi');
+    for (let i = 0; i < nodes.length; i++) {
+      const n = nodes[i];
+      if (!n || (hudEl && hudEl.contains(n)) || n.children.length > 2) continue;
+      if (!isVisible(n)) continue;
+      const txt = (n.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+      if (!txt || txt.length < 3 || txt.length > 40 || !/[a-z]{3,}/i.test(txt)) continue;
+      const r = n.getBoundingClientRect();
+      if (Math.abs((r.top + r.height / 2) - midY) > 16) continue;
+      if (r.left >= leftRect.right - 2 && r.right <= rightRect.left + 4) return true;
+    }
+    return false;
+  }
+
+  function findDriverContactOutField() {
+    const cal = getCalEl('driverContactField');
+    if (cal && !isDriverContactCandidateInvalid(cal)) return cal;
+
+    const inputs = document.querySelectorAll('input');
+    for (let i = 0; i < inputs.length; i++) {
+      const inp = inputs[i];
+      if (!isEditableInput(inp)) continue;
+      if (hudEl && hudEl.contains(inp)) continue;
+      const meta = getInputFullLabelMeta(inp);
+      if (/driver.*contact.*out|contact.*no\\.?\\s*out|driver.*mob.*out/i.test(meta) && !isDriverContactCandidateInvalid(inp)) {
+        return inp;
+      }
+    }
+
+    const labelPatterns = [/^driver\\s*contact\\s*no\\.?\\s*out\\s*:?\\*?$/i, /^contact\\s*no\\.?\\s*out\\s*:?\\*?$/i];
+    const labelNodes = document.querySelectorAll('label, span, td, th, div, bdi');
+    for (let p = 0; p < labelPatterns.length; p++) {
+      const pat = labelPatterns[p];
+      for (let i = 0; i < labelNodes.length; i++) {
+        const lbl = labelNodes[i];
+        if (hudEl && hudEl.contains(lbl)) continue;
+        if (lbl.children.length > 3) continue;
+        if (!isVisible(lbl)) continue;
+        const txt = (lbl.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+        if (!txt || txt.length > 36) continue;
+        if (DRIVER_CONTACT_REJECT_RE.test(txt)) continue;
+        if (!pat.test(txt)) continue;
+
+        const forId = lbl.getAttribute('for');
+        if (forId) {
+          const byFor = document.getElementById(forId);
+          if (byFor && !isDriverContactCandidateInvalid(byFor)) return byFor;
+        }
+
+        const cell = lbl.closest('td, th') || lbl;
+        let sib = cell.nextElementSibling;
+        for (let hops = 0; hops < 2 && sib; hops++) {
+          const inp = sib.tagName === 'INPUT' ? sib : (sib.querySelector ? sib.querySelector('input') : null);
+          if (inp && isEditableInput(inp)) {
+            if (!isDriverContactCandidateInvalid(inp)) return inp;
+            break;
+          }
+          const sibTxt = (sib.textContent || '').replace(/\\u00a0/g, ' ').replace(/\\s+/g, ' ').trim();
+          if (sibTxt && /[a-z]{3,}/i.test(sibTxt)) break;
+          sib = sib.nextElementSibling;
+        }
+
+        const lRect = lbl.getBoundingClientRect();
+        const lMidY = lRect.top + lRect.height / 2;
+        let best = null;
+        let bestDist = Infinity;
+        for (let k = 0; k < inputs.length; k++) {
+          const inp = inputs[k];
+          if (!isEditableInput(inp) || (hudEl && hudEl.contains(inp))) continue;
+          const iRect = inp.getBoundingClientRect();
+          if (Math.abs((iRect.top + iRect.height / 2) - lMidY) > 18) continue;
+          const dx = iRect.left - lRect.right;
+          if (dx < -4 || dx > 160) continue;
+          if (hasInterveningLabelBetween(lRect, iRect, lMidY)) continue;
+          if (isDriverContactCandidateInvalid(inp)) continue;
+          if (dx < bestDist) { bestDist = dx; best = inp; }
+        }
+        if (best) return best;
+      }
+    }
+    return null;
+  }`,
+    `  function findDriverContactOutField() {
+    const cal = getCalEl('driverContactField');
+    if (cal) return cal;
+
+    const inputs = document.querySelectorAll('input');
+    for (let i = 0; i < inputs.length; i++) {
+      const inp = inputs[i];
+      if (!isEditableInput(inp)) continue;
+      if (hudEl && hudEl.contains(inp)) continue;
+      const meta = [
+        inp.getAttribute('aria-label') || '',
+        inp.getAttribute('title') || '',
+        inp.getAttribute('name') || '',
+        inp.getAttribute('id') || '',
+      ].join(' ');
+      if (/driver.*contact.*out|contact.*no\\.?\\s*out|driver.*mob.*out/i.test(meta) && !/\\bin\\b|incoming|date|bill|challan|name/i.test(meta)) {
+        return inp;
+      }
+    }
+    return findInputRightOfLabel(
+      [/driver\\s*contact\\s*no\\.?\\s*out\\s*:?\\*?$/i, /contact\\s*no\\.?\\s*out\\s*:?\\*?$/i],
+      [/\\bin\\b/i, /incoming/i, /date/i, /bill/i, /challan/i, /name/i, /gr\\//i, /mge/i, /mrn/i, /slip/i]
+    );
+  }`,
+    'v813 findDriverContactOutField'
+  );
+  c = replaceExactOnce(
+    c,
+    `  async function scanItemRowsViaPageDown(baseTbl, seedRows, stopEarlyFn, opts) {
+    const startTbl = baseTbl || detectItemTable();
+    if (!startTbl || !Array.isArray(startTbl.rows) || startTbl.rows.length === 0) return null;
+    const returnToTop = !(opts && opts.returnToTop === false);
+    const maxHops = Math.max(1, Math.min(10, Number((opts && opts.maxHops) || 6)));
+    const pgAcc = [];
+    const pgSeen = new Set();
+    (Array.isArray(seedRows) && seedRows.length > 0 ? seedRows : startTbl.rows).forEach((r) => mergeScannedRow(pgAcc, pgSeen, r));
+    const pickFocusAnchor = (t, useLast) => {
+      if (!t || !Array.isArray(t.rows) || t.rows.length === 0) return (t && t.headerRow) || document.activeElement || document.body;
+      const idx = useLast ? t.rows.length - 1 : 0;
+      const rPick = t.rows[idx] || t.rows[0];
+      if (rPick && rPick.qtyCell) {
+        const inp = rPick.qtyCell.tagName === 'INPUT' ? rPick.qtyCell : (rPick.qtyCell.querySelector ? rPick.qtyCell.querySelector('input, [tabindex]') : null);
+        if (inp) return inp;
+      }
+      if (rPick && rPick.matCell) {
+        const inp2 = rPick.matCell.tagName === 'INPUT' ? rPick.matCell : (rPick.matCell.querySelector ? rPick.matCell.querySelector('input, [tabindex]') : null);
+        if (inp2) return inp2;
+      }
+      return (rPick && (rPick.qtyCell || rPick.matCell || rPick.tr)) || t.headerRow || document.activeElement || document.body;
+    };
+    const fireKey = (el, key, code, keyCode) => {
+      try { if (el && el.focus) el.focus(); } catch (e) {}
+      try {
+        const kOpts = { key, code, keyCode, which: keyCode, bubbles: true, cancelable: true };
+        el.dispatchEvent(new KeyboardEvent('keydown', kOpts));
+        el.dispatchEvent(new KeyboardEvent('keyup', kOpts));
+      } catch (e) {}
+    };
+    let curTbl = startTbl;
+    let lastSig = startTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+    let didPageDown = 0;
+    let retriedFocus = false;
+    for (let hop = 0; hop < maxHops; hop++) {
+      if (stopEarlyFn && stopEarlyFn(pgAcc, curTbl)) break;
+      const liveTarget = pickFocusAnchor(curTbl, retriedFocus);
+      fireKey(liveTarget, 'PageDown', 'PageDown', 34);
+      didPageDown += 1;
+      await delay(340);
+      await waitForSapReady(4000, 140, 'Scrolling virtual SAP rows...');
+      let pgTbl = detectItemTable();
+      if (!pgTbl || !pgTbl.rows || pgTbl.rows.length === 0) break;
+      let curSig = pgTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+      if (curSig === lastSig) {
+        await delay(280);
+        await waitForSapReady(3000, 120, 'Waiting for virtual SAP rows...');
+        const pgTbl2 = detectItemTable();
+        if (pgTbl2 && pgTbl2.rows && pgTbl2.rows.length > 0) {
+          pgTbl = pgTbl2;
+          curSig = pgTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+        }
+      }
+      curTbl = pgTbl;
+      pgTbl.rows.forEach((r) => mergeScannedRow(pgAcc, pgSeen, r));
+      if (curSig === lastSig) {
+        if (!retriedFocus && curTbl.rows.length >= 2) {
+          retriedFocus = true;
+          continue;
+        }
+        break;
+      }
+      retriedFocus = false;
+      lastSig = curSig;
+    }
+    if (didPageDown > 0 && returnToTop) {
+      for (let up = 0; up < didPageDown; up++) {
+        const topTarget = pickFocusAnchor(detectItemTable() || curTbl, false);
+        fireKey(topTarget, 'PageUp', 'PageUp', 33);
+        await delay(220);
+      }
+      await waitForSapReady(3000, 120);
+      const backTbl = detectItemTable();
+      if (backTbl && backTbl.rows && backTbl.rows.length > 0) curTbl = backTbl;
+    }
+    return { tbl: curTbl, rows: pgAcc, didPageDown };
+  }`,
+    `  async function scanItemRowsViaPageDown(baseTbl, seedRows, stopEarlyFn, opts) {
+    const startTbl = baseTbl || detectItemTable();
+    if (!startTbl || !Array.isArray(startTbl.rows) || startTbl.rows.length === 0) return null;
+    const returnToTop = !(opts && opts.returnToTop === false);
+    const maxHops = Math.max(1, Math.min(8, Number((opts && opts.maxHops) || 5)));
+    const pgAcc = [];
+    const pgSeen = new Set();
+    (Array.isArray(seedRows) && seedRows.length > 0 ? seedRows : startTbl.rows).forEach((r) => mergeScannedRow(pgAcc, pgSeen, r));
+    const pickFocusAnchor = (t) => {
+      if (!t || !Array.isArray(t.rows) || t.rows.length === 0) return (t && t.headerRow) || document.activeElement || document.body;
+      const r0 = t.rows[0];
+      if (r0 && r0.qtyCell) {
+        const inp = r0.qtyCell.tagName === 'INPUT' ? r0.qtyCell : (r0.qtyCell.querySelector ? r0.qtyCell.querySelector('input, [tabindex]') : null);
+        if (inp) return inp;
+      }
+      if (r0 && r0.matCell) {
+        const inp2 = r0.matCell.tagName === 'INPUT' ? r0.matCell : (r0.matCell.querySelector ? r0.matCell.querySelector('input, [tabindex]') : null);
+        if (inp2) return inp2;
+      }
+      return (r0 && (r0.qtyCell || r0.matCell || r0.tr)) || t.headerRow || document.activeElement || document.body;
+    };
+    let curTbl = startTbl;
+    let lastSig = startTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+    let didPageDown = 0;
+    for (let hop = 0; hop < maxHops; hop++) {
+      if (stopEarlyFn && stopEarlyFn(pgAcc, curTbl)) break;
+      const liveTarget = pickFocusAnchor(curTbl);
+      try { if (liveTarget && liveTarget.focus) liveTarget.focus(); } catch (e) {}
+      try {
+        const pdOpts = { key: 'PageDown', code: 'PageDown', keyCode: 34, which: 34, bubbles: true, cancelable: true };
+        liveTarget.dispatchEvent(new KeyboardEvent('keydown', pdOpts));
+        liveTarget.dispatchEvent(new KeyboardEvent('keyup', pdOpts));
+      } catch (e) {}
+      didPageDown += 1;
+      await delay(260);
+      await waitForSapReady(3000, 120, 'Scrolling virtual SAP rows...');
+      const pgTbl = detectItemTable();
+      if (!pgTbl || !pgTbl.rows || pgTbl.rows.length === 0) break;
+      curTbl = pgTbl;
+      const curSig = pgTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+      pgTbl.rows.forEach((r) => mergeScannedRow(pgAcc, pgSeen, r));
+      if (curSig === lastSig) break;
+      lastSig = curSig;
+    }
+    if (didPageDown > 0 && returnToTop) {
+      for (let up = 0; up < didPageDown; up++) {
+        const topTarget = pickFocusAnchor(detectItemTable() || curTbl);
+        try { if (topTarget && topTarget.focus) topTarget.focus(); } catch (e) {}
+        try {
+          const puOpts = { key: 'PageUp', code: 'PageUp', keyCode: 33, which: 33, bubbles: true, cancelable: true };
+          topTarget.dispatchEvent(new KeyboardEvent('keydown', puOpts));
+          topTarget.dispatchEvent(new KeyboardEvent('keyup', puOpts));
+        } catch (e) {}
+        await delay(140);
+      }
+      await waitForSapReady(2500, 100);
+      const backTbl = detectItemTable();
+      if (backTbl && backTbl.rows && backTbl.rows.length > 0) curTbl = backTbl;
+    }
+    return { tbl: curTbl, rows: pgAcc, didPageDown };
+  }`,
+    'v813 scanItemRowsViaPageDown'
+  );
+  c = replaceExactOnce(
+    c,
+    `      // Fast virtual-scroll fallback (PageDown) whenever any demand SKU is still missing — even if an outer DOM vScroller existed (SAP WebGUI virtualizes rows past row 8)
+      if (initialKeys.some((mk) => matchSapRowsForPlan(scannedRows, mk, workPlan[mk].itm).length === 0)) {`,
+    `      // Fast virtual-scroll fallback (PageDown max 5 hops) ONLY if demand SKU still missing & no DOM vScroller found (e.g. SAP 8-row Overview with 10+ SKUs)
+      if (!findVerticalItemScroller(tbl) && initialKeys.some((mk) => matchSapRowsForPlan(scannedRows, mk, workPlan[mk].itm).length === 0)) {`,
+    'v813 initial pgRes'
+  );
+  c = replaceExactOnce(
+    c,
+    `      } else if (extraRows.length === 0 && (isMultiObdSplit || curTbl.rows.length >= 7 || (Array.isArray(scannedRows) && scannedRows.some((r) => isRowExtraForActivePlan(r, scannedRows, workPlan, activeKeys, sharedRowOpts))))) {`,
+    `      } else if (extraRows.length === 0 && !vScroller && (isMultiObdSplit || curTbl.rows.length >= 7)) {`,
+    'v813 delPass pgDel'
+  );
+  c = replaceExactOnce(
+    c,
+    `            sharedSoSafeStop: Boolean(isSharedSo),
+            hiddenDemandSafeStop: true,
+            msg: '⛔ SAFETY STOP: Demand SKU '`,
+    `            sharedSoSafeStop: Boolean(isSharedSo),
+            msg: '⛔ SAFETY STOP: Demand SKU '`,
+    'v813 hiddenDemandSafeStop prop'
+  );
+  c = replaceExactOnce(
+    c,
+    `    }
+    if (
+      activeKeys.some((mk) => matchSapRowsForPlan(finalRows, mk, workPlan[mk].itm).length === 0) ||
+      (!finalScroller && ((isMultiObdSplit && activeKeys.length > 7) || (finalRows.length >= 7 && activeKeys.length > 7)))
+    ) {`,
+    `    } else if (
+      activeKeys.some((mk) => matchSapRowsForPlan(finalRows, mk, workPlan[mk].itm).length === 0) ||
+      (isMultiObdSplit && activeKeys.length > 7) ||
+      (finalRows.length >= 7 && activeKeys.length > 7)
+    ) {`,
+    'v813 final pgFinal'
+  );
+  c = replaceExactOnce(
+    c,
+    `      const mobEl = findDriverContactOutField();
+      if (!mobEl || isDriverContactCandidateInvalid(mobEl)) {
+        return { ok: true, skipped: true };
+      }`,
+    `      const mobEl = findDriverContactOutField();
+      if (!mobEl) {
+        return { ok: true, skipped: true };
+      }`,
+    'v813 fillDriverContactOutOptional'
+  );
+  c = replaceExactOnce(
+    c,
+    `      const canSkipVerifiedErr = currentState.skipOnError !== false && !isSplitJob && !isSharedJob && !d.sharedSoSafeStop && !d.hiddenDemandSafeStop;
+      if (d.wrongOpenOrder) {
+        stopAutoRun('⏸ ' + (d.msg || 'Wrong Sales Order open on SAP! Open VL01N Initial screen.'));
+      } else if (d.sharedSoSafeStop || isSharedJob) {
+        stopAutoRun('⛔ 03 RETAIL SAFE STOP (No Delete / No Skip): ' + (d.msg || 'Shared SO safety stop.'));
+      } else if (d.hiddenDemandSafeStop) {
+        stopAutoRun(d.msg || '⛔ SAFETY STOP: Hidden demand SKU found after scroll — paused safely!');`,
+    `      const canSkipVerifiedErr = currentState.skipOnError !== false && !isSplitJob && !isSharedJob && !d.sharedSoSafeStop;
+      if (d.wrongOpenOrder) {
+        stopAutoRun('⏸ ' + (d.msg || 'Wrong Sales Order open on SAP! Open VL01N Initial screen.'));
+      } else if (d.sharedSoSafeStop || isSharedJob) {
+        stopAutoRun('⛔ 03 RETAIL SAFE STOP (No Delete / No Skip): ' + (d.msg || 'Shared SO safety stop.'));`,
+    'v813 hiddenDemandSafeStop handler'
+  );
+  return c;
+}
+
+function buildRollbackContentV812(contentV813: string): string {
+  let c = contentV813;
+  c = replaceExactOnce(c, 'Auto-Punch Engine v8.13', 'Auto-Punch Engine v8.12', 'v812 header');
+  c = replaceExactOnce(c, "'GD · VL01N v8.13'", "'GD · VL01N v8.12'", 'v812 hud title');
+  c = replaceExactOnce(c, "version: '8.13.0',", "version: '8.12.0',", 'v812 export version');
+  c = replaceExactOnce(
+    c,
+    `  async function scanItemRowsViaPageDown(baseTbl, seedRows, stopEarlyFn, opts) {
+    const startTbl = baseTbl || detectItemTable();
+    if (!startTbl || !Array.isArray(startTbl.rows) || startTbl.rows.length === 0) return null;
+    const returnToTop = !(opts && opts.returnToTop === false);
+    const maxHops = Math.max(1, Math.min(8, Number((opts && opts.maxHops) || 5)));
+    const pgAcc = [];
+    const pgSeen = new Set();
+    (Array.isArray(seedRows) && seedRows.length > 0 ? seedRows : startTbl.rows).forEach((r) => mergeScannedRow(pgAcc, pgSeen, r));
+    const pickFocusAnchor = (t) => {
+      if (!t || !Array.isArray(t.rows) || t.rows.length === 0) return (t && t.headerRow) || document.activeElement || document.body;
+      const r0 = t.rows[0];
+      if (r0 && r0.qtyCell) {
+        const inp = r0.qtyCell.tagName === 'INPUT' ? r0.qtyCell : (r0.qtyCell.querySelector ? r0.qtyCell.querySelector('input, [tabindex]') : null);
+        if (inp) return inp;
+      }
+      if (r0 && r0.matCell) {
+        const inp2 = r0.matCell.tagName === 'INPUT' ? r0.matCell : (r0.matCell.querySelector ? r0.matCell.querySelector('input, [tabindex]') : null);
+        if (inp2) return inp2;
+      }
+      return (r0 && (r0.qtyCell || r0.matCell || r0.tr)) || t.headerRow || document.activeElement || document.body;
+    };
+    let curTbl = startTbl;
+    let lastSig = startTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+    let didPageDown = 0;
+    for (let hop = 0; hop < maxHops; hop++) {
+      if (stopEarlyFn && stopEarlyFn(pgAcc, curTbl)) break;
+      const liveTarget = pickFocusAnchor(curTbl);
+      try { if (liveTarget && liveTarget.focus) liveTarget.focus(); } catch (e) {}
+      try {
+        const pdOpts = { key: 'PageDown', code: 'PageDown', keyCode: 34, which: 34, bubbles: true, cancelable: true };
+        liveTarget.dispatchEvent(new KeyboardEvent('keydown', pdOpts));
+        liveTarget.dispatchEvent(new KeyboardEvent('keyup', pdOpts));
+      } catch (e) {}
+      didPageDown += 1;
+      await delay(260);
+      await waitForSapReady(3000, 120, 'Scrolling virtual SAP rows...');
+      const pgTbl = detectItemTable();
+      if (!pgTbl || !pgTbl.rows || pgTbl.rows.length === 0) break;
+      curTbl = pgTbl;
+      const curSig = pgTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+      pgTbl.rows.forEach((r) => mergeScannedRow(pgAcc, pgSeen, r));
+      if (curSig === lastSig) break;
+      lastSig = curSig;
+    }
+    if (didPageDown > 0 && returnToTop) {
+      for (let up = 0; up < didPageDown; up++) {
+        const topTarget = pickFocusAnchor(detectItemTable() || curTbl);
+        try { if (topTarget && topTarget.focus) topTarget.focus(); } catch (e) {}
+        try {
+          const puOpts = { key: 'PageUp', code: 'PageUp', keyCode: 33, which: 33, bubbles: true, cancelable: true };
+          topTarget.dispatchEvent(new KeyboardEvent('keydown', puOpts));
+          topTarget.dispatchEvent(new KeyboardEvent('keyup', puOpts));
+        } catch (e) {}
+        await delay(140);
+      }
+      await waitForSapReady(2500, 100);
+      const backTbl = detectItemTable();
+      if (backTbl && backTbl.rows && backTbl.rows.length > 0) curTbl = backTbl;
+    }
+    return { tbl: curTbl, rows: pgAcc, didPageDown };
+  }\n\n`,
+    '',
+    'v812 helper'
+  );
+  c = replaceExactOnce(
+    c,
+    `      // Fast virtual-scroll fallback (PageDown max 5 hops) ONLY if demand SKU still missing & no DOM vScroller found (e.g. SAP 8-row Overview with 10+ SKUs)
+      if (!findVerticalItemScroller(tbl) && initialKeys.some((mk) => matchSapRowsForPlan(scannedRows, mk, workPlan[mk].itm).length === 0)) {
+        const pgRes = await scanItemRowsViaPageDown(tbl, scannedRows, (rowsSoFar) =>
+          initialKeys.every((mk) => matchSapRowsForPlan(rowsSoFar, mk, workPlan[mk].itm).length > 0)
+        );
+        if (pgRes) {
+          scannedRows = pgRes.rows;
+          if (pgRes.tbl && pgRes.tbl.rows && pgRes.tbl.rows.length > 0) tbl = pgRes.tbl;
+        }
+      }`,
+    `      // Fast virtual-scroll fallback (PageDown max 4 hops) ONLY if demand SKU still missing & no DOM vScroller found (e.g. SAP 8-row Overview with 10+ SKUs)
+      if (!findVerticalItemScroller(tbl) && initialKeys.some((mk) => matchSapRowsForPlan(scannedRows, mk, workPlan[mk].itm).length === 0)) {
+        const pgAcc = [];
+        const pgSeen = new Set();
+        scannedRows.forEach((r) => mergeScannedRow(pgAcc, pgSeen, r));
+        const focusAnchor = (tbl.rows[0] && (tbl.rows[0].qtyCell || tbl.rows[0].matCell || tbl.rows[0].tr)) || tbl.headerRow;
+        let lastSig = scannedRows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+        let didPageDown = 0;
+        for (let hop = 0; hop < 4; hop++) {
+          if (initialKeys.every((mk) => matchSapRowsForPlan(pgAcc, mk, workPlan[mk].itm).length > 0)) break;
+          const liveTarget = (focusAnchor && focusAnchor.isConnected !== false) ? focusAnchor : (document.activeElement || document.body);
+          try { if (liveTarget && liveTarget.focus) liveTarget.focus(); } catch (e) {}
+          try {
+            const pdOpts = { key: 'PageDown', code: 'PageDown', keyCode: 34, which: 34, bubbles: true, cancelable: true };
+            liveTarget.dispatchEvent(new KeyboardEvent('keydown', pdOpts));
+            liveTarget.dispatchEvent(new KeyboardEvent('keyup', pdOpts));
+          } catch (e) {}
+          didPageDown += 1;
+          await delay(260);
+          await waitForSapReady(3000, 120, 'Scrolling virtual SAP rows...');
+          const pgTbl = detectItemTable();
+          if (!pgTbl || !pgTbl.rows || pgTbl.rows.length === 0) break;
+          const curSig = pgTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+          pgTbl.rows.forEach((r) => mergeScannedRow(pgAcc, pgSeen, r));
+          if (curSig === lastSig) break;
+          lastSig = curSig;
+        }
+        if (didPageDown > 0) {
+          scannedRows = pgAcc;
+          const topTarget = document.activeElement || document.body;
+          for (let up = 0; up < didPageDown; up++) {
+            try {
+              const puOpts = { key: 'PageUp', code: 'PageUp', keyCode: 33, which: 33, bubbles: true, cancelable: true };
+              topTarget.dispatchEvent(new KeyboardEvent('keydown', puOpts));
+              topTarget.dispatchEvent(new KeyboardEvent('keyup', puOpts));
+            } catch (e) {}
+            await delay(140);
+          }
+          await waitForSapReady(2500, 100);
+          const backTbl = detectItemTable();
+          if (backTbl && backTbl.rows && backTbl.rows.length > 0) tbl = backTbl;
+        }
+      }`,
+    'v812 initial pageDown'
+  );
+  c = replaceExactOnce(
+    c,
+    `      } else if (extraRows.length === 0 && !vScroller && (isMultiObdSplit || curTbl.rows.length >= 7)) {
+        // Virtual 8-row SAP Overview fallback: check rows past row 8 via PageDown so extra lines are deleted cleanly!
+        let foundExtraOnPg = false;
+        const pgDel = await scanItemRowsViaPageDown(
+          curTbl,
+          curTbl.rows,
+          (_acc, pgT) => {
+            if (pgT && pgT.rows && pgT.rows.some((r) => isRowExtraForActivePlan(r, pgT.rows, workPlan, activeKeys, sharedRowOpts))) {
+              foundExtraOnPg = true;
+              return true;
+            }
+            return false;
+          },
+          { returnToTop: false, maxHops: 5 }
+        );
+        if (foundExtraOnPg && pgDel && pgDel.tbl) {
+          curTbl = pgDel.tbl;
+          extraRows = curTbl.rows.filter((r) => isRowExtraForActivePlan(r, curTbl.rows, workPlan, activeKeys, sharedRowOpts));
+        } else if (pgDel && pgDel.didPageDown > 0) {
+          for (let up = 0; up < pgDel.didPageDown; up++) {
+            const topT = document.activeElement || document.body;
+            try {
+              const puOpts = { key: 'PageUp', code: 'PageUp', keyCode: 33, which: 33, bubbles: true, cancelable: true };
+              topT.dispatchEvent(new KeyboardEvent('keydown', puOpts));
+              topT.dispatchEvent(new KeyboardEvent('keyup', puOpts));
+            } catch (e) {}
+            await delay(140);
+          }
+          await waitForSapReady(2000, 100);
+          curTbl = detectItemTable() || curTbl;
+        }
+      }`,
+    `      }`,
+    'v812 delete pageDown'
+  );
+  c = replaceExactOnce(
+    c,
+    `    if (finalScroller) {
+      // On multi-OBD splits or 8+ line orders, scan ALL rows (do not stop early) so leftovers past row 8 are caught too!
+      const scFinal = await scanAllItemRowsAcrossScroll(
+        finalScroller,
+        (isMultiObdSplit || activeKeys.length > 7)
+          ? null
+          : (rowsSoFar) => activeKeys.every((mk) => matchSapRowsForPlan(rowsSoFar, mk, workPlan[mk].itm).length > 0)
+      );
+      if (scFinal) finalRows = scFinal.rows;
+    } else if (
+      activeKeys.some((mk) => matchSapRowsForPlan(finalRows, mk, workPlan[mk].itm).length === 0) ||
+      (isMultiObdSplit && activeKeys.length > 7) ||
+      (finalRows.length >= 7 && activeKeys.length > 7)
+    ) {
+      // Virtual 8-row SAP Overview fallback: verify ALL 9+ lines across PageDown before MULTI-OBD GUARD fires!
+      const pgFinal = await scanItemRowsViaPageDown(
+        finalTblRaw,
+        finalRows,
+        isMultiObdSplit
+          ? null
+          : (rowsSoFar) => activeKeys.every((mk) => matchSapRowsForPlan(rowsSoFar, mk, workPlan[mk].itm).length > 0),
+        { returnToTop: true, maxHops: 5 }
+      );
+      if (pgFinal && pgFinal.rows) finalRows = pgFinal.rows;
+    }`,
+    `    if (finalScroller) {
+      const scFinal = await scanAllItemRowsAcrossScroll(finalScroller, (rowsSoFar) =>
+        activeKeys.every((mk) => matchSapRowsForPlan(rowsSoFar, mk, workPlan[mk].itm).length > 0)
+      );
+      if (scFinal) finalRows = scFinal.rows;
+    }`,
+    'v812 final pageDown'
+  );
+  return c;
+}
+
+function buildRollbackContentV811(contentV812: string): string {
+  let c = contentV812;
+  c = replaceExactOnce(c, 'Auto-Punch Engine v8.12', 'Auto-Punch Engine v8.11', 'v811 header');
+  c = replaceExactOnce(c, "'GD · VL01N v8.12'", "'GD · VL01N v8.11'", 'v811 hud title');
+  c = replaceExactOnce(c, "version: '8.12.0',", "version: '8.11.0',", 'v811 export version');
+  c = replaceExactOnce(
+    c,
+    `\n  function findDriverContactOutField() {
+    const cal = getCalEl('driverContactField');
+    if (cal) return cal;
+
+    const inputs = document.querySelectorAll('input');
+    for (let i = 0; i < inputs.length; i++) {
+      const inp = inputs[i];
+      if (!isEditableInput(inp)) continue;
+      if (hudEl && hudEl.contains(inp)) continue;
+      const meta = [
+        inp.getAttribute('aria-label') || '',
+        inp.getAttribute('title') || '',
+        inp.getAttribute('name') || '',
+        inp.getAttribute('id') || '',
+      ].join(' ');
+      if (/driver.*contact.*out|contact.*no\\.?\\s*out|driver.*mob.*out/i.test(meta) && !/\\bin\\b|incoming|date|bill|challan|name/i.test(meta)) {
+        return inp;
+      }
+    }
+    return findInputRightOfLabel(
+      [/driver\\s*contact\\s*no\\.?\\s*out\\s*:?\\*?$/i, /contact\\s*no\\.?\\s*out\\s*:?\\*?$/i],
+      [/\\bin\\b/i, /incoming/i, /date/i, /bill/i, /challan/i, /name/i, /gr\\//i, /mge/i, /mrn/i, /slip/i]
+    );
+  }\n`,
+    '\n',
+    'v811 findDriverContactOutField'
+  );
+  c = replaceExactOnce(
+    c,
+    `\n  function fillDriverContactOutOptional() {
+    try {
+      const job = getActiveJob();
+      const rawMob = (job && job.truck && job.truck.driverMobile) ? String(job.truck.driverMobile) : '';
+      const cleanMob = rawMob.replace(/[^\\d+]/g, '').trim();
+      if (!cleanMob || cleanMob.replace(/\\D/g, '').length < 6) {
+        return { ok: true, skipped: true };
+      }
+      const mobEl = findDriverContactOutField();
+      if (!mobEl) {
+        return { ok: true, skipped: true };
+      }
+      const curVal = String(mobEl.value || '').replace(/[^\\d+]/g, '').trim();
+      if (curVal === cleanMob) {
+        return { ok: true, alreadySet: true, driverMobile: cleanMob };
+      }
+      flashEl(mobEl, '#0284c7');
+      setSapInputValue(mobEl, cleanMob, false);
+      return { ok: true, filled: true, driverMobile: cleanMob };
+    } catch (e) {
+      return { ok: true, skipped: true };
+    }
+  }\n`,
+    '\n',
+    'v811 fillDriverContactOutOptional'
+  );
+  c = replaceExactOnce(
+    c,
+    `    if (direct.ok) {
+      fillDriverContactOutOptional();
+      return direct;
+    }`,
+    `    if (direct.ok) return direct;`,
+    'v811 step3 contact call'
+  );
+  c = replaceExactOnce(
+    c,
+    `      fillDriverContactOutOptional();\n      const v = fillVehicleOutNow(false);`,
+    `      const v = fillVehicleOutNow(false);`,
+    'v811 fillVehOnly contact call'
+  );
+  c = replaceExactOnce(
+    c,
+    `      fillDriverContactOutOptional();\n      const v = fillVehicleOutNow(true);`,
+    `      const v = fillVehicleOutNow(true);`,
+    'v811 fillVehPgi contact call'
+  );
+  c = replaceExactOnce(
+    c,
+    `      if (vfCheck) {\n        fillDriverContactOutOptional();\n        let gotVeh =`,
+    `      if (vfCheck) {\n        let gotVeh =`,
+    'v811 runPgi contact call'
+  );
+  c = replaceExactOnce(
+    c,
+    `    calBar.appendChild(makeBtn('Pick Mob', '#fff', '#0369a1', () => dispatchAction('START_PICK', { fieldKey: 'driverContactField', label: 'Driver Contact No Out Field' })));\n`,
+    '',
+    'v811 pick mob button'
+  );
+  return c;
+}
+
+function buildRollbackContentV810(contentV811: string): string {
+  let c = contentV811;
+  c = replaceExactOnce(c, 'Auto-Punch Engine v8.11', 'Auto-Punch Engine v8.10', 'v810 header');
+  c = replaceExactOnce(c, "'GD · VL01N v8.11'", "'GD · VL01N v8.10'", 'v810 hud title');
+  c = replaceExactOnce(c, "version: '8.11.0',", "version: '8.10.0',", 'v810 export version');
+  c = replaceExactOnce(
+    c,
+    `    const scrollers = document.querySelectorAll('[class*="urST"], [class*="lsTbl"], [class*="lsScroll"], [class*="lsST"], [role="grid"], [id*="tbl"], [id*="grid"]');
+    for (let i = 0; i < scrollers.length; i++) {
+      const s = scrollers[i];
+      if (hudEl && hudEl.contains(s)) continue;
+      if (s.scrollHeight > s.clientHeight + 20 && s.clientHeight >= 60 && s.contains(anchor)) return s;
+    }`,
+    `    const scrollers = document.querySelectorAll('[class*="urST"], [class*="lsTbl"], [role="grid"]');
+    for (let i = 0; i < scrollers.length; i++) {
+      const s = scrollers[i];
+      if (hudEl && hudEl.contains(s)) continue;
+      if (s.scrollHeight > s.clientHeight + 24 && s.clientHeight >= 60 && s.contains(anchor)) return s;
+    }`,
+    'v810 vScroller'
+  );
+  c = replaceExactOnce(
+    c,
+    `      // Fast virtual-scroll fallback (PageDown max 4 hops) ONLY if demand SKU still missing & no DOM vScroller found (e.g. SAP 8-row Overview with 10+ SKUs)
+      if (!findVerticalItemScroller(tbl) && initialKeys.some((mk) => matchSapRowsForPlan(scannedRows, mk, workPlan[mk].itm).length === 0)) {
+        const pgAcc = [];
+        const pgSeen = new Set();
+        scannedRows.forEach((r) => mergeScannedRow(pgAcc, pgSeen, r));
+        const focusAnchor = (tbl.rows[0] && (tbl.rows[0].qtyCell || tbl.rows[0].matCell || tbl.rows[0].tr)) || tbl.headerRow;
+        let lastSig = scannedRows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+        let didPageDown = 0;
+        for (let hop = 0; hop < 4; hop++) {
+          if (initialKeys.every((mk) => matchSapRowsForPlan(pgAcc, mk, workPlan[mk].itm).length > 0)) break;
+          const liveTarget = (focusAnchor && focusAnchor.isConnected !== false) ? focusAnchor : (document.activeElement || document.body);
+          try { if (liveTarget && liveTarget.focus) liveTarget.focus(); } catch (e) {}
+          try {
+            const pdOpts = { key: 'PageDown', code: 'PageDown', keyCode: 34, which: 34, bubbles: true, cancelable: true };
+            liveTarget.dispatchEvent(new KeyboardEvent('keydown', pdOpts));
+            liveTarget.dispatchEvent(new KeyboardEvent('keyup', pdOpts));
+          } catch (e) {}
+          didPageDown += 1;
+          await delay(260);
+          await waitForSapReady(3000, 120, 'Scrolling virtual SAP rows...');
+          const pgTbl = detectItemTable();
+          if (!pgTbl || !pgTbl.rows || pgTbl.rows.length === 0) break;
+          const curSig = pgTbl.rows.map((r) => (r.itm || '') + ':' + (r.matNorm || '')).join('|');
+          pgTbl.rows.forEach((r) => mergeScannedRow(pgAcc, pgSeen, r));
+          if (curSig === lastSig) break;
+          lastSig = curSig;
+        }
+        if (didPageDown > 0) {
+          scannedRows = pgAcc;
+          const topTarget = document.activeElement || document.body;
+          for (let up = 0; up < didPageDown; up++) {
+            try {
+              const puOpts = { key: 'PageUp', code: 'PageUp', keyCode: 33, which: 33, bubbles: true, cancelable: true };
+              topTarget.dispatchEvent(new KeyboardEvent('keydown', puOpts));
+              topTarget.dispatchEvent(new KeyboardEvent('keyup', puOpts));
+            } catch (e) {}
+            await delay(140);
+          }
+          await waitForSapReady(2500, 100);
+          const backTbl = detectItemTable();
+          if (backTbl && backTbl.rows && backTbl.rows.length > 0) tbl = backTbl;
+        }
+      }\n`,
+    '',
+    'v810 pageDown block'
+  );
+  c = replaceExactOnce(c, '    const autoDroppedMissingKeys = [];\n', '', 'v810 autoDropped decl');
+  c = replaceExactOnce(c, '          autoDroppedMissingKeys.push(mk);\n', '', 'v810 autoDropped push');
+  c = replaceExactOnce(
+    c,
+    `      // Safety Guard: NEVER delete a SAP row that matches a Demand SKU previously auto-dropped as missing/scrolled!
+      if (autoDroppedMissingKeys.length > 0) {
+        const hitHiddenDemand = extraRows.find((r) => autoDroppedMissingKeys.some((dk) => isMatMatch(dk, r.matNorm)));
+        if (hitHiddenDemand) {
+          lastLineReport = report;
+          return {
+            ok: false,
+            verified: false,
+            sharedSoSafeStop: Boolean(isSharedSo),
+            msg: '⛔ SAFETY STOP: Demand SKU ' + hitHiddenDemand.mat + ' scroll/view ke baad SAP par mila — galat line delete se bachne ke liye ruka gaya! Dubara "2. Match & Prep" dabayein.',
+            blockingErrors: ['Refused deleting hidden demand SKU: ' + hitHiddenDemand.mat],
+            report,
+          };
+        }
+      }\n`,
+    '',
+    'v810 hidden demand guard'
+  );
+  c = replaceExactOnce(
+    c,
+    `        if (removed > extraRows.length) {
+          lastLineReport = report;
+          return {
+            ok: false,
+            verified: false,
+            sharedSoSafeStop: Boolean(isSharedSo),
+            msg: '⛔ SAFETY STOP: Bot ne ' + extraRows.length + ' extra line delete ki thi, lekin SAP ne ' + removed + ' line delete kar di — galat OBD block kiya!',
+            blockingErrors: ['Over-deleted rows: expected ' + extraRows.length + ', removed ' + removed],
+            report,
+          };
+        }\n`,
+    '',
+    'v810 over-delete guard'
+  );
+  c = replaceExactOnce(
+    c,
+    `      // Commit Vehicle Out via Enter immediately so SAP WebGUI LightSpeed saves it server-side BEFORE PGI/Save click!
+      const v = fillVehicleOutNow(true);`,
+    `      const v = fillVehicleOutNow(false);`,
+    'v810 fillVeh pgi'
+  );
+  c = replaceExactOnce(
+    c,
+    `          const fv = fillVehicleOutNow(true);`,
+    `          const fv = fillVehicleOutNow(false);`,
+    'v810 runPgi fillVeh'
+  );
+  return c;
+}
+
+function buildRollbackContentV89(contentV810: string): string {
+  let c = contentV810;
+  c = replaceExactOnce(c, 'Auto-Punch Engine v8.10', 'Auto-Punch Engine v8.9', 'v89 header');
+  c = replaceExactOnce(c, "'GD · VL01N v8.10'", "'GD · VL01N v8.9'", 'v89 hud title');
+  c = replaceExactOnce(c, "version: '8.10.0',", "version: '8.9.0',", 'v89 export version');
+  c = replaceExactOnce(
+    c,
+    `        if (!isVisible(b) || isButtonDisabled(b) || isForbiddenNavEl(b)) continue;
+        const bId = String(b.id || '');
+        const bLbl = cleanHdrText(getElLabel(b));
+        if (bId === 'backBtn' || /-backBtn$/i.test(bId) || /\\b(back|exit|cancel|navigate\\s*back|delete|remove|log\\s*off|sign\\s*out|save|post\\s*goods\\s*issue|print|home)\\b/i.test(bLbl)) continue;`,
+    `        if (!isVisible(b)) continue;`,
+    'v89 findHeaderButton'
+  );
+  c = replaceExactOnce(
+    c,
+    `        verified: false,
+        sharedSoSafeStop: Boolean(isSharedSo),
+        msg: 'STOPPED! Unmatched SKU delete failed`,
+    `        verified: false,
+        msg: 'STOPPED! Unmatched SKU delete failed`,
+    'v89 delete fail guard'
+  );
+  c = replaceExactOnce(
+    c,
+    `            const skippedListNow = Array.isArray(currentState.skippedLog) ? currentState.skippedLog : [];
+            const isInSkip = skippedListNow.some((sk) => isSkipEntryForJob(sk, job.truck && job.truck.demandId, job.order.salesOrder, job.order.drCode, job.order.jobId));
+            stopAutoRun(isInSkip
+              ? 'DONE-LOCK: SO ' + job.order.salesOrder + ' pehle se DONE mark hai (double OBD block). Force dubara run karne ke liye "Ignore Done" OFF karein.'
+              : 'DONE! Selected demand / order(s) already have OBDs.');`,
+    `            stopAutoRun('DONE! Selected demand / order(s) already have OBDs.');`,
+    'v89 done lock msg'
+  );
+  c = replaceExactOnce(
+    c,
+    `        const isSharedFatal = isSharedSoInQueue(aj);
+        if (currentState.autoRun && currentState.autoRun.running && currentState.skipOnError !== false && !isSplitFatal && !isSharedFatal) {
+          skipCurrentOrderAndContinue('SAP Block: ' + d.fatalPopup, true);
+          return;
+        }
+        stopAutoRun((isSplitFatal ? '⛔ MULTI-OBD SAFE STOP: ' : (isSharedFatal ? '⛔ 03 RETAIL SAFE STOP (No Skip / No Exit): ' : 'SAP Block: ')) + d.fatalPopup);`,
+    `        if (currentState.autoRun && currentState.autoRun.running && currentState.skipOnError !== false && !isSplitFatal) {
+          skipCurrentOrderAndContinue('SAP Block: ' + d.fatalPopup, true);
+          return;
+        }
+        stopAutoRun((isSplitFatal ? '⛔ MULTI-OBD SAFE STOP: ' : 'SAP Block: ') + d.fatalPopup);`,
+    'v89 fatalPopup'
+  );
+  c = replaceExactOnce(
+    c,
+    `      const isSharedJob = isSharedSoInQueue(activeJ);
+      const canSkipVerifiedErr = currentState.skipOnError !== false && !isSplitJob && !isSharedJob && !d.sharedSoSafeStop;
+      if (d.wrongOpenOrder) {
+        stopAutoRun('⏸ ' + (d.msg || 'Wrong Sales Order open on SAP! Open VL01N Initial screen.'));
+      } else if (d.sharedSoSafeStop || isSharedJob) {`,
+    `      const canSkipVerifiedErr = currentState.skipOnError !== false && !isSplitJob && !d.sharedSoSafeStop;
+      if (d.wrongOpenOrder) {
+        stopAutoRun('⏸ ' + (d.msg || 'Wrong Sales Order open on SAP! Open VL01N Initial screen.'));
+      } else if (d.sharedSoSafeStop) {`,
+    'v89 step2 shared guard'
+  );
+  return c;
+}
+
+export function buildFioriVl01nExtensionFiles(version: Vl01nBotVersionId = '8.15'): {
+  fileName: string;
+  files: Array<{ path: string; data: string | Uint8Array }>;
+} {
+  let manifestJson = EXT_MANIFEST_JSON;
+  let backgroundJs = EXT_BACKGROUND_JS;
+  let popupHtml = EXT_POPUP_HTML;
+  let contentJs = EXT_CONTENT_JS;
+  let readmeTxt = EXT_README_TXT;
+  let fileName = 'GaadiDispatch_Fiori_VL01N_Bot_v8_15.zip';
+
+  if (version === '8.14' || version === '8.13' || version === '8.12' || version === '8.11' || version === '8.10' || version === '8.9') {
+    contentJs = buildRollbackContentV814(contentJs);
+    manifestJson = JSON.stringify(
+      {
+        ...JSON.parse(EXT_MANIFEST_JSON),
+        version: '8.14.0',
+        description:
+          'Edge & Chrome SAP S/4HANA Cloud VL01N Workstation v8.14: Driver Contact No Out strict column guard (never fills Actual Vehicle No Out) + 9+ line initial virtual PageDown scan fix (all v8.13/v8.12/v8.11/v8.10/v8.9 features preserved).',
+      },
+      null,
+      2
+    );
+    backgroundJs = backgroundJs.replace('VL01N Bot v8.15', 'VL01N Bot v8.14').replace("version: '8.15.0',", "version: '8.14.0',");
+    popupHtml = popupHtml.replace('v8.15', 'v8.14');
+    readmeTxt = EXT_README_V8_14;
+    fileName = 'GaadiDispatch_Fiori_VL01N_Bot_v8_14.zip';
+  }
+
+  if (version === '8.13' || version === '8.12' || version === '8.11' || version === '8.10' || version === '8.9') {
+    contentJs = buildRollbackContentV813(contentJs);
+    manifestJson = JSON.stringify(
+      {
+        ...JSON.parse(EXT_MANIFEST_JSON),
+        version: '8.13.0',
+        description:
+          'Edge & Chrome SAP S/4HANA Cloud VL01N Workstation v8.13: 9+ line / DC 10 multi-OBD virtual PageDown scan in delete pass & final verification gate (all v8.12/v8.11/v8.10/v8.9 features preserved).',
+      },
+      null,
+      2
+    );
+    backgroundJs = backgroundJs.replace('VL01N Bot v8.14', 'VL01N Bot v8.13').replace("version: '8.14.0',", "version: '8.13.0',");
+    popupHtml = popupHtml.replace('v8.14', 'v8.13');
+    readmeTxt = EXT_README_V8_13;
+    fileName = 'GaadiDispatch_Fiori_VL01N_Bot_v8_13.zip';
+  }
+
+  if (version === '8.12' || version === '8.11' || version === '8.10' || version === '8.9') {
+    contentJs = buildRollbackContentV812(contentJs);
+    manifestJson = JSON.stringify(
+      {
+        ...JSON.parse(EXT_MANIFEST_JSON),
+        version: '8.12.0',
+        description:
+          'Edge & Chrome SAP S/4HANA Cloud VL01N Workstation v8.12: Optional non-blocking Driver Contact No Out auto-fill + Pick Mob calibration (all v8.11/v8.10/v8.9/v8.8 features preserved).',
+      },
+      null,
+      2
+    );
+    backgroundJs = backgroundJs.replace('VL01N Bot v8.13', 'VL01N Bot v8.12').replace("version: '8.13.0',", "version: '8.12.0',");
+    popupHtml = popupHtml.replace('v8.13', 'v8.12');
+    readmeTxt = EXT_README_V8_12;
+    fileName = 'GaadiDispatch_Fiori_VL01N_Bot_v8_12.zip';
+  }
+
+  if (version === '8.11' || version === '8.10' || version === '8.9') {
+    contentJs = buildRollbackContentV811(contentJs);
+    manifestJson = JSON.stringify(
+      {
+        ...JSON.parse(EXT_MANIFEST_JSON),
+        version: '8.11.0',
+        description:
+          'Edge & Chrome SAP S/4HANA Cloud VL01N Workstation v8.11: Vehicle Out Enter-commit before PGI/Save + 10+ SKU virtual-scroll scan & over-delete safety guard (all v8.10/v8.9/v8.8 features preserved).',
+      },
+      null,
+      2
+    );
+    backgroundJs = backgroundJs.replace('VL01N Bot v8.12', 'VL01N Bot v8.11').replace("version: '8.12.0',", "version: '8.11.0',");
+    popupHtml = popupHtml.replace('v8.12', 'v8.11');
+    readmeTxt = EXT_README_V8_11;
+    fileName = 'GaadiDispatch_Fiori_VL01N_Bot_v8_11.zip';
+  }
+
+  if (version === '8.10' || version === '8.9') {
+    contentJs = buildRollbackContentV810(contentJs);
+    manifestJson = JSON.stringify(
+      {
+        ...JSON.parse(EXT_MANIFEST_JSON),
+        version: '8.10.0',
+        description:
+          'Edge & Chrome SAP S/4HANA Cloud VL01N Workstation v8.10: DC 03 Shared SO fatalPopup & delete-fail no-skip guards + Header fallback Back/Exit block + Done-Lock retry hint (all v8.9 features preserved).',
+      },
+      null,
+      2
+    );
+    backgroundJs = backgroundJs.replace('VL01N Bot v8.11', 'VL01N Bot v8.10').replace("version: '8.11.0',", "version: '8.10.0',");
+    popupHtml = popupHtml.replace('v8.11', 'v8.10');
+    readmeTxt = EXT_README_V8_10;
+    fileName = 'GaadiDispatch_Fiori_VL01N_Bot_v8_10.zip';
+  }
+
+  if (version === '8.9') {
+    contentJs = buildRollbackContentV89(contentJs);
+    manifestJson = JSON.stringify(
+      {
+        ...JSON.parse(EXT_MANIFEST_JSON),
+        version: '8.9.0',
+        description:
+          'Edge & Chrome SAP S/4HANA Cloud VL01N Workstation v8.9: DC 03 Shared SO auto-continue & scroll-safe delete + table-header auto-retry + Manual Stop OBD capture lock + Alt+S Sync shortcut (all v8.8 features preserved).',
+      },
+      null,
+      2
+    );
+    backgroundJs = backgroundJs.replace('VL01N Bot v8.10', 'VL01N Bot v8.9').replace("version: '8.10.0',", "version: '8.9.0',");
+    popupHtml = popupHtml.replace('v8.10', 'v8.9');
+    readmeTxt = EXT_README_V8_9;
+    fileName = 'GaadiDispatch_Fiori_VL01N_Bot_v8_9.zip';
+  }
+
+  return {
+    fileName,
+    files: [
+      { path: 'manifest.json', data: manifestJson },
+      { path: 'background.js', data: backgroundJs },
+      { path: 'popup.html', data: popupHtml },
+      { path: 'popup.css', data: EXT_POPUP_CSS },
+      { path: 'popup.js', data: EXT_POPUP_JS },
+      { path: 'content.js', data: contentJs },
+      { path: 'icon.png', data: base64ToUint8ArrayVl01n(EXT_VL01N_ICON_B64) },
+      { path: 'README_SETUP.txt', data: readmeTxt },
+    ],
+  };
+}
+
+export async function downloadFioriVl01nExtensionZip(version: Vl01nBotVersionId = '8.15'): Promise<string> {
+  const { fileName, files } = buildFioriVl01nExtensionFiles(version);
+  const blob = await createZipArchiveBlob(files);
 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

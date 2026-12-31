@@ -98,7 +98,7 @@ function getPositionBadgeClass(position: string): string {
   return 'bg-slate-100 text-slate-700 border-slate-300';
 }
 
-export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> = ({
+export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> = React.memo(({
   currentMatrix,
   archive,
   demandMeta,
@@ -2372,4 +2372,4 @@ export const TruckLoadingSequenceView: React.FC<TruckLoadingSequenceViewProps> =
       )}
     </div>
   );
-};
+});

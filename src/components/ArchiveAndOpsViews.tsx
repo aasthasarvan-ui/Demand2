@@ -122,7 +122,7 @@ interface SapPunchViewProps {
   onGoToDemandView: () => void;
 }
 
-export const SapPunchView: React.FC<SapPunchViewProps> = ({
+export const SapPunchView: React.FC<SapPunchViewProps> = React.memo(({
   lines,
   currentMatrix,
   archive = [],
@@ -1039,7 +1039,7 @@ export const SapPunchView: React.FC<SapPunchViewProps> = ({
       />
     </div>
   );
-};
+});
 
 /* =========================================================
    DEMAND ARCHIVE (Demand_Archive)
@@ -1093,7 +1093,7 @@ const toLocalYmd = (isoOrStr: string): string => {
   return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
 };
 
-export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
+export const DemandArchiveView: React.FC<DemandArchiveViewProps> = React.memo(({
   archive,
   backups = [],
   inspectBackupId = null,
@@ -3385,7 +3385,7 @@ export const DemandArchiveView: React.FC<DemandArchiveViewProps> = ({
       )}
     </div>
   );
-};
+});
 
 /* =========================================================
    8. DAILY SUMMARY + PLANNING VS ACTUAL BILLING & VARIANT SHORT
@@ -3423,7 +3423,7 @@ interface DailySummaryViewProps {
   onExportWorkbook: () => void;
 }
 
-export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
+export const DailySummaryView: React.FC<DailySummaryViewProps> = React.memo(({
   rows,
   archive = [],
   cleanedData = [],
@@ -4474,7 +4474,7 @@ export const DailySummaryView: React.FC<DailySummaryViewProps> = ({
       )}
     </div>
   );
-};
+});
 
 /* =========================================================
    PRODUCT-WISE GODOWN TALLY SHEET (Product_Tally)
@@ -4488,7 +4488,7 @@ interface ProductTallyViewProps {
   onGoToQuickInput: () => void;
 }
 
-export const ProductTallyView: React.FC<ProductTallyViewProps> = ({
+export const ProductTallyView: React.FC<ProductTallyViewProps> = React.memo(({
   rows,
   defaultBagWeightKg,
   onChangeDefaultBagWeightKg,
@@ -4730,7 +4730,7 @@ export const ProductTallyView: React.FC<ProductTallyViewProps> = ({
       </div>
     </div>
   );
-};
+});
 
 /* =========================================================
    10. REMAINING OPEN BALANCE (Remaining_Open_Balance)
@@ -4744,7 +4744,7 @@ interface RemainingBalanceViewProps {
   activeVehicleLabel?: string;
 }
 
-export const RemainingBalanceView: React.FC<RemainingBalanceViewProps> = ({
+export const RemainingBalanceView: React.FC<RemainingBalanceViewProps> = React.memo(({
   rows,
   cleanedData = [],
   onDeductArchived,
@@ -5222,7 +5222,7 @@ export const RemainingBalanceView: React.FC<RemainingBalanceViewProps> = ({
       )}
     </div>
   );
-};
+});
 
 /* =========================================================
    CLEANED DATA / PENDING ORDERS (Cleaned_Data)
@@ -5250,7 +5250,7 @@ interface CleanedDataViewProps {
   onOpenPasteVa05?: () => void;
 }
 
-export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
+export const CleanedDataView: React.FC<CleanedDataViewProps> = React.memo(({
   rows,
   isDemoData,
   lastFileName = '',
@@ -5808,4 +5808,4 @@ export const CleanedDataView: React.FC<CleanedDataViewProps> = ({
       )}
     </div>
   );
-};
+});

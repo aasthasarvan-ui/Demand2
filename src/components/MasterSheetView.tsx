@@ -66,7 +66,7 @@ interface MasterSheetViewProps {
   ) => void;
 }
 
-export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
+export const MasterSheetView: React.FC<MasterSheetViewProps> = React.memo(({
   vehicleDirectory,
   partyRouteMaster,
   cleanedData,
@@ -1822,4 +1822,4 @@ export const MasterSheetView: React.FC<MasterSheetViewProps> = ({
       )}
     </div>
   );
-};
+});

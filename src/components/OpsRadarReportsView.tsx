@@ -155,7 +155,7 @@ const SUB_TABS: Array<{
   },
 ];
 
-export const OpsRadarReportsView: React.FC<OpsRadarReportsViewProps> = ({
+export const OpsRadarReportsView: React.FC<OpsRadarReportsViewProps> = React.memo(({
   cleanedData,
   archive,
   demandMeta,
@@ -285,23 +285,26 @@ export const OpsRadarReportsView: React.FC<OpsRadarReportsViewProps> = ({
 
   const bossCard = useMemo(
     () =>
-      buildBossEveningScorecard({
-        dateIso: bossDateIso,
-        cleanedData,
-        archive,
-        demandMeta,
-        fgStock,
-        openingFgStock,
-        productionReceipts,
-        millPipeline,
-        vehicleDirectory,
-        routeRateCards,
-        materialSlocs,
-        fgDeductionMode,
-        fgBaselineAt,
-        defaultBagWeightKg,
-      }),
+      subTab === 'boss_scorecard'
+        ? buildBossEveningScorecard({
+            dateIso: bossDateIso,
+            cleanedData,
+            archive,
+            demandMeta,
+            fgStock,
+            openingFgStock,
+            productionReceipts,
+            millPipeline,
+            vehicleDirectory,
+            routeRateCards,
+            materialSlocs,
+            fgDeductionMode,
+            fgBaselineAt,
+            defaultBagWeightKg,
+          })
+        : null,
     [
+      subTab,
       bossDateIso,
       cleanedData,
       archive,
@@ -403,11 +406,13 @@ export const OpsRadarReportsView: React.FC<OpsRadarReportsViewProps> = ({
   };
 
   const handleCopyBossWhatsApp = () => {
+    if (!bossCard) return;
     const text = formatBossEveningWhatsAppText(bossCard, branding);
     void copyTextToClipboard(text, 'Boss Evening Scorecard (WhatsApp)');
   };
 
   const handleDownloadBossPdf = () => {
+    if (!bossCard) return;
     downloadBossScorecardPdf(bossCard, branding);
     onToast('success', 'Boss Scorecard PDF Downloaded', `Saved Boss_Evening_Scorecard_${bossCard.dateIso}.pdf`);
   };
@@ -523,7 +528,7 @@ export const OpsRadarReportsView: React.FC<OpsRadarReportsViewProps> = ({
           {/* =========================================================
               1. BOSS / PLANT HEAD EVENING SCORECARD
              ========================================================= */}
-          {subTab === 'boss_scorecard' && (
+          {subTab === 'boss_scorecard' && bossCard && (
             <div className="space-y-4">
               {/* Controls Strip */}
               <div className="bg-white border border-slate-200 rounded-lg p-3.5 flex flex-wrap items-center justify-between gap-3">
@@ -1715,4 +1720,4 @@ export const OpsRadarReportsView: React.FC<OpsRadarReportsViewProps> = ({
       )}
     </div>
   );
-};
+});

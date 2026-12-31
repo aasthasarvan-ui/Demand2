@@ -170,7 +170,7 @@ export const UniversalGridFlexSurface: React.FC<{
   onUpdateTableBoxHeights: (next: TableBoxHeightMap) => void;
   defaultBoxMaxHeightPx: number;
   children: React.ReactNode;
-}> = ({
+}> = React.memo(({
   activeTab,
   excelMode,
   layoutPrefs,
@@ -480,10 +480,33 @@ export const UniversalGridFlexSurface: React.FC<{
   }, [activeTab]);
 
   useEffect(() => {
-    syncTablesAndSlots();
     const root = surfaceRef.current;
     if (!root) return;
     let rafId = 0;
+    let timerId = 0;
+
+    const scheduleSync = (delayMs: number) => {
+      if (timerId) window.clearTimeout(timerId);
+      if (rafId) cancelAnimationFrame(rafId);
+      if (delayMs <= 0) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          syncTablesAndSlots();
+        });
+      } else {
+        timerId = window.setTimeout(() => {
+          timerId = 0;
+          rafId = requestAnimationFrame(() => {
+            rafId = 0;
+            syncTablesAndSlots();
+          });
+        }, delayMs);
+      }
+    };
+
+    // Defer initial DOM scan until after browser paints the switched tab
+    scheduleSync(0);
+
     const obs = new MutationObserver((mutations) => {
       const onlySlotMutations = mutations.every((m) => {
         const target = m.target as HTMLElement | null;
@@ -499,11 +522,11 @@ export const UniversalGridFlexSurface: React.FC<{
         return (added.length > 0 || removed.length > 0) && allAddedSlot && allRemovedSlot;
       });
       if (onlySlotMutations) return;
-      if (rafId) cancelAnimationFrame(rafId);
-      rafId = requestAnimationFrame(() => syncTablesAndSlots());
+      scheduleSync(48);
     });
     obs.observe(root, { childList: true, subtree: true });
     return () => {
+      if (timerId) window.clearTimeout(timerId);
       if (rafId) cancelAnimationFrame(rafId);
       obs.disconnect();
     };
@@ -520,8 +543,12 @@ export const UniversalGridFlexSurface: React.FC<{
     const el = ev.target as HTMLElement | null;
     if (!el || el.closest('.gd-per-table-adjust-slot')) return null;
 
-    // 1. Check bottom border of any scrollable table box wrapper (7px zone)
+    // Quick skip when pointer is not inside a table or resizable box
     const boxEl = el.closest('[data-gd-flex-box]') as HTMLElement | null;
+    const cell = el.closest('table td, table th') as HTMLTableCellElement | null;
+    if (!boxEl && !cell) return null;
+
+    // 1. Check bottom border of any scrollable table box wrapper (7px zone)
     if (boxEl) {
       const boxRect = boxEl.getBoundingClientRect();
       if (
@@ -534,16 +561,14 @@ export const UniversalGridFlexSurface: React.FC<{
     }
 
     // 2. Check right edge of any <th> header cell (7px zone) -> column resize
-    const th = el.closest('table th') as HTMLTableCellElement | null;
-    if (th) {
-      const rect = th.getBoundingClientRect();
+    if (cell && cell.tagName === 'TH') {
+      const rect = cell.getBoundingClientRect();
       if (rect.right - ev.clientX <= 7 && rect.right - ev.clientX >= -2) {
-        return { kind: 'col' as const, cell: th, rect };
+        return { kind: 'col' as const, cell, rect };
       }
     }
 
     // 3. Check bottom edge of any <td> or <th> -> global row height resize
-    const cell = el.closest('table td, table th') as HTMLTableCellElement | null;
     if (cell) {
       const rect = cell.getBoundingClientRect();
       if (rect.bottom - ev.clientY <= 5 && rect.bottom - ev.clientY >= -2) {
@@ -555,16 +580,18 @@ export const UniversalGridFlexSurface: React.FC<{
   };
 
   const handleSurfaceMouseMove = (ev: React.MouseEvent<HTMLDivElement>) => {
+    if (!surfaceRef.current) return;
     const hit = detectResizeTarget(ev);
-    if (surfaceRef.current) {
-      surfaceRef.current.style.cursor =
-        hit?.kind === 'col'
-          ? 'col-resize'
-          : hit?.kind === 'row'
-          ? 'row-resize'
-          : hit?.kind === 'box'
-          ? 'ns-resize'
-          : '';
+    const nextCursor =
+      hit?.kind === 'col'
+        ? 'col-resize'
+        : hit?.kind === 'row'
+        ? 'row-resize'
+        : hit?.kind === 'box'
+        ? 'ns-resize'
+        : '';
+    if (surfaceRef.current.style.cursor !== nextCursor) {
+      surfaceRef.current.style.cursor = nextCursor;
     }
   };
 
@@ -993,7 +1020,7 @@ export const UniversalGridFlexSurface: React.FC<{
       })}
     </div>
   );
-};
+});
 
 interface StandardGridFlexToolbarProps {
   activeTabLabel: string;
@@ -1006,7 +1033,7 @@ interface StandardGridFlexToolbarProps {
   onClose: () => void;
 }
 
-export const StandardGridFlexToolbar: React.FC<StandardGridFlexToolbarProps> = ({
+export const StandardGridFlexToolbar: React.FC<StandardGridFlexToolbarProps> = React.memo(({
   activeTabLabel,
   layoutPrefs,
   onChangeLayoutPrefs,
@@ -1156,4 +1183,4 @@ export const StandardGridFlexToolbar: React.FC<StandardGridFlexToolbarProps> = (
       </div>
     </div>
   );
-};
+});

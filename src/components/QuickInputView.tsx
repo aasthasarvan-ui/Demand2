@@ -153,6 +153,7 @@ interface QuickInputViewProps {
   preDemandOverrides?: Record<string, PreDemandLineOverride>;
   quickFreightMode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
   quickFreightRate: string;
+  quickDriverContact?: string;
   defaultQuickFreightMode?: '' | 'FIXED' | 'PER_BAG' | 'PER_MT';
   recentFreightPresets?: Array<{ mode: 'FIXED' | 'PER_BAG' | 'PER_MT'; rate: number }>;
   lastUnmatchedTokens: string[];
@@ -169,6 +170,7 @@ interface QuickInputViewProps {
   >;
   onChangeQuickFreightMode: (mode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT') => void;
   onChangeQuickFreightRate: (val: string) => void;
+  onChangeQuickDriverContact?: (val: string) => void;
   onChangeDefaultQuickFreightMode?: (mode: '' | 'FIXED' | 'PER_BAG' | 'PER_MT') => void;
   onRemoveRecentFreightPreset?: (idx: number) => void;
   onOpenManualDemand: (prefillDr?: string) => void;
@@ -406,7 +408,7 @@ function getDrGroupPalette(seqIdx: number) {
   return DR_GROUP_PALETTES[idx];
 }
 
-export const QuickInputView: React.FC<QuickInputViewProps> = ({
+export const QuickInputView: React.FC<QuickInputViewProps> = React.memo(({
   vehicleNo,
   rawParties,
   routeFilter,
@@ -418,6 +420,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
   preDemandOverrides: externalPreDemandOverrides,
   quickFreightMode,
   quickFreightRate,
+  quickDriverContact = '',
   defaultQuickFreightMode = '',
   recentFreightPresets = [],
   lastUnmatchedTokens,
@@ -432,6 +435,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
   onChangePreDemandOverrides,
   onChangeQuickFreightMode,
   onChangeQuickFreightRate,
+  onChangeQuickDriverContact,
   onChangeDefaultQuickFreightMode,
   onRemoveRecentFreightPreset,
   onOpenManualDemand,
@@ -608,6 +612,14 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       return false;
     }
   });
+  const [skipContactOnEnter, setSkipContactOnEnter] = useState<boolean>(() => {
+    try {
+      const saved = localStorage.getItem('gd_skip_contact_on_enter');
+      return saved === null ? true : saved === 'true';
+    } catch {
+      return true;
+    }
+  });
   const [activeBatchGridRowIdx, setActiveBatchGridRowIdx] = useState<number>(0);
   const [skuInspectorSearch, setSkuInspectorSearch] = useState('');
   const [skuInspectorFilter, setSkuInspectorFilter] = useState<'ALL' | 'MODIFIED' | 'SHORT_FG'>(
@@ -755,6 +767,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
   }, []);
   const activePlanDateIso = (quickDemandDate || '').trim() || todayIso;
   const vehicleInputRef = useRef<HTMLInputElement | null>(null);
+  const driverContactInputRef = useRef<HTMLInputElement | null>(null);
   const expressLineInputRef = useRef<HTMLInputElement | null>(null);
   const expressCreatedSourceRef = useRef<boolean>(false);
   const freightRateInputRef = useRef<HTMLInputElement | null>(null);
@@ -996,6 +1009,14 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       // ignore storage errors
     }
   }, [skipRateOnEnter]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('gd_skip_contact_on_enter', String(skipContactOnEnter));
+    } catch {
+      // ignore storage errors
+    }
+  }, [skipContactOnEnter]);
 
   useEffect(() => {
     if (!rawParties.trim() && !posCode.trim()) {
@@ -1866,7 +1887,7 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       planDateLabel: formatDisplayDate(activePlanDateIso),
       transporterName: matchedVehicleEntry?.transporterName || '',
       driverName: matchedVehicleEntry?.driverName || '',
-      driverMobile: matchedVehicleEntry?.driverMobile || '',
+      driverMobile: quickDriverContact.trim() || matchedVehicleEntry?.driverMobile || '',
       capacityMt: quickCapMt || matchedVehicleEntry?.defaultCapacityMt || 0,
       freightMode: quickFreightMode,
       freightRate: Math.max(0, Number(quickFreightRate) || 0),
@@ -3261,6 +3282,9 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       } else if (act === 'focus-rate') {
         freightRateInputRef.current?.focus();
         freightRateInputRef.current?.select();
+      } else if (act === 'focus-contact') {
+        driverContactInputRef.current?.focus();
+        driverContactInputRef.current?.select();
       } else if (act === 'focus-parties') {
         partiesInputRef.current?.focus();
       }
@@ -4554,6 +4578,11 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                         );
                       }
                       requestAnimationFrame(() => {
+                        if (!e.shiftKey && !skipContactOnEnter && driverContactInputRef.current) {
+                          driverContactInputRef.current.focus();
+                          driverContactInputRef.current.select();
+                          return;
+                        }
                         if (e.shiftKey || skipRateOnEnter) {
                           partiesInputRef.current?.focus();
                           partiesInputRef.current?.select();
@@ -4607,6 +4636,68 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
                   <div className="text-[10px] text-emerald-700 mt-1 font-medium">
                     {matchedVehicleEntry.transporterName || 'Saved Truck'} · {matchedVehicleEntry.driverName}{' '}
                     ({matchedVehicleEntry.defaultCapacityMt}T)
+                    {matchedVehicleEntry.driverMobile ? ` · ${matchedVehicleEntry.driverMobile}` : ''}
+                  </div>
+                )}
+                {onChangeQuickDriverContact && (
+                  <div className="mt-1.5">
+                    <div className="flex items-center justify-between gap-1 mb-0.5">
+                      <label
+                        htmlFor="quick-driver-contact"
+                        className="text-[10.5px] font-medium text-slate-600"
+                      >
+                        Driver Contact Out <span className="text-slate-400 font-normal">(Optional)</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setSkipContactOnEnter((v) => !v)}
+                        title="ON = Gaadi No par Enter dabate hi Contact skip hoga (fast entry). OFF = Gaadi No ke baad pehle Driver Contact par rukega."
+                        className={`gd-chip-btn px-1.5 py-0.2 rounded border text-[9.5px] font-semibold transition-colors ${
+                          skipContactOnEnter
+                            ? 'bg-emerald-700 text-white border-emerald-700'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        Skip Contact ↵: {skipContactOnEnter ? 'ON' : 'OFF'}
+                      </button>
+                    </div>
+                    <input
+                      ref={driverContactInputRef}
+                      id="quick-driver-contact"
+                      type="tel"
+                      inputMode="numeric"
+                      value={quickDriverContact}
+                      onChange={(e) => {
+                        const cleaned = e.target.value.replace(/[^\d+\s-]/g, '').slice(0, 16);
+                        onChangeQuickDriverContact(cleaned);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                          e.preventDefault();
+                          requestAnimationFrame(() => {
+                            if (e.shiftKey || skipRateOnEnter) {
+                              partiesInputRef.current?.focus();
+                              partiesInputRef.current?.select();
+                              return;
+                            }
+                            const rateEl = freightRateInputRef.current;
+                            if (rateEl) {
+                              rateEl.focus();
+                              rateEl.select();
+                            } else {
+                              partiesInputRef.current?.focus();
+                              partiesInputRef.current?.select();
+                            }
+                          });
+                        }
+                      }}
+                      placeholder={
+                        matchedVehicleEntry?.driverMobile
+                          ? `Saved: ${matchedVehicleEntry.driverMobile} (optional override)`
+                          : 'Driver mob no. (optional) e.g. 9876543210'
+                      }
+                      className="gd-form-input w-full px-2.5 py-1.5 text-xs font-mono-num bg-white border border-slate-300 rounded-md text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-sky-600 focus:border-sky-600"
+                    />
                   </div>
                 )}
                 {activeVehicleWarning && (
@@ -10218,4 +10309,4 @@ export const QuickInputView: React.FC<QuickInputViewProps> = ({
       )}
     </div>
   );
-};
+});

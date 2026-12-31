@@ -1,11 +1,12 @@
 import { createZipArchiveBlob } from './simpleZip';
 
 /* =====================================================================
-   GAADIDISPATCH — SAP FIORI MANAGE BILLING DOCUMENTS BULK PRINT BOT v3.3
+   GAADIDISPATCH — SAP FIORI MANAGE BILLING DOCUMENTS BULK PRINT BOT v3.4
    Edge & Chrome Extension (Manifest V3) — Zero external deps, Zero innerHTML
 
-   v3.3 Highlights:
-   - NEW Vehicle No Check (Veh Check: ON by Default): Blocks printing if SAP Manage Billing table or Display page shows Vehicle No blank / NA / - (safely skips if SAP layout hides column).
+   v3.4 Highlights:
+   - FIXED 60+ Bill Batch Back & Deselect: Preserves filter-safe Manage Billing hash (?sap-iapp-state) when exiting Multi-Bill Display history stack, fixes Back retry/timeout reset, and clears all 60+ selected rows across SAP "More [20/N]" pagination & Header Select-All.
+   - Vehicle No Check (Veh Check: ON by Default): Blocks printing if SAP Manage Billing table or Display page shows Vehicle No blank / NA / - (safely skips if SAP layout hides column).
    - BOTH Auto-Go & Go Auto-Print OFF by Default (+ Auto-Migration).
    - Strict Print Verification: Iframe engine explicitly verifies PDF bytes (%PDF-) and cw.print() execution before marking any bill Printed — unverified/failed bills go straight to Failed list (Sequence Lock ON).
    - Fast Multi Mode + "Multi Fast" Preset, Same-Tab Filter Layout Safety & Created By User Guard preserved.
@@ -85,9 +86,9 @@ const EXT_BILL_MANIFEST_JSON = JSON.stringify(
   {
     manifest_version: 3,
     name: 'GaadiDispatch SAP Fiori Bill Print Bot',
-    version: '3.3.0',
+    version: '3.4.0',
     description:
-      'Edge & Chrome SAP S/4HANA Cloud Manage Billing Documents Bulk Auto-Print Bot v3.3: Vehicle-No Guard, Auto-Go & Go Auto-Print OFF by Default, Fast Multi Mode, Strict %PDF- Print Verification, Double-Print Guard, Sequence Lock.',
+      'Edge & Chrome SAP S/4HANA Cloud Manage Billing Documents Bulk Auto-Print Bot v3.4: 60+ Bill Back & Deselect Fix, Vehicle-No Guard, Auto-Go & Go Auto-Print OFF by Default, Fast Multi Mode, Strict %PDF- Print Verification, Double-Print Guard, Sequence Lock.',
     icons: {
       '32': 'icon.png',
       '48': 'icon.png',
@@ -138,7 +139,7 @@ const EXT_BILL_MANIFEST_JSON = JSON.stringify(
   2
 );
 
-const EXT_BILL_BACKGROUND_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents Print Bot v3.3 — Service Worker
+const EXT_BILL_BACKGROUND_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents Print Bot v3.4 — Service Worker
 const KEY_LAST_BILL = 'gd_bill_last_printed';
 const KEY_PRINTED = 'gd_bill_printed_history';
 const KEY_SESSION = 'gd_bill_session';
@@ -301,6 +302,7 @@ function defaultSession() {
     printWindowId: null,
     pdfTabId: null,
     pdfUrl: '',
+    listRouteHash: '',
     printTriggered: false,
     queueBills: [],
     queueMeta: {},
@@ -1524,6 +1526,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           printWindowId: winId || null,
           pdfTabId: null,
           pdfUrl: '',
+          listRouteHash: String(msg.listRouteHash || '').trim(),
           printTriggered: false,
           currentCopy: 1,
           queueBills: filteredQueue,
@@ -1551,6 +1554,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const tabId = (sender && sender.tab && sender.tab.id) ? sender.tab.id : null;
       const patched = Object.assign(cur, msg.patch || {});
       if (msg.bindDisplayTab && tabId) patched.displayTabId = tabId;
+      if (msg.listRouteHash) patched.listRouteHash = String(msg.listRouteHash).trim();
       if (patched.printWindowId) trackedPrintWindowId = patched.printWindowId;
       if (patched.phase === 'WAIT_PDF' && st.settings && st.settings.printEngine === 'iframe') {
         captureCurrentFocusedUserWindow();
@@ -1759,7 +1763,7 @@ const EXT_BILL_POPUP_HTML = `<!doctype html>
   <div class="wrap">
     <div class="hdr">
       <div>
-        <div class="title">GD · Billing Print Bot v3.3</div>
+        <div class="title">GD · Billing Print Bot v3.4</div>
         <div class="sub">Sequence Lock · Same-Tab Safe · Created-By Guard</div>
       </div>
       <span id="badge" class="badge">Idle</span>
@@ -1864,7 +1868,7 @@ document.getElementById('btnResetCal').addEventListener('click', () => {
 render();
 `;
 
-const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents Bulk Print Bot v3.3
+const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents Bulk Print Bot v3.4
 (function () {
   if (window.__GD_BILL_PRINT_BOT_V2_6__) return;
   window.__GD_BILL_PRINT_BOT_V2_6__ = true;
@@ -1963,6 +1967,9 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
   let backAttempted = false;
   let backAttemptCount = 0;
   let historyBackTried = false;
+  let savedManageListHash = '';
+  let leftDisplayTs = 0;
+  let backStartHash = '';
   let botClickingGo = false;
   let autoGoTriggerTimer = null;
   let localStatus = 'Ready — Auto-Go ON · Alt+Shift+P (Panel) · Esc (Stop)';
@@ -2051,8 +2058,12 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
   function isOnDetailDisplayRoute() {
     try {
       // SAP S/4HANA Cloud F0797 uses /master/display/, /detail/display/, and /object/display/
-      return /\\/(?:master|detail|object)\\/display\\//i.test(String(window.location.hash || window.location.href || ''));
-    } catch (e) { return false; }
+      const h = String(window.location.hash || window.location.href || '');
+      if (/\\/(?:master|detail|object)\\/display(?:\\/|$|\\?)/i.test(h)) return true;
+      if (/BillingDocument-display/i.test(h)) return true;
+      if (!/billingdocument[-_]?manage/i.test(h) && Boolean(findPreviewBtn())) return true;
+    } catch (e) {}
+    return false;
   }
 
   function isOnManageBillingListRoute() {
@@ -2060,6 +2071,38 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
       const u = String(window.location.hash || window.location.href || '');
       return /billingdocument[-_]?manage/i.test(u) && !isOnDetailDisplayRoute();
     } catch (e) { return false; }
+  }
+
+  function captureManageListHash() {
+    try {
+      const h = String(window.location.hash || '');
+      if (h && /billingdocument[-_]?manage/i.test(h) && !/\\/(?:master|detail|object)\\/display/i.test(h)) {
+        savedManageListHash = h;
+      }
+    } catch (e) {}
+    return savedManageListHash;
+  }
+
+  function buildFilterSafeManageListHash(sess) {
+    try {
+      const checkSafe = (h) => {
+        const s = String(h || '').trim();
+        if (!s || !/billingdocument[-_]?manage/i.test(s)) return '';
+        if (/\\/(?:master|detail|object)\\/display/i.test(s)) return '';
+        return s.charAt(0) === '#' ? s : ('#' + s);
+      };
+      const curHash = String(window.location.hash || '');
+      if (/billingdocument[-_]?manage/i.test(curHash) && /&?\\/(?:master|detail|object)\\/display/i.test(curHash)) {
+        const stripped = curHash.replace(/&?\\/(?:master|detail|object)\\/display.*$/i, '');
+        const safeFromCur = checkSafe(stripped);
+        if (safeFromCur) return safeFromCur;
+      }
+      const fromMem = checkSafe(savedManageListHash);
+      if (fromMem) return fromMem;
+      const fromSess = checkSafe(sess && sess.listRouteHash);
+      if (fromSess) return fromSess;
+    } catch (e) {}
+    return '';
   }
 
   function isInsideFilterBar(node) {
@@ -2443,8 +2486,37 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
   }
 
   function findFioriBackBtn() {
-    const b = document.querySelector('#backBtn, [id$="-backBtn"], a[title="Back"], button[title="Back"], [aria-label="Back"], [data-help-id="shellBackButton"]');
-    if (b && isVisible(b) && !isBtnDisabled(b)) return closestBtn(b);
+    const selectors = [
+      '#backBtn',
+      '[id$="-backBtn"]',
+      '[id*="backBtn" i]',
+      '[data-help-id="shellBackButton"]',
+      '[id$="-navButton"]',
+      'a[title="Back"]',
+      'button[title="Back"]',
+      '[title*="Navigate Back" i]',
+      '[aria-label="Back"]',
+      '[aria-label*="Navigate Back" i]',
+    ];
+    for (let s = 0; s < selectors.length; s++) {
+      let nodes = [];
+      try { nodes = document.querySelectorAll(selectors[s]); } catch (e) {}
+      for (let i = 0; i < nodes.length; i++) {
+        const b = nodes[i];
+        if (!b || (hudEl && hudEl.contains(b))) continue;
+        if (!isVisible(b) || isBtnDisabled(b)) continue;
+        return closestBtn(b);
+      }
+    }
+    const allBtns = document.querySelectorAll(BTN_SEL);
+    for (let i = 0; i < allBtns.length; i++) {
+      const b = closestBtn(allBtns[i]);
+      if (!b || (hudEl && hudEl.contains(b)) || !isVisible(b) || isBtnDisabled(b)) continue;
+      const r = b.getBoundingClientRect();
+      if (r.top > 150) continue;
+      const lbl = getElLabel(b);
+      if (/^(?:navigate\\s*back|back|exit\\s*full\\s*screen)$/i.test(lbl)) return b;
+    }
     return null;
   }
 
@@ -2634,9 +2706,50 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
     return isRowChecked(rowObj.chkEl, rowObj.rowEl) === shouldCheck;
   }
 
-  // Uncheck EVERY selected row + header select-all checkbox on Manage Billing Documents list
-  async function deselectAllTableRows() {
+  function findClearSelectionBtn() {
+    const cands = document.querySelectorAll('button, [role="button"], [id$="-clearSelection"], [aria-label*="Deselect" i], [title*="Deselect" i], [aria-label*="Clear Selection" i], [title*="Clear Selection" i]');
+    for (let i = 0; i < cands.length; i++) {
+      const b = closestBtn(cands[i]);
+      if (!b || (hudEl && hudEl.contains(b)) || !isVisible(b) || isBtnDisabled(b)) continue;
+      const lbl = getElLabel(b);
+      if (/deselect\\s*all|clear\\s*selection/i.test(lbl)) return b;
+    }
+    return null;
+  }
+
+  function findHeaderSelectAllCheckboxes() {
+    const out = [];
+    const hdrChks = document.querySelectorAll('th input[type="checkbox"], th [role="checkbox"], [role="columnheader"] [role="checkbox"], [id$="-sa"]');
+    for (let i = 0; i < hdrChks.length; i++) {
+      const c = hdrChks[i];
+      if (!c || (hudEl && hudEl.contains(c)) || !isVisible(c)) continue;
+      if (out.indexOf(c) === -1) out.push(c);
+    }
+    return out;
+  }
+
+  // Uncheck EVERY selected row + header select-all checkbox (including offscreen >20 rows after SAP Back reset!)
+  async function deselectAllTableRows(opts) {
     let uncheckedCount = 0;
+    const preRows = scanBillingTable();
+    const preCheckedCount = preRows.filter((r) => r.chkEl && isRowChecked(r.chkEl, r.rowEl)).length;
+
+    // 1. If SAP has an explicit "Deselect All" / "Clear Selection" button or checked Select-All header box, click it FIRST (clears all 60+ rows at once!)
+    const clearBtn = findClearSelectionBtn();
+    if (clearBtn && (preCheckedCount > 0 || findDisplayBtn())) {
+      sapClick(clearBtn);
+      await delay(200);
+    }
+    const hdrChks = findHeaderSelectAllCheckboxes();
+    for (let i = 0; i < hdrChks.length; i++) {
+      const c = hdrChks[i];
+      if (isRowChecked(c, null)) {
+        sapClick(c);
+        await delay(200);
+      }
+    }
+
+    // 2. Uncheck any individually checked visible rows
     const rows = scanBillingTable();
     for (let i = 0; i < rows.length; i++) {
       if (rows[i].chkEl && isRowChecked(rows[i].chkEl, rows[i].rowEl)) {
@@ -2644,21 +2757,49 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
         if (ok) uncheckedCount++;
       }
     }
-    // Also clear any stray checked header checkbox (Select All)
-    const hdrChks = document.querySelectorAll('th input[type="checkbox"], th [role="checkbox"], [role="columnheader"] [role="checkbox"]');
-    for (let i = 0; i < hdrChks.length; i++) {
-      const c = hdrChks[i];
-      if (!isVisible(c)) continue;
+
+    // 3. Re-check any header Select-All checkbox (in case it stayed checked/mixed)
+    const hdrAfter = findHeaderSelectAllCheckboxes();
+    for (let i = 0; i < hdrAfter.length; i++) {
+      const c = hdrAfter[i];
       if (isRowChecked(c, null)) {
         sapClick(c);
-        await delay(120);
-        // Double check if clicking Select All toggled all ON instead of OFF
+        await delay(180);
         const anyLeft = scanBillingTable().some((r) => r.chkEl && isRowChecked(r.chkEl, r.rowEl));
         if (anyLeft) {
           sapClick(c);
-          await delay(120);
+          await delay(180);
         }
       }
+    }
+
+    // 4. CRITICAL FOR 60+ BILLS: If Display button is STILL enabled (meaning rows > 20 behind "More" are still selected!), clear them too!
+    if (findDisplayBtn()) {
+      for (let i = 0; i < hdrAfter.length; i++) {
+        const c = hdrAfter[i];
+        // Toggle Select-All ON then OFF to wipe SAP UI5 hidden-page selection model
+        sapClick(c);
+        await delay(220);
+        sapClick(c);
+        await delay(240);
+        if (!findDisplayBtn()) break;
+      }
+    }
+    if (findDisplayBtn() && findMoreButton()) {
+      const allRows = await expandAllMoreRows({ maxClicks: 40 });
+      for (let i = 0; i < allRows.length; i++) {
+        if (allRows[i].chkEl && isRowChecked(allRows[i].chkEl, allRows[i].rowEl)) {
+          const ok = await setRowChecked(allRows[i], false);
+          if (ok) uncheckedCount++;
+        }
+      }
+    }
+
+    const remainingChecked = scanBillingTable().filter((r) => r.chkEl && isRowChecked(r.chkEl, r.rowEl)).length;
+    if (remainingChecked === 0 && uncheckedCount === 0 && preCheckedCount > 0) {
+      uncheckedCount = preCheckedCount;
+    } else if (remainingChecked === 0 && !findDisplayBtn() && opts && Number(opts.expectedCount) > uncheckedCount) {
+      uncheckedCount = Number(opts.expectedCount);
     }
     selectedMap = {};
     return uncheckedCount;
@@ -3505,9 +3646,11 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
           return;
         }
         lastActionTs = now;
+        const safeListHash = captureManageListHash();
         await send({
           type: 'BILL_PATCH_SESSION',
           bindDisplayTab: true,
+          listRouteHash: safeListHash,
           patch: {
             phase: 'SELECT_AND_DISPLAY',
             queueBills: newBills,
@@ -3527,6 +3670,7 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
         pingBusyKeepAlive(sess, '[SAP Wait] Table settle ho rahi hai...');
         return;
       }
+      captureManageListHash();
       let rows = scanBillingTable();
       if (rows.length === 0) {
         if (now - (sess.ts || 0) > 25000) {
@@ -3577,8 +3721,8 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
           if (allowRp || !isInExactPrintedHistory(b)) wantSet[normBill(b)] = true;
         });
       }
-      // Check ONLY target bill(s) and uncheck everything else (only re-query DOM when a row actually needs toggling!)
-      let liveRows = rows;
+      // Check ONLY target bill(s) and uncheck everything else (only re-query DOM if a toggle failed!)
+      const liveRows = rows;
       const normsToProcess = rows.map((r) => r.norm);
       for (let i = 0; i < normsToProcess.length; i++) {
         const curNorm = normsToProcess[i];
@@ -3586,8 +3730,11 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
         const liveRow = liveRows.find((r) => r.norm === curNorm);
         if (!liveRow) continue;
         if (isRowChecked(liveRow.chkEl, liveRow.rowEl) === wantChk) continue;
-        await setRowChecked(liveRow, wantChk);
-        if (!useSingleLoop) liveRows = scanBillingTable();
+        const ok = await setRowChecked(liveRow, wantChk);
+        if (!ok && !useSingleLoop) {
+          const fresh = scanBillingTable().find((r) => r.norm === curNorm);
+          if (fresh) await setRowChecked(fresh, wantChk);
+        }
       }
       const verifyRows = scanBillingTable();
       const targetRows = verifyRows.filter((r) => Boolean(wantSet[r.norm]));
@@ -3615,11 +3762,17 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
       lastActionTs = Date.now();
       sidebarClickedFor = '';
       backAttempted = false;
+      backAttemptCount = 0;
+      historyBackTried = false;
+      leftDisplayTs = 0;
+      backStartHash = '';
+      const preDisplayHash = captureManageListHash();
       flashEl(dispBtn, '#1d4ed8');
       sapClick(dispBtn);
       await send({
         type: 'BILL_PATCH_SESSION',
         bindDisplayTab: true,
+        listRouteHash: preDisplayHash,
         patch: {
           phase: 'WAIT_DISPLAY',
           statusMsg: useSingleLoop
@@ -3823,26 +3976,41 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
     // Step 4b (1-by-1 Single Mode): Return to Manage Billing Documents list WITHOUT stripping My_View* / active filters!
     if (sess.phase === 'RETURN_TO_LIST_NEXT') {
       if (isOnDetailDisplayRoute()) {
+        leftDisplayTs = 0;
         if (!backAttempted || now - lastActionTs > 2200) {
+          const curHash = String(window.location.hash || '');
+          const steppedWithinDisplay = Boolean(backAttempted && backStartHash && curHash !== backStartHash);
           backAttempted = true;
           backAttemptCount += 1;
           lastActionTs = now;
+          pingBusyKeepAlive(sess, '[SAP Back] Returning to Manage Billing list...');
+          const safeListHash = buildFilterSafeManageListHash(sess);
+          if ((steppedWithinDisplay || backAttemptCount >= 3) && safeListHash) {
+            try { window.location.hash = safeListHash; } catch (e) {}
+            backStartHash = curHash;
+            return;
+          }
+          backStartHash = curHash;
           const backBtn = findFioriBackBtn();
           if (backBtn) {
             sapClick(backBtn);
+          } else if (safeListHash) {
+            try { window.location.hash = safeListHash; } catch (e) {}
           } else if (!historyBackTried && backAttemptCount >= 2) {
             historyBackTried = true;
             try { window.history.back(); } catch (e) {}
-          } else if (backAttemptCount >= 4) {
+          } else if (backAttemptCount >= 6) {
             backAttempted = false;
             backAttemptCount = 0;
             historyBackTried = false;
-            // NEVER overwrite window.location.hash = '#BillingDocument-manage' (that resets My_View* filters!)
+            leftDisplayTs = 0;
+            backStartHash = '';
             await send({ type: 'BILL_STOP_SESSION', reason: 'Paused: Back button nahi mila. Filters safe rakhne ke liye auto-reload nahi kiya — Back dabakar Resume karein.' });
           }
         }
         return;
       }
+      if (!leftDisplayTs) leftDisplayTs = now;
       if (isBusyOverlayVisible()) {
         pingBusyKeepAlive(sess, '[SAP Wait] List wapas load ho rahi hai...');
         return;
@@ -3852,42 +4020,62 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
         backAttempted = false;
         backAttemptCount = 0;
         historyBackTried = false;
+        leftDisplayTs = 0;
+        backStartHash = '';
         lastActionTs = now;
         const nextBill = (sess.queueBills && sess.queueBills[sess.cursor]) || '';
         await send({
           type: 'BILL_PATCH_SESSION',
           bindDisplayTab: true,
+          listRouteHash: captureManageListHash(),
           patch: {
             phase: 'SELECT_AND_DISPLAY',
             statusMsg: 'Ticking Next Bill (' + ((sess.cursor || 0) + 1) + '/' + (sess.queueBills ? sess.queueBills.length : 0) + '): ' + nextBill + '...',
           },
         });
-      } else if (now - (sess.ts || 0) > 30000) {
+      } else if (leftDisplayTs > 0 && now - leftDisplayTs > 30000) {
         backAttempted = false;
         backAttemptCount = 0;
         historyBackTried = false;
+        leftDisplayTs = 0;
+        backStartHash = '';
         await send({ type: 'BILL_STOP_SESSION', reason: 'Paused: Manage Billing list wapas load nahi hui (filters untouched).' });
       }
       return;
     }
 
-    // Step 5: AFTER ALL PRINTED -> GO BACK TO LIST (FILTER-SAFE!) & DESELECT ALL CHECKBOXES!
+    // Step 5: AFTER ALL PRINTED -> GO BACK TO LIST (FILTER-SAFE!) & DESELECT ALL CHECKBOXES (60+ SAFE)!
     if (sess.phase === 'DESELECT_LIST') {
       if (isOnDetailDisplayRoute()) {
-        if (!backAttempted || now - lastActionTs > 4000) {
+        leftDisplayTs = 0;
+        if (!backAttempted || now - lastActionTs > 2000) {
+          const curHash = String(window.location.hash || '');
+          const steppedWithinDisplay = Boolean(backAttempted && backStartHash && curHash !== backStartHash);
           backAttempted = true;
           backAttemptCount += 1;
           lastActionTs = now;
+          pingBusyKeepAlive(sess, 'All bills printed — returning to Manage Billing list...');
+          const safeListHash = buildFilterSafeManageListHash(sess);
+          // In Multi mode (e.g. 60 bills), Fiori Back steps back 1 bill per click (B60->B59->B58); jump straight to saved filter-safe list hash!
+          if ((steppedWithinDisplay || backAttemptCount >= 2) && safeListHash) {
+            try { window.location.hash = safeListHash; } catch (e) {}
+            backStartHash = curHash;
+            return;
+          }
+          backStartHash = curHash;
           const backBtn = findFioriBackBtn();
           if (backBtn) {
             sapClick(backBtn);
-          } else if (!historyBackTried && backAttemptCount >= 2) {
-            historyBackTried = true;
+          } else if (safeListHash) {
+            try { window.location.hash = safeListHash; } catch (e) {}
+          } else if (backAttemptCount < 5) {
             try { window.history.back(); } catch (e) {}
-          } else if (backAttemptCount >= 4) {
+          } else {
             backAttempted = false;
             backAttemptCount = 0;
             historyBackTried = false;
+            leftDisplayTs = 0;
+            backStartHash = '';
             const fails = Array.isArray(sess.failedBills) ? sess.failedBills.length : 0;
             await send({
               type: 'BILL_STOP_SESSION',
@@ -3898,26 +4086,46 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
         }
         return;
       }
+      if (!leftDisplayTs) leftDisplayTs = now;
       if (isBusyOverlayVisible()) {
         pingBusyKeepAlive(sess, '[SAP Wait] Checkboxes clear karne ke liye list load ho rahi hai...');
+        return;
+      }
+      // Give SAP UI5 ~350ms after returning from Display to finish rendering row selections before deselecting
+      if (now - leftDisplayTs < 350) {
         return;
       }
       const rows = scanBillingTable();
       if (rows.length > 0) {
         lastActionTs = now;
-        const cleared = await deselectAllTableRows();
-        scannedRows = scanBillingTable();
         const totalDone = (sess.queueBills && sess.queueBills.length) || 0;
+        let cleared = await deselectAllTableRows({ expectedCount: totalDone });
+        await delay(250);
+        // Second verification pass: if SAP re-applied selection or >20 rows were still checked, clear again!
+        const stillAny = scanBillingTable().some((r) => r.chkEl && isRowChecked(r.chkEl, r.rowEl)) || Boolean(findDisplayBtn());
+        if (stillAny) {
+          const cleared2 = await deselectAllTableRows({ expectedCount: totalDone });
+          cleared = Math.max(cleared, cleared2);
+        }
+        scannedRows = scanBillingTable();
         const fails = Array.isArray(sess.failedBills) ? sess.failedBills.length : 0;
         const okCnt = Math.max(0, totalDone - fails);
         backAttempted = false;
+        backAttemptCount = 0;
+        historyBackTried = false;
+        leftDisplayTs = 0;
+        backStartHash = '';
         await send({
           type: 'BILL_STOP_SESSION',
           phase: 'DONE',
           reason: 'DONE! ' + okCnt + '/' + totalDone + ' bill(s) printed' + (fails > 0 ? ' (' + fails + ' failed)' : '') + ' & ' + cleared + ' row(s) deselected (Last: ' + (state.lastPrintedBillNo || 'OK') + ')',
         });
-      } else if (now - (sess.ts || 0) > 25000) {
+      } else if (leftDisplayTs > 0 && now - leftDisplayTs > 30000) {
         backAttempted = false;
+        backAttemptCount = 0;
+        historyBackTried = false;
+        leftDisplayTs = 0;
+        backStartHash = '';
         const fails = Array.isArray(sess.failedBills) ? sess.failedBills.length : 0;
         await send({
           type: 'BILL_STOP_SESSION',
@@ -3977,6 +4185,11 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
 
     if (fromGo) {
       selectedMap = {};
+      backAttempted = false;
+      backAttemptCount = 0;
+      historyBackTried = false;
+      leftDisplayTs = 0;
+      backStartHash = '';
       const goBtn = findGoBtn();
       if (goBtn) {
         flashEl(goBtn, '#1d4ed8');
@@ -3985,6 +4198,7 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
           runMode: 'from_go',
           phase: 'WAIT_LIST',
           queueBills: [],
+          listRouteHash: captureManageListHash(),
           goWaitMinTs: Date.now() + 1400,
           autoPopOut: Boolean(state.settings && state.settings.keepInOwnWindow === true),
           statusMsg: Boolean(state.settings && state.settings.autoStartPrintAfterGo === true)
@@ -4050,6 +4264,11 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
         syncHud();
         return;
       }
+      backAttempted = false;
+      backAttemptCount = 0;
+      historyBackTried = false;
+      leftDisplayTs = 0;
+      backStartHash = '';
       await send({
         type: 'BILL_START_SESSION',
         runMode: 'from_list',
@@ -4057,6 +4276,7 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
         queueBills: toPrint,
         queueMeta,
         reprintNorms,
+        listRouteHash: captureManageListHash(),
         autoPopOut: Boolean(state.settings && state.settings.keepInOwnWindow === true),
         statusMsg: (blockedStaleCount > 0 ? ('[' + blockedStaleCount + ' already-printed skipped] ') : '') + 'Ticking ' + toPrint.length + ' bill(s) & clicking Display...',
       });
@@ -4242,7 +4462,7 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
     if (!IS_TOP || hudEl) return;
     hudEl = el('div', 'position:fixed;top:56px;right:18px;width:344px;z-index:2147483640;background:#fff;border:2px solid #0f172a;border-radius:10px;box-shadow:0 12px 30px rgba(0,0,0,0.28);font-family:Segoe UI,system-ui,sans-serif;font-size:11.5px;color:#0f172a;overflow:hidden;');
     const hdr = el('div', 'background:#0f172a;color:#fff;padding:7px 9px;display:flex;align-items:center;justify-content:space-between;gap:4px;cursor:move;user-select:none;');
-    hdr.appendChild(el('span', 'font-weight:700;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;', 'GD · Bill Print Bot v3.3'));
+    hdr.appendChild(el('span', 'font-weight:700;font-size:11.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;', 'GD · Bill Print Bot v3.4'));
     const hdrRight = el('div', 'display:flex;align-items:center;gap:3px;flex-shrink:0;');
     const designBtn = el('button', 'background:#1e293b;color:#cbd5e1;border:1px solid #475569;border-radius:3px;padding:1px 5px;cursor:pointer;font-size:9.5px;font-weight:800;', '🎨');
     designBtn.type = 'button';
@@ -5142,12 +5362,18 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
       const cbOk = await verifyCreatedByGuardOrStop(false);
       if (!cbOk) return;
       selectedMap = {};
+      backAttempted = false;
+      backAttemptCount = 0;
+      historyBackTried = false;
+      leftDisplayTs = 0;
+      backStartHash = '';
       const goAutoStart = Boolean(state.settings && state.settings.autoStartPrintAfterGo === true);
       await send({
         type: 'BILL_START_SESSION',
         runMode: 'auto_go',
         phase: 'WAIT_LIST',
         queueBills: [],
+        listRouteHash: captureManageListHash(),
         goWaitMinTs: Date.now() + 1200,
         autoPopOut: Boolean(state.settings && state.settings.keepInOwnWindow === true),
         statusMsg: goAutoStart
@@ -5209,7 +5435,7 @@ const EXT_BILL_CONTENT_JS = `// GaadiDispatch SAP Fiori Manage Billing Documents
       const st = state.settings || {};
       const payload = {
         app: 'BILL_PRINT',
-        version: '3.3.0',
+        version: '3.4.0',
         running: Boolean(sess.running),
         phase: String(sess.phase || 'IDLE'),
         cursor: curIdx,
@@ -5609,10 +5835,11 @@ echo.
 pause
 `;
 
-const EXT_BILL_README_TXT = `GAADIDISPATCH — SAP FIORI MANAGE BILLING DOCUMENTS BULK PRINT BOT v3.3
+const EXT_BILL_README_TXT = `GAADIDISPATCH — SAP FIORI MANAGE BILLING DOCUMENTS BULK PRINT BOT v3.4
 =======================================================================
 
-WHAT'S NEW IN v3.3:
+WHAT'S NEW IN v3.4:
+- FIXED 60+ BILL BACK & DESELECT: 50-60+ bills print hone ke baad Display se seedha Manage Billing List (?sap-iapp-state filters safe rakhte hue) par wapas aata hai aur "More [20/N]" pagination / Header Select-All ke saath sabhi selected rows deselect karta hai.
 - VEHICLE NO CHECK ("🚛 Veh Check: ON"): Agar SAP Manage Billing list table ya Billing Document Display page par Vehicle No khali / - / NA ho, to bot print block karke Failed list me Sequence Lock kar dega (column hidden hone par safe skip).
 - BOTH "Auto-Go" & "Go par Auto-Print Start" DEFAULT OFF (+ Auto-Migration).
 - STRICT PRINT VERIFICATION: %PDF- header + cw.print() confirm hone par hi Printed mark hota hai.
@@ -5649,21 +5876,55 @@ export function downloadPermanentShortcutBat(): string {
   return fileName;
 }
 
-export async function downloadFioriBillPrintExtensionZip(): Promise<string> {
-  const fileName = 'GaadiDispatch_Fiori_BillPrint_Bot_v3_3.zip';
-  const blob = await createZipArchiveBlob([
-    { path: 'manifest.json', data: EXT_BILL_MANIFEST_JSON },
-    { path: 'background.js', data: EXT_BILL_BACKGROUND_JS },
-    { path: 'popup.html', data: EXT_BILL_POPUP_HTML },
-    { path: 'popup.css', data: EXT_BILL_POPUP_CSS },
-    { path: 'popup.js', data: EXT_BILL_POPUP_JS },
-    { path: 'content.js', data: EXT_BILL_CONTENT_JS },
-    { path: 'icon.png', data: base64ToUint8ArrayBill(EXT_BILL_ICON_B64) },
-    { path: 'MAKE_PERMANENT_AUTO_PRINT_SHORTCUT.bat', data: PERMANENT_AUTO_PRINT_SHORTCUT_BAT },
-    { path: 'START_CHROME_AUTO_PRINT.bat', data: CHROME_AUTO_PRINT_BAT },
-    { path: 'START_EDGE_AUTO_PRINT.bat', data: EDGE_AUTO_PRINT_BAT },
-    { path: 'README_SETUP.txt', data: EXT_BILL_README_TXT },
-  ]);
+export type BillPrintBotVersionId = '3.4';
+
+export interface BillPrintBotVersionMeta {
+  id: BillPrintBotVersionId;
+  semver: string;
+  label: string;
+  tag: string;
+  note: string;
+  fileName: string;
+}
+
+export const BILL_PRINT_BOT_VERSIONS: readonly BillPrintBotVersionMeta[] = [
+  {
+    id: '3.4',
+    semver: '3.4.0',
+    label: 'v3.4',
+    tag: 'Latest',
+    note: '60+ Bill Back & Deselect fix + Veh Check + strict %PDF- verify',
+    fileName: 'GaadiDispatch_Fiori_BillPrint_Bot_v3_4.zip',
+  },
+];
+
+export function buildFioriBillPrintExtensionFiles(_version: BillPrintBotVersionId = '3.4'): {
+  fileName: string;
+  files: Array<{ path: string; data: string | Uint8Array }>;
+} {
+  return {
+    fileName: 'GaadiDispatch_Fiori_BillPrint_Bot_v3_4.zip',
+    files: [
+      { path: 'manifest.json', data: EXT_BILL_MANIFEST_JSON },
+      { path: 'background.js', data: EXT_BILL_BACKGROUND_JS },
+      { path: 'popup.html', data: EXT_BILL_POPUP_HTML },
+      { path: 'popup.css', data: EXT_BILL_POPUP_CSS },
+      { path: 'popup.js', data: EXT_BILL_POPUP_JS },
+      { path: 'content.js', data: EXT_BILL_CONTENT_JS },
+      { path: 'icon.png', data: base64ToUint8ArrayBill(EXT_BILL_ICON_B64) },
+      { path: 'MAKE_PERMANENT_AUTO_PRINT_SHORTCUT.bat', data: PERMANENT_AUTO_PRINT_SHORTCUT_BAT },
+      { path: 'START_CHROME_AUTO_PRINT.bat', data: CHROME_AUTO_PRINT_BAT },
+      { path: 'START_EDGE_AUTO_PRINT.bat', data: EDGE_AUTO_PRINT_BAT },
+      { path: 'README_SETUP.txt', data: EXT_BILL_README_TXT },
+    ],
+  };
+}
+
+export async function downloadFioriBillPrintExtensionZip(
+  version: BillPrintBotVersionId = '3.4'
+): Promise<string> {
+  const { fileName, files } = buildFioriBillPrintExtensionFiles(version);
+  const blob = await createZipArchiveBlob(files);
 
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');

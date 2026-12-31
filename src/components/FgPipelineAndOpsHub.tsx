@@ -103,7 +103,7 @@ interface FgPipelineAndOpsHubProps {
   onOpenSapBillingReconciler?: () => void;
 }
 
-export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
+export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = React.memo(({
   cleanedData,
   archive,
   openingFgStock,
@@ -2169,4 +2169,4 @@ export const FgPipelineAndOpsHub: React.FC<FgPipelineAndOpsHubProps> = ({
       )}
     </div>
   );
-};
+});

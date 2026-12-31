@@ -2865,6 +2865,75 @@ export function reconcileSapBillingAgainstArchive(
   const allBuckets = Array.from(deliveryBucketMap.values());
   const matchedRowIndices = new Set<number>();
 
+  // Pre-build exact lookup indexes (preserving bucket insertion order) so multi-pass matching
+  // and stale-claim checks avoid repeated full scans over allBuckets.
+  const getVehIndexKey = (normVeh: string): string =>
+    normVeh.length >= 4 ? normVeh.slice(-4) : normVeh;
+
+  const bucketsByObd = new Map<string, SapDeliveryBucket[]>();
+  const bucketsBySo = new Map<string, SapDeliveryBucket[]>();
+  const bucketsByVehKey = new Map<string, SapDeliveryBucket[]>();
+  const bucketsByPartyKey = new Map<string, SapDeliveryBucket[]>();
+  const pushToBucketMap = (map: Map<string, SapDeliveryBucket[]>, key: string, sb: SapDeliveryBucket) => {
+    if (!key) return;
+    let arr = map.get(key);
+    if (!arr) {
+      arr = [];
+      map.set(key, arr);
+    }
+    arr.push(sb);
+  };
+  for (const sb of allBuckets) {
+    if (sb.normObd) pushToBucketMap(bucketsByObd, sb.normObd, sb);
+    if (sb.normSo) pushToBucketMap(bucketsBySo, sb.normSo, sb);
+    if (sb.normVeh) pushToBucketMap(bucketsByVehKey, getVehIndexKey(sb.normVeh), sb);
+    const seenPartyKeys = new Set<string>();
+    for (const pk of [sb.normDrKey, sb.normAgKey, sb.normPosKey]) {
+      if (pk && !seenPartyKeys.has(pk)) {
+        seenPartyKeys.add(pk);
+        pushToBucketMap(bucketsByPartyKey, pk, sb);
+      }
+    }
+  }
+
+  const getBucketsForObdSet = (obdSet: Set<string>): SapDeliveryBucket[] => {
+    if (obdSet.size === 0) return [];
+    const out: SapDeliveryBucket[] = [];
+    const seenIds = new Set<number>();
+    obdSet.forEach((tok) => {
+      const list = bucketsByObd.get(tok);
+      if (!list) return;
+      for (const sb of list) {
+        if (!seenIds.has(sb.id)) {
+          seenIds.add(sb.id);
+          out.push(sb);
+        }
+      }
+    });
+    if (out.length > 1) out.sort((a, b) => a.id - b.id);
+    return out;
+  };
+
+  const getBucketsForPartyKeys = (lg: LineGroupItem): SapDeliveryBucket[] => {
+    const keys = [lg.normDrKey, lg.normAgKey, lg.normPosKey].filter(Boolean);
+    if (keys.length === 0) return [];
+    if (keys.length === 1) return bucketsByPartyKey.get(keys[0]) || [];
+    const out: SapDeliveryBucket[] = [];
+    const seenIds = new Set<number>();
+    for (const k of keys) {
+      const list = bucketsByPartyKey.get(k);
+      if (!list) continue;
+      for (const sb of list) {
+        if (!seenIds.has(sb.id)) {
+          seenIds.add(sb.id);
+          out.push(sb);
+        }
+      }
+    }
+    if (out.length > 1) out.sort((a, b) => a.id - b.id);
+    return out;
+  };
+
   // Group archive by demandId and aggregate per SO+Material inside each demand
   const recoDateIso = normalizeDateIso(meta?.recoDateIso) || localDateIso();
   const todayIso = recoDateIso;
@@ -3087,6 +3156,18 @@ export function reconcileSapBillingAgainstArchive(
     };
   });
 
+  const demandsByVehKey = new Map<string, DemandRecoState[]>();
+  for (const ds of demandStates) {
+    if (!ds.b.normVeh) continue;
+    const vk = getVehIndexKey(ds.b.normVeh);
+    let arr = demandsByVehKey.get(vk);
+    if (!arr) {
+      arr = [];
+      demandsByVehKey.set(vk, arr);
+    }
+    arr.push(ds);
+  }
+
   const demandMatches: SapBillingDemandMatch[] = [];
   const mismatches: SapBillingQtyMismatch[] = [];
   const summaryDemandRows: SapBillingDateDemandRow[] = [];
@@ -3132,7 +3213,9 @@ export function reconcileSapBillingAgainstArchive(
     excludeDemandId: string
   ): boolean => {
     if (!sb.normVeh) return false;
-    return demandStates.some((other) => {
+    const candidates = demandsByVehKey.get(getVehIndexKey(sb.normVeh));
+    if (!candidates || candidates.length === 0) return false;
+    return candidates.some((other) => {
       if (other.b.demandId === excludeDemandId) return false;
       if (!other.b.normVeh || !vehMatchesForSapReco(sb.normVeh, other.b.normVeh)) return false;
       if (!isDateCompatibleForDemand(other, sb, false)) return false;
@@ -3196,11 +3279,8 @@ export function reconcileSapBillingAgainstArchive(
 
   const hasStaleMisPunchedLineObdInFile = (ds: DemandRecoState, lg: LineGroupItem): boolean => {
     if (lg.lineObdSet.size === 0 || !ds.b.normVeh) return false;
-    const presentBuckets = allBuckets.filter(
-      (x) =>
-        x.normObd &&
-        lg.lineObdSet.has(x.normObd) &&
-        (!lg.normMat || !x.normMat || materialsMatchForSapReco(lg.normMat, x.normMat))
+    const presentBuckets = getBucketsForObdSet(lg.lineObdSet).filter(
+      (x) => !lg.normMat || !x.normMat || materialsMatchForSapReco(lg.normMat, x.normMat)
     );
     if (presentBuckets.length === 0) return false;
     return presentBuckets.every((x) => x.consumed || isStaleCrossTruckExistingObd(ds, lg, x));
@@ -3232,7 +3312,7 @@ export function reconcileSapBillingAgainstArchive(
       ds.b.demandDateIso &&
       sb.docDateIso &&
       ds.b.demandDateIso < sb.docDateIso &&
-      !allBuckets.some((x) => x.normObd && lg.lineObdSet.has(x.normObd))
+      !Array.from(lg.lineObdSet).some((obd) => bucketsByObd.has(obd))
     ) {
       return true;
     }
@@ -3371,7 +3451,7 @@ export function reconcileSapBillingAgainstArchive(
 
       if (byObdGroup.size <= 1) {
         picked = poolToRefine;
-      } else if (picked.length === 0 || byObdGroup.size > 1 || b.existingObdSet.size <= 1) {
+      } else {
         const obdEntries = Array.from(byObdGroup.values()).map((grp) => ({
           grp,
           sumQty: grp.reduce((s, x) => s + x.totalQty, 0),
@@ -3443,17 +3523,13 @@ export function reconcileSapBillingAgainstArchive(
         });
       };
 
-      const extraSplitBuckets = allBuckets.filter((sb) => {
+      const splitPool = effectiveSoForSplit
+        ? bucketsBySo.get(effectiveSoForSplit) || []
+        : allBuckets;
+      const extraSplitBuckets = splitPool.filter((sb) => {
         if (sb.consumed || pickedIdSet.has(sb.id)) return false;
         if (sb.totalQty <= 0) return false;
         if (otherDemandHasExactVehicleClaim(sb, b.demandId)) return false;
-        if (sb.normObd) {
-          const owners = obdOwnerDemandMap.get(sb.normObd);
-          if (owners && owners.size > 0 && !owners.has(b.demandId)) {
-            // Only skip if that owner actually matches the vehicle or doesn't have a stale cross-truck OBD
-            if (otherDemandHasExactVehicleClaim(sb, b.demandId)) return false;
-          }
-        }
         if (lg.normMat) {
           if (!sb.normMat || !materialsMatchForSapReco(lg.normMat, sb.normMat)) return false;
         }
@@ -3686,13 +3762,11 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 0: Verified Already-Punched OBD Lock (releases stale cross-truck mis-punched OBDs so real truck claims them)
   runGlobalPass((ds, lg, effectiveSo) => {
     if (ds.b.existingObdSet.size === 0) return [];
-    return allBuckets.filter((sb) => {
+    const obdPool = getBucketsForObdSet(
+      lg.lineObdSet.size > 0 ? lg.lineObdSet : ds.b.existingObdSet
+    );
+    return obdPool.filter((sb) => {
       if (sb.consumed || !sb.normObd) return false;
-      const inObd =
-        lg.lineObdSet.size > 0
-          ? lg.lineObdSet.has(sb.normObd)
-          : ds.b.existingObdSet.has(sb.normObd);
-      if (!inObd) return false;
       if (sb.normMat && lg.normMat && !materialsMatchForSapReco(lg.normMat, sb.normMat)) {
         return false;
       }
@@ -3710,12 +3784,13 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 1A: Exact Vehicle + Exact SO + Material + Exact Qty
   runGlobalPass((ds, lg, effectiveSo) => {
     if (!ds.b.normVeh || !effectiveSo || !lg.normMat) return [];
-    const base = allBuckets.filter(
+    const soPool = bucketsBySo.get(effectiveSo);
+    if (!soPool) return [];
+    const base = soPool.filter(
       (sb) =>
         !sb.consumed &&
         sb.normVeh &&
         vehMatchesForSapReco(sb.normVeh, ds.b.normVeh) &&
-        sb.normSo === effectiveSo &&
         materialsMatchForSapReco(lg.normMat, sb.normMat) &&
         isDateCompatibleForDemand(ds, sb, false) &&
         isObdTripCompatibleForLine(ds, sb, lg)
@@ -3726,12 +3801,13 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 1B: Exact Vehicle + Exact SO + Material (any qty)
   runGlobalPass((ds, lg, effectiveSo) => {
     if (!ds.b.normVeh || !effectiveSo || !lg.normMat) return [];
-    return allBuckets.filter(
+    const soPool = bucketsBySo.get(effectiveSo);
+    if (!soPool) return [];
+    return soPool.filter(
       (sb) =>
         !sb.consumed &&
         sb.normVeh &&
         vehMatchesForSapReco(sb.normVeh, ds.b.normVeh) &&
-        sb.normSo === effectiveSo &&
         materialsMatchForSapReco(lg.normMat, sb.normMat) &&
         isDateCompatibleForDemand(ds, sb, false) &&
         isObdTripCompatibleForLine(ds, sb, lg)
@@ -3741,7 +3817,9 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 2A: Exact Vehicle + Party (DR/AG/POS or Name) + Material + Non-contradicting SO + Exact Qty
   runGlobalPass((ds, lg, effectiveSo) => {
     if (!ds.b.normVeh || !lg.normMat) return [];
-    const base = allBuckets.filter(
+    const vehPool = bucketsByVehKey.get(getVehIndexKey(ds.b.normVeh));
+    if (!vehPool) return [];
+    const base = vehPool.filter(
       (sb) =>
         !sb.consumed &&
         sb.normVeh &&
@@ -3758,7 +3836,9 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 2B: Exact Vehicle + Party + Material + Exact Qty (even if SAP billed a sibling SO of the same party on the SAME physical truck!)
   runGlobalPass((ds, lg) => {
     if (!ds.b.normVeh || !lg.normMat) return [];
-    const base = allBuckets.filter(
+    const vehPool = bucketsByVehKey.get(getVehIndexKey(ds.b.normVeh));
+    if (!vehPool) return [];
+    const base = vehPool.filter(
       (sb) =>
         !sb.consumed &&
         sb.normVeh &&
@@ -3774,7 +3854,9 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 2C: Exact Vehicle + Party + Material + Non-contradicting SO (any qty)
   runGlobalPass((ds, lg, effectiveSo) => {
     if (!ds.b.normVeh || !lg.normMat) return [];
-    return allBuckets.filter(
+    const vehPool = bucketsByVehKey.get(getVehIndexKey(ds.b.normVeh));
+    if (!vehPool) return [];
+    return vehPool.filter(
       (sb) =>
         !sb.consumed &&
         sb.normVeh &&
@@ -3790,7 +3872,9 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 2D: Exact Vehicle + Party + Material (any qty, sibling SO allowed on same truck)
   runGlobalPass((ds, lg) => {
     if (!ds.b.normVeh || !lg.normMat) return [];
-    return allBuckets.filter(
+    const vehPool = bucketsByVehKey.get(getVehIndexKey(ds.b.normVeh));
+    if (!vehPool) return [];
+    return vehPool.filter(
       (sb) =>
         !sb.consumed &&
         sb.normVeh &&
@@ -3849,11 +3933,12 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 4A: Exact SO + Material + Exact Qty (when Vehicle is blank or changed at gate, avoiding other trucks' exact claims)
   runGlobalPass((ds, lg, effectiveSo) => {
     if (!effectiveSo || !lg.normMat) return [];
-    const base = allBuckets.filter(
+    const soPool = bucketsBySo.get(effectiveSo);
+    if (!soPool) return [];
+    const base = soPool.filter(
       (sb) =>
         !sb.consumed &&
         !otherDemandHasExactVehicleClaim(sb, ds.b.demandId) &&
-        sb.normSo === effectiveSo &&
         materialsMatchForSapReco(lg.normMat, sb.normMat) &&
         isDateCompatibleForDemand(ds, sb, false)
     );
@@ -3863,11 +3948,12 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 4B: Exact SO + Material (any qty, avoiding other trucks' exact claims)
   runGlobalPass((ds, lg, effectiveSo) => {
     if (!effectiveSo || !lg.normMat) return [];
-    return allBuckets.filter(
+    const soPool = bucketsBySo.get(effectiveSo);
+    if (!soPool) return [];
+    return soPool.filter(
       (sb) =>
         !sb.consumed &&
         !otherDemandHasExactVehicleClaim(sb, ds.b.demandId) &&
-        sb.normSo === effectiveSo &&
         materialsMatchForSapReco(lg.normMat, sb.normMat) &&
         isDateCompatibleForDemand(ds, sb, false)
     );
@@ -3876,11 +3962,12 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 4C: Header-level SO match ONLY when SAP file has NO Material codes
   runGlobalPass((ds, _lg, effectiveSo) => {
     if (!effectiveSo || sapHasMaterialCodes) return [];
-    return allBuckets.filter(
+    const soPool = bucketsBySo.get(effectiveSo);
+    if (!soPool) return [];
+    return soPool.filter(
       (sb) =>
         !sb.consumed &&
         !otherDemandHasExactVehicleClaim(sb, ds.b.demandId) &&
-        sb.normSo === effectiveSo &&
         !sb.normMat &&
         isDateCompatibleForDemand(ds, sb, false)
     );
@@ -3889,7 +3976,9 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 5A: DR/AG/POS + Material + Exact Qty (preferring non-conflicting vehicles)
   runGlobalPass((ds, lg, effectiveSo) => {
     if (!(lg.normDrKey || lg.normAgKey || lg.normPosKey) || !lg.normMat) return [];
-    const base = allBuckets.filter(
+    const partyPool = getBucketsForPartyKeys(lg);
+    if (partyPool.length === 0) return [];
+    const base = partyPool.filter(
       (sb) =>
         !sb.consumed &&
         !otherDemandHasExactVehicleClaim(sb, ds.b.demandId) &&
@@ -3905,7 +3994,9 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 5B: DR/AG/POS + Material (any qty, avoiding other trucks' exact claims)
   runGlobalPass((ds, lg, effectiveSo) => {
     if (!(lg.normDrKey || lg.normAgKey || lg.normPosKey) || !lg.normMat) return [];
-    return allBuckets.filter(
+    const partyPool = getBucketsForPartyKeys(lg);
+    if (partyPool.length === 0) return [];
+    return partyPool.filter(
       (sb) =>
         !sb.consumed &&
         !otherDemandHasExactVehicleClaim(sb, ds.b.demandId) &&
@@ -3920,8 +4011,10 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 6A: Existing OBD (+ Material) ONLY if neither SO nor DR explicitly contradicts this line
   runGlobalPass((ds, lg, effectiveSo) => {
     if (ds.b.existingObdSet.size === 0) return [];
-    return allBuckets.filter((sb) => {
-      if (sb.consumed || !sb.normObd || !ds.b.existingObdSet.has(sb.normObd)) return false;
+    const obdPool = getBucketsForObdSet(ds.b.existingObdSet);
+    if (obdPool.length === 0) return [];
+    return obdPool.filter((sb) => {
+      if (sb.consumed || !sb.normObd) return false;
       if (sb.normMat && lg.normMat && !materialsMatchForSapReco(lg.normMat, sb.normMat)) {
         return false;
       }
@@ -3934,7 +4027,9 @@ export function reconcileSapBillingAgainstArchive(
   // PASS 6B: Vehicle + Material when SO or DR is missing on archive side
   runGlobalPass((ds, lg, effectiveSo) => {
     if (!lg.normMat || !ds.b.normVeh || (effectiveSo && lg.normDrKey)) return [];
-    return allBuckets.filter(
+    const vehPool = bucketsByVehKey.get(getVehIndexKey(ds.b.normVeh));
+    if (!vehPool) return [];
+    return vehPool.filter(
       (sb) =>
         !sb.consumed &&
         sb.normVeh &&

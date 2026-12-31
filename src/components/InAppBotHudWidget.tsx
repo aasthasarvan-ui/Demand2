@@ -68,6 +68,7 @@ interface InAppBotHudWidgetProps {
   cleanedData: CleanedOrderRow[];
   fgStock: FgStockItem[];
   materialSlocs: Record<string, string>;
+  demandMeta?: Record<string, { driverMobile?: string }>;
   onRunVl01nBot: (focusTab?: boolean) => void;
   onStopVl01nBot: () => void;
   onStopBillBot: () => void;
@@ -102,6 +103,7 @@ export const InAppBotHudWidget: React.FC<InAppBotHudWidgetProps> = ({
   cleanedData,
   fgStock,
   materialSlocs,
+  demandMeta,
   onRunVl01nBot,
   onStopVl01nBot,
   onStopBillBot,
@@ -264,6 +266,7 @@ export const InAppBotHudWidget: React.FC<InAppBotHudWidgetProps> = ({
       archive,
       cleanedData,
       materialSlocs,
+      demandMeta,
       dc10SeparateSkus: dc10Skus,
     });
     const filtered = applySkuLedgerToQueuePayload(basePayload, effectiveLedger, true).payload;
@@ -322,7 +325,7 @@ export const InAppBotHudWidget: React.FC<InAppBotHudWidgetProps> = ({
       missingSlocs: Array.from(missingSlocSet),
       hasFgData: fgStock.length > 0,
     };
-  }, [fgStock, materialSlocs, archive, currentMatrix, cleanedData, queueScope, selectedDateIso, demandSummaries]);
+  }, [fgStock, materialSlocs, demandMeta, archive, currentMatrix, cleanedData, queueScope, selectedDateIso, demandSummaries]);
 
   // Shift-End 1-Page Reconciliation (Demand -> OBD -> Billing -> Print)
   const shiftAuditRows = useMemo(() => {
@@ -494,6 +497,7 @@ export const InAppBotHudWidget: React.FC<InAppBotHudWidgetProps> = ({
         archive,
         cleanedData,
         materialSlocs,
+        demandMeta,
         skipAutoDc10Split: true,
         dc10SeparateSkus: dc10Skus,
       });
@@ -520,6 +524,7 @@ export const InAppBotHudWidget: React.FC<InAppBotHudWidgetProps> = ({
       archive,
       cleanedData,
       materialSlocs,
+      demandMeta,
       dc10SeparateSkus: dc10Skus,
     });
     const payload = applySkuLedgerToQueuePayload(basePayload, effectiveLedger, true).payload;
@@ -663,7 +668,7 @@ export const InAppBotHudWidget: React.FC<InAppBotHudWidgetProps> = ({
               : 'Sync & Delivery HUD'}
           </span>
           <span className="px-1.5 py-0.5 rounded bg-sky-500 text-slate-950 font-mono font-extrabold text-[9.5px] leading-none shrink-0">
-            {activeTab === 'vl01n' ? 'v8.8' : activeTab === 'billing' ? 'v3.3' : 'v1.4'}
+            {activeTab === 'vl01n' ? 'v8.15' : activeTab === 'billing' ? 'v3.4' : 'v1.4'}
           </span>
         </div>
 
@@ -1713,12 +1718,12 @@ export const InAppBotHudWidget: React.FC<InAppBotHudWidgetProps> = ({
               </div>
             </div>
 
-            {/* Delivery Note Print Bot v1.6 Card */}
+            {/* Delivery Note Print Bot v1.7 Card */}
             <div className="rounded-lg border border-orange-200 bg-white p-2.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5">
                   <FileText className="w-3.5 h-3.5 text-orange-700" />
-                  <span className="font-extrabold text-[11px] text-slate-900">Delivery Note Print Bot v1.6</span>
+                  <span className="font-extrabold text-[11px] text-slate-900">Delivery Note Print Bot v1.7</span>
                 </div>
                 <span className="px-1.5 py-0.5 rounded bg-orange-100 text-orange-900 font-bold text-[9.5px]">
                   Fast Auto · 1.5s

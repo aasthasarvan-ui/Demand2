@@ -120,7 +120,7 @@ interface LoadingFloorViewProps {
   onGoToQuickInput: () => void;
 }
 
-export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
+export const LoadingFloorView: React.FC<LoadingFloorViewProps> = React.memo(({
   archive,
   demandMeta,
   materialSlocs,
@@ -1089,7 +1089,7 @@ export const LoadingFloorView: React.FC<LoadingFloorViewProps> = ({
       )}
     </div>
   );
-};
+});
 
 /* =========================================================
    4. TRANSPORTER FREIGHT & KANTA BILLING SETTLEMENT LEDGER
@@ -1108,7 +1108,7 @@ interface FreightSettlementViewProps {
   onOpenCalculatorForDemand?: (demandId: string, vehicleNo: string) => void;
 }
 
-export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
+export const FreightSettlementView: React.FC<FreightSettlementViewProps> = React.memo(({
   archive,
   cleanedData = [],
   demandMeta,
@@ -2144,4 +2144,4 @@ export const FreightSettlementView: React.FC<FreightSettlementViewProps> = ({
       )}
     </div>
   );
-};
+});

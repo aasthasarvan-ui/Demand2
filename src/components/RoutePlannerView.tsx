@@ -74,7 +74,7 @@ interface RoutePlannerViewProps {
 
 type RoutePlannerSubTab = 'route_sheet' | 'fg_master' | 'truck_split';
 
-export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
+export const RoutePlannerView: React.FC<RoutePlannerViewProps> = React.memo(({
   cleanedData,
   archive,
   fgStock,
@@ -1625,4 +1625,4 @@ export const RoutePlannerView: React.FC<RoutePlannerViewProps> = ({
       )}
     </div>
   );
-};
+});

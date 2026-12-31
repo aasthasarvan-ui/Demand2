@@ -53,7 +53,7 @@ interface RowWiseDemandViewProps {
   onGoToQuickInput: () => void;
 }
 
-export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
+export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = React.memo(({
   currentMatrix,
   cleanedData = [],
   archive,
@@ -977,4 +977,4 @@ export const RowWiseDemandView: React.FC<RowWiseDemandViewProps> = ({
       )}
     </div>
   );
-};
+});
