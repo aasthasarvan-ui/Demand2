@@ -3,8 +3,14 @@ export type AppThemeId =
   | 'sap_horizon'
   | 'excel_office'
   | 'tally_ledger'
+  | 'apple_aqua'
+  | 'coloros_aqua'
+  | 'crimson_command'
+  | 'royal_indigo'
   | 'midnight_dark'
-  | 'graphite_dark';
+  | 'graphite_dark'
+  | 'apple_dark'
+  | 'coloros_night';
 
 export type TableDensityMode = 'comfortable' | 'compact';
 export type SubWindowSizeMode = 'compact' | 'standard' | 'wide' | 'fullscreen';
@@ -253,6 +259,96 @@ export const APP_THEMES: AppThemeDefinition[] = [
       accent: '#d97706',
       border: '#2e333d',
       text: '#f1f5f9',
+    },
+  },
+  {
+    id: 'apple_aqua',
+    name: 'Apple macOS Sequoia',
+    softwareStyle: 'Apple Glass Light',
+    description: 'Clean Apple-inspired frosted canvas, brushed dark dock sidebar, and crisp SF Cobalt Blue controls.',
+    isDark: false,
+    swatches: {
+      sidebar: '#1b1d24',
+      canvas: '#f3f6fb',
+      surface: '#ffffff',
+      accent: '#007aff',
+      border: '#d8e0ec',
+      text: '#111827',
+    },
+  },
+  {
+    id: 'apple_dark',
+    name: 'Apple Midnight Glass',
+    softwareStyle: 'Apple Dark Edition',
+    description: 'Deep obsidian macOS dark theme with translucent slate panes and glowing Apple Blue actions.',
+    isDark: true,
+    swatches: {
+      sidebar: '#0c0e14',
+      canvas: '#090b10',
+      surface: '#141821',
+      accent: '#0a84ff',
+      border: '#272d3d',
+      text: '#f8fafc',
+    },
+  },
+  {
+    id: 'coloros_aqua',
+    name: 'ColorOS Aquamorphic',
+    softwareStyle: 'ColorOS Day Edition',
+    description: 'Fluid aqua-mint breeze surfaces, deep oceanic sidebar, and vibrant emerald-teal Aquamorphic pills.',
+    isDark: false,
+    swatches: {
+      sidebar: '#0a2b36',
+      canvas: '#eef7f7',
+      surface: '#ffffff',
+      accent: '#00a884',
+      border: '#cde4e2',
+      text: '#0f252b',
+    },
+  },
+  {
+    id: 'coloros_night',
+    name: 'ColorOS Cosmos Night',
+    softwareStyle: 'ColorOS Dark Edition',
+    description: 'Dark oceanic cosmos canvas with neon aqua-mint accents and smooth Aquamorphic cards.',
+    isDark: true,
+    swatches: {
+      sidebar: '#06131a',
+      canvas: '#09161e',
+      surface: '#10222d',
+      accent: '#14d4b0',
+      border: '#1f3b4a',
+      text: '#ecfeff',
+    },
+  },
+  {
+    id: 'crimson_command',
+    name: 'Crimson Command',
+    softwareStyle: 'High-Focus Dispatch',
+    description: 'Warm porcelain workspace paired with deep burgundy navigation and bold crimson primary buttons.',
+    isDark: false,
+    swatches: {
+      sidebar: '#3b0f1b',
+      canvas: '#fbf8f8',
+      surface: '#ffffff',
+      accent: '#be123c',
+      border: '#ebd8dc',
+      text: '#221015',
+    },
+  },
+  {
+    id: 'royal_indigo',
+    name: 'Royal Indigo Studio',
+    softwareStyle: 'Modern SaaS Studio',
+    description: 'Crisp studio lavender-tinted canvas, deep indigo sidebar, and vivid violet-indigo controls.',
+    isDark: false,
+    swatches: {
+      sidebar: '#1e1b4b',
+      canvas: '#f4f5fc',
+      surface: '#ffffff',
+      accent: '#4f46e5',
+      border: '#dadcf0',
+      text: '#16143a',
     },
   },
 ];

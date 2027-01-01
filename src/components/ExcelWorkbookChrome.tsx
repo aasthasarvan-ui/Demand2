@@ -201,6 +201,10 @@ interface ExcelTopRibbonProps {
   // Actions
   onExitExcelMode: () => void;
   onSwitchToSapMode?: () => void;
+  onSwitchToOsMode?: () => void;
+  onSwitchToAppleOsMode?: () => void;
+  onSwitchToColorOsMode?: () => void;
+  onSwitchToWindowsOsMode?: () => void;
   onApplyLaptopComfort?: () => void;
   onOpenQuickPopup: () => void;
   onImportPending: () => void;
@@ -305,6 +309,10 @@ export const ExcelTopRibbon: React.FC<ExcelTopRibbonProps> = ({
   colorCounter,
   onExitExcelMode,
   onSwitchToSapMode,
+  onSwitchToOsMode,
+  onSwitchToAppleOsMode,
+  onSwitchToColorOsMode,
+  onSwitchToWindowsOsMode,
   onApplyLaptopComfort,
   onOpenQuickPopup,
   onImportPending,
@@ -524,6 +532,50 @@ export const ExcelTopRibbon: React.FC<ExcelTopRibbonProps> = ({
             >
               <Command className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">SAP Latest</span>
+            </button>
+          )}
+          {onSwitchToAppleOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToAppleOsMode}
+              title="Switch to Apple macOS Look View"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] bg-[#007aff] text-white hover:bg-[#0062cc] font-bold text-[11.5px] whitespace-nowrap transition-colors"
+            >
+              <span className="hidden sm:inline">Apple OS</span>
+              <span className="sm:hidden">Apple</span>
+            </button>
+          )}
+          {onSwitchToColorOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToColorOsMode}
+              title="Switch to ColorOS Aquamorphic View"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] bg-[#00a884] text-white hover:bg-[#008a6c] font-bold text-[11.5px] whitespace-nowrap transition-colors"
+            >
+              <span className="hidden sm:inline">ColorOS</span>
+              <span className="sm:hidden">Aqua</span>
+            </button>
+          )}
+          {onSwitchToWindowsOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToWindowsOsMode}
+              title="Switch to Windows 11 Pro Desktop View"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] bg-[#0078d4] text-white hover:bg-[#005a9e] font-bold text-[11.5px] whitespace-nowrap transition-colors"
+            >
+              <span className="hidden sm:inline">Win 11</span>
+              <span className="sm:hidden">W11</span>
+            </button>
+          )}
+          {onSwitchToOsMode && !onSwitchToAppleOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToOsMode}
+              title="Switch to GaadiOS Desktop Mode [Ctrl+Alt+O]"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] bg-slate-900 text-sky-200 hover:bg-slate-800 border border-slate-700 font-bold text-[11.5px] whitespace-nowrap transition-colors"
+            >
+              <LayoutGrid className="w-3.5 h-3.5 text-sky-400" />
+              <span className="hidden sm:inline">OS View</span>
             </button>
           )}
           <button
@@ -885,6 +937,9 @@ export const ExcelTopRibbon: React.FC<ExcelTopRibbonProps> = ({
               {onSwitchToSapMode && (
                 <RibbonBtn onClick={onSwitchToSapMode} icon={Command} label="SAP Latest Look [F8]" tone="blue" />
               )}
+              {onSwitchToOsMode && (
+                <RibbonBtn onClick={onSwitchToOsMode} icon={LayoutGrid} label="OS Desktop View [Ctrl+Alt+O]" tone="blue" />
+              )}
               {onApplyLaptopComfort && (
                 <RibbonBtn onClick={onApplyLaptopComfort} icon={SlidersHorizontal} label="Laptop Comfort [Ctrl+Alt+7]" tone="blue" />
               )}
@@ -1057,6 +1112,10 @@ interface ExcelBottomSheetBarProps {
   onResetZoom100: () => void;
   onExitExcelMode: () => void;
   onSwitchToSapMode?: () => void;
+  onSwitchToOsMode?: () => void;
+  onSwitchToAppleOsMode?: () => void;
+  onSwitchToColorOsMode?: () => void;
+  onSwitchToWindowsOsMode?: () => void;
 }
 
 export const ExcelBottomSheetBar: React.FC<ExcelBottomSheetBarProps> = ({
@@ -1077,6 +1136,10 @@ export const ExcelBottomSheetBar: React.FC<ExcelBottomSheetBarProps> = ({
   onResetZoom100,
   onExitExcelMode,
   onSwitchToSapMode,
+  onSwitchToOsMode,
+  onSwitchToAppleOsMode,
+  onSwitchToColorOsMode,
+  onSwitchToWindowsOsMode,
 }) => {
   const tabsScrollRef = useRef<HTMLDivElement | null>(null);
   const [showSheetListMenu, setShowSheetListMenu] = useState(false);
@@ -1263,6 +1326,47 @@ export const ExcelBottomSheetBar: React.FC<ExcelBottomSheetBarProps> = ({
             >
               <Command className="w-3 h-3" />
               <span>SAP Latest</span>
+            </button>
+          )}
+          {onSwitchToAppleOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToAppleOsMode}
+              title="Switch to Apple macOS Look View"
+              className="hidden md:inline-flex items-center gap-1 px-2 py-0 bg-[#007aff] hover:bg-[#0062cc] rounded-[2px] font-semibold whitespace-nowrap"
+            >
+              <span>Apple OS</span>
+            </button>
+          )}
+          {onSwitchToColorOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToColorOsMode}
+              title="Switch to ColorOS Aquamorphic View"
+              className="hidden md:inline-flex items-center gap-1 px-2 py-0 bg-[#00a884] hover:bg-[#008a6c] rounded-[2px] font-semibold whitespace-nowrap"
+            >
+              <span>ColorOS</span>
+            </button>
+          )}
+          {onSwitchToWindowsOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToWindowsOsMode}
+              title="Switch to Windows 11 Pro Desktop View"
+              className="hidden md:inline-flex items-center gap-1 px-2 py-0 bg-[#0078d4] hover:bg-[#005a9e] rounded-[2px] font-semibold whitespace-nowrap"
+            >
+              <span>Win 11</span>
+            </button>
+          )}
+          {onSwitchToOsMode && !onSwitchToAppleOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToOsMode}
+              title="Switch to GaadiOS Desktop Mode [Ctrl+Alt+O]"
+              className="hidden md:inline-flex items-center gap-1 px-2 py-0 bg-slate-900 hover:bg-slate-800 rounded-[2px] font-semibold whitespace-nowrap"
+            >
+              <LayoutGrid className="w-3 h-3 text-sky-300" />
+              <span>OS View</span>
             </button>
           )}
           <button

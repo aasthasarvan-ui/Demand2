@@ -101,6 +101,10 @@ export interface SapTCodeEntry {
     | 'excel_mode'
     | 'standard_mode'
     | 'sap_mode'
+    | 'os_mode'
+    | 'apple_os_mode'
+    | 'color_os_mode'
+    | 'windows_os_mode'
     | 'shortcuts_help';
 }
 
@@ -162,6 +166,10 @@ export const SAP_TCODE_CATALOG: SapTCodeEntry[] = [
   { tcode: 'EXCEL', label: 'Switch to Excel Mode', module: 'UI', shortcut: 'Ctrl+Alt+X', actionId: 'excel_mode' },
   { tcode: 'STD', label: 'Switch to Standard App UI', module: 'UI', shortcut: 'F8', actionId: 'standard_mode' },
   { tcode: 'SAP', label: 'Switch to SAP Fiori Horizon Mode', module: 'UI', shortcut: 'F8', actionId: 'sap_mode' },
+  { tcode: 'OS', label: 'Switch to GaadiOS Desktop Mode', module: 'UI', shortcut: 'Ctrl+Alt+O', actionId: 'os_mode' },
+  { tcode: 'APPLE', label: 'Switch to Apple macOS View', module: 'UI', actionId: 'apple_os_mode' },
+  { tcode: 'COLOROS', label: 'Switch to ColorOS Aquamorphic View', module: 'UI', actionId: 'color_os_mode' },
+  { tcode: 'WIN11', label: 'Switch to Windows 11 Pro View', module: 'UI', actionId: 'windows_os_mode' },
   { tcode: 'HELP', label: 'Complete Keyboard Shortcuts', module: 'UI', shortcut: 'F1', actionId: 'shortcuts_help' },
 ];
 
@@ -211,6 +219,10 @@ export interface SapTopShellBarProps {
   colorCounter: number;
   onExitSapMode: () => void;
   onSwitchToExcelMode: () => void;
+  onSwitchToOsMode?: () => void;
+  onSwitchToAppleOsMode?: () => void;
+  onSwitchToColorOsMode?: () => void;
+  onSwitchToWindowsOsMode?: () => void;
   onApplyLaptopComfort: () => void;
   onOpenQuickPopup: () => void;
   onImportPending: () => void;
@@ -314,6 +326,10 @@ export const SapTopShellBar: React.FC<SapTopShellBarProps> = ({
   colorCounter,
   onExitSapMode,
   onSwitchToExcelMode,
+  onSwitchToOsMode,
+  onSwitchToAppleOsMode,
+  onSwitchToColorOsMode,
+  onSwitchToWindowsOsMode,
   onApplyLaptopComfort,
   onOpenQuickPopup,
   onImportPending,
@@ -416,6 +432,18 @@ export const SapTopShellBar: React.FC<SapTopShellBarProps> = ({
         onExitSapMode();
         break;
       case 'sap_mode':
+        break;
+      case 'os_mode':
+        onSwitchToOsMode?.();
+        break;
+      case 'apple_os_mode':
+        onSwitchToAppleOsMode?.();
+        break;
+      case 'color_os_mode':
+        onSwitchToColorOsMode?.();
+        break;
+      case 'windows_os_mode':
+        onSwitchToWindowsOsMode?.();
         break;
       case 'shortcuts_help':
         onOpenShortcuts();
@@ -706,6 +734,54 @@ export const SapTopShellBar: React.FC<SapTopShellBarProps> = ({
             <FileSpreadsheet className="w-3.5 h-3.5 text-[#217346]" />
             <span className="hidden sm:inline">Excel View</span>
           </button>
+
+          {onSwitchToAppleOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToAppleOsMode}
+              title="Switch directly to Apple macOS Look View"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#007aff] hover:bg-[#0062cc] text-white font-bold text-[11.5px] whitespace-nowrap transition-colors"
+            >
+              <span className="hidden sm:inline">Apple OS</span>
+              <span className="sm:hidden">Apple</span>
+            </button>
+          )}
+
+          {onSwitchToColorOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToColorOsMode}
+              title="Switch directly to ColorOS Aquamorphic View"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#00a884] hover:bg-[#008a6c] text-white font-bold text-[11.5px] whitespace-nowrap transition-colors"
+            >
+              <span className="hidden sm:inline">ColorOS</span>
+              <span className="sm:hidden">Aqua</span>
+            </button>
+          )}
+
+          {onSwitchToWindowsOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToWindowsOsMode}
+              title="Switch directly to Windows 11 Pro View"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#0078d4] hover:bg-[#005a9e] text-white font-bold text-[11.5px] whitespace-nowrap transition-colors"
+            >
+              <span className="hidden sm:inline">Win 11</span>
+              <span className="sm:hidden">W11</span>
+            </button>
+          )}
+
+          {onSwitchToOsMode && !onSwitchToAppleOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToOsMode}
+              title="Switch directly to GaadiOS Desktop Mode [Ctrl+Alt+O]"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-slate-900 hover:bg-slate-800 text-sky-200 border border-slate-700 font-bold text-[11.5px] whitespace-nowrap transition-colors"
+            >
+              <LayoutGrid className="w-3.5 h-3.5 text-sky-400" />
+              <span className="hidden sm:inline">OS View</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -1027,6 +1103,9 @@ export const SapTopShellBar: React.FC<SapTopShellBarProps> = ({
               <FioriBtn onClick={onToggleFocusMode} icon={Focus} label={focusMode ? 'Exit Focus' : 'Focus Mode'} active={focusMode} />
               <FioriBtn onClick={onOpenThemeModal} icon={Palette} label="Themes & Display" />
               <FioriBtn onClick={onSwitchToExcelMode} icon={FileSpreadsheet} label="Excel View [Ctrl+Alt+X]" tone="success" />
+              {onSwitchToOsMode && (
+                <FioriBtn onClick={onSwitchToOsMode} icon={LayoutGrid} label="OS Desktop View [Ctrl+Alt+O]" tone="primary" />
+              )}
               <FioriBtn onClick={onExitSapMode} icon={LayoutGrid} label="Standard View [F8]" />
             </>
           )}
@@ -1093,6 +1172,10 @@ interface SapBottomStatusBarProps {
   onResetZoom100: () => void;
   onApplyLaptopComfort: () => void;
   onSwitchToExcelMode: () => void;
+  onSwitchToOsMode?: () => void;
+  onSwitchToAppleOsMode?: () => void;
+  onSwitchToColorOsMode?: () => void;
+  onSwitchToWindowsOsMode?: () => void;
   onExitSapMode: () => void;
 }
 
@@ -1113,6 +1196,10 @@ export const SapBottomStatusBar: React.FC<SapBottomStatusBarProps> = ({
   onResetZoom100,
   onApplyLaptopComfort,
   onSwitchToExcelMode,
+  onSwitchToOsMode,
+  onSwitchToAppleOsMode,
+  onSwitchToColorOsMode,
+  onSwitchToWindowsOsMode,
   onExitSapMode,
 }) => {
   const tabsScrollRef = useRef<HTMLDivElement | null>(null);
@@ -1310,6 +1397,51 @@ export const SapBottomStatusBar: React.FC<SapBottomStatusBarProps> = ({
             <FileSpreadsheet className="w-3 h-3" />
             <span>Excel View</span>
           </button>
+
+          {onSwitchToAppleOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToAppleOsMode}
+              title="Switch to Apple macOS Look View"
+              className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 bg-[#007aff] hover:bg-[#0062cc] rounded font-semibold whitespace-nowrap"
+            >
+              <span>Apple OS</span>
+            </button>
+          )}
+
+          {onSwitchToColorOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToColorOsMode}
+              title="Switch to ColorOS Aquamorphic View"
+              className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 bg-[#00a884] hover:bg-[#008a6c] rounded font-semibold whitespace-nowrap"
+            >
+              <span>ColorOS</span>
+            </button>
+          )}
+
+          {onSwitchToWindowsOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToWindowsOsMode}
+              title="Switch to Windows 11 Pro View"
+              className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 bg-[#0078d4] hover:bg-[#005a9e] rounded font-semibold whitespace-nowrap"
+            >
+              <span>Win 11</span>
+            </button>
+          )}
+
+          {onSwitchToOsMode && !onSwitchToAppleOsMode && (
+            <button
+              type="button"
+              onClick={onSwitchToOsMode}
+              title="Switch to GaadiOS Desktop Mode [Ctrl+Alt+O]"
+              className="hidden md:inline-flex items-center gap-1 px-2 py-0.5 bg-slate-900 hover:bg-slate-800 border border-white/15 rounded font-semibold whitespace-nowrap"
+            >
+              <LayoutGrid className="w-3 h-3 text-sky-300" />
+              <span>OS View</span>
+            </button>
+          )}
 
           <button
             type="button"

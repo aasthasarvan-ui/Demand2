@@ -81,8 +81,27 @@ export function useOnlineStatus() {
   return isOnline;
 }
 
+export async function checkServiceWorkerUpdateNow(): Promise<'updated' | 'checked' | 'unsupported'> {
+  if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+    return 'unsupported';
+  }
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) return 'unsupported';
+    await reg.update();
+    if (reg.waiting) {
+      reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      return 'updated';
+    }
+    return 'checked';
+  } catch {
+    return 'unsupported';
+  }
+}
+
 interface PWAInstallButtonProps {
   brandName?: string;
+  compactOs?: boolean;
   onDownloadOfflineHtml?: (includeData: boolean) => void;
   onDownloadWindowsPortableKit?: (includeData: boolean) => void;
   onDownloadExeBuilderKit?: (includeData: boolean) => void;
@@ -90,6 +109,7 @@ interface PWAInstallButtonProps {
 
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   brandName = 'GaadiDispatch',
+  compactOs = false,
   onDownloadOfflineHtml,
   onDownloadWindowsPortableKit,
   onDownloadExeBuilderKit,
@@ -126,11 +146,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         type="button"
         onClick={() => void updateServiceWorker(true)}
-        className="gd-action-btn no-print inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-emerald-700 hover:bg-emerald-800 rounded-md whitespace-nowrap"
-        title="New version downloaded — click to update"
+        className={`gd-action-btn no-print inline-flex items-center gap-1 ${
+          compactOs ? 'px-2 py-0.5 text-[11px] rounded-full' : 'px-2.5 py-1.5 text-xs rounded-md'
+        } font-semibold text-white bg-emerald-600 hover:bg-emerald-700 whitespace-nowrap animate-pulse`}
+        title="New app version downloaded — tap to update now"
       >
-        <RefreshCw className="w-3.5 h-3.5" />
-        Update App
+        <RefreshCw className="w-3 h-3" />
+        <span>Update</span>
       </button>
     );
   }
@@ -144,13 +166,19 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
       <button
         type="button"
         onClick={() => void install()}
-        className="gd-action-btn no-print inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 rounded-md shadow-sm transition-colors whitespace-nowrap"
-        title={`Install ${brandName} as a Desktop / Offline App`}
+        className={`gd-action-btn no-print inline-flex items-center gap-1 ${
+          compactOs ? 'px-2 py-0.5 text-[11px] rounded-full' : 'px-2.5 py-1.5 text-xs rounded-md'
+        } font-semibold text-white bg-blue-600 hover:bg-blue-700 shadow-sm transition-colors whitespace-nowrap`}
+        title={`Install ${brandName} on Android / Desktop`}
       >
-        <Download className="w-3.5 h-3.5" />
-        Install App
+        <Download className="w-3 h-3" />
+        <span>Install</span>
       </button>
     );
+  }
+
+  if (compactOs) {
+    return null;
   }
 
   if (isIOS) {
@@ -326,7 +354,7 @@ export const OfflineIndicator: React.FC = () => {
   if (isOnline) return null;
 
   return (
-    <div className="no-print fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white shadow-lg border border-amber-400">
+    <div className="no-print gd-offline-banner fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-lg bg-amber-600 px-3 py-1.5 text-xs font-semibold text-white shadow-lg border border-amber-400">
       <WifiOff className="w-3.5 h-3.5 shrink-0" />
       <span>Offline Mode — Local workspace cache active</span>
     </div>

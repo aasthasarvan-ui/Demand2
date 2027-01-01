@@ -456,6 +456,41 @@ import {
   SapTopShellBar,
 } from './components/SapFioriChrome';
 import {
+  getOsEditionPreset,
+  getOsWallpaperPreset,
+  loadOsEdition,
+  loadOsWallpaper,
+  OsBottomDock,
+  OsDesktopCanvasFrame,
+  OsEditionId,
+  OsTopMenuBar,
+  OsWallpaperId,
+  saveOsEdition,
+  saveOsWallpaper,
+} from './components/OsWorkspaceChrome';
+import {
+  loadOsAdvanceSettings,
+  loadOsLockPin,
+  loadOsMotionEnabled,
+  loadOsShiftNotes,
+  OsAdvanceSettings,
+  OsClipboardDrawer,
+  OsClipboardItem,
+  OsLockScreenOverlay,
+  OsNightLightFilter,
+  OsPowerMenuModal,
+  OsPowerPhase,
+  OsPowerTransitionOverlay,
+  OsSettingsModal,
+  OsShiftNoteItem,
+  OsShiftNotesDrawer,
+  OsShiftNoteTag,
+  saveOsAdvanceSettings,
+  saveOsLockPin,
+  saveOsMotionEnabled,
+  saveOsShiftNotes,
+} from './components/OsSystemExperience';
+import {
   loadFlexToolbarOpen,
   loadTableBoxHeights,
   saveFlexToolbarOpen,
@@ -1082,11 +1117,82 @@ export function App() {
     try {
       const sapOn = localStorage.getItem('gaadidispatch_v26_sap_workspace_mode') === '1';
       const xlOn = localStorage.getItem('gaadidispatch_v23_excel_workspace_mode') === '1';
-      return sapOn && !xlOn;
+      const osOn = localStorage.getItem('gaadidispatch_v27_os_workspace_mode') === '1';
+      return sapOn && !xlOn && !osOn;
     } catch {
       return false;
     }
   });
+  const [osWorkspaceMode, setOsWorkspaceMode] = useState<boolean>(() => {
+    try {
+      const rawOs = localStorage.getItem('gaadidispatch_v27_os_workspace_mode');
+      const xlOn = localStorage.getItem('gaadidispatch_v23_excel_workspace_mode') === '1';
+      const sapOn = localStorage.getItem('gaadidispatch_v26_sap_workspace_mode') === '1';
+      if (xlOn || sapOn) return false;
+      if (rawOs === '1') return true;
+      if (rawOs === null && typeof window !== 'undefined' && Boolean(window.GaadiAndroidBridge)) {
+        return true;
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  });
+  const [osEdition, setOsEdition] = useState<OsEditionId>(() => {
+    try {
+      const saved = localStorage.getItem('gaadidispatch_v28_os_edition');
+      if (!saved && typeof window !== 'undefined' && Boolean(window.GaadiAndroidBridge)) {
+        return 'color_os';
+      }
+    } catch {
+      // ignore
+    }
+    return loadOsEdition();
+  });
+  const [osWallpaperId, setOsWallpaperId] = useState<OsWallpaperId>(() => {
+    try {
+      const saved = localStorage.getItem('gaadidispatch_v27_os_wallpaper');
+      if (!saved && typeof window !== 'undefined' && Boolean(window.GaadiAndroidBridge)) {
+        return 'coloros_coral_wave';
+      }
+    } catch {
+      // ignore
+    }
+    return loadOsWallpaper();
+  });
+  const [osDesktopMinimized, setOsDesktopMinimized] = useState(false);
+  const [osWindowMaximized, setOsWindowMaximized] = useState(false);
+  const [osStartMenuOpen, setOsStartMenuOpen] = useState(false);
+  const [osSettingsOpen, setOsSettingsOpen] = useState(false);
+  const [osPowerMenuOpen, setOsPowerMenuOpen] = useState(false);
+  const [osLocked, setOsLocked] = useState(false);
+  const [osPowerPhase, setOsPowerPhase] = useState<OsPowerPhase>('active');
+  const [osLockPin, setOsLockPin] = useState<string>(() => loadOsLockPin());
+  const [osMotionEnabled, setOsMotionEnabled] = useState<boolean>(() => loadOsMotionEnabled());
+  const [osAdvanceSettings, setOsAdvanceSettings] = useState<OsAdvanceSettings>(() =>
+    loadOsAdvanceSettings()
+  );
+  const [osClipboardOpen, setOsClipboardOpen] = useState(false);
+  const [osShiftNotesOpen, setOsShiftNotesOpen] = useState(false);
+  const [osShiftNotes, setOsShiftNotes] = useState<OsShiftNoteItem[]>(() => loadOsShiftNotes());
+  const [osClipboardHistory, setOsClipboardHistory] = useState<OsClipboardItem[]>(() => {
+    try {
+      const raw = localStorage.getItem('gaadidispatch_v28_os_clipboard');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.slice(0, 15) : [];
+    } catch {
+      return [];
+    }
+  });
+  const osPowerTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (osPowerTimerRef.current !== null) {
+        window.clearTimeout(osPowerTimerRef.current);
+      }
+    };
+  }, []);
   const [excelRibbonTab, setExcelRibbonTab] = useState<ExcelRibbonTabId>('home');
   const [excelRibbonCollapsed, setExcelRibbonCollapsed] = useState(false);
   const [sapFloorplanTab, setSapFloorplanTab] = useState<SapFloorplanTabId>('dispatch');
@@ -1147,6 +1253,239 @@ export function App() {
       return next;
     });
   }, [activeTab]);
+  const handleChangeOsWallpaper = useCallback((id: OsWallpaperId) => {
+    setOsWallpaperId(id);
+    saveOsWallpaper(id);
+  }, []);
+  const handleChangeOsEdition = useCallback((edition: OsEditionId) => {
+    setOsEdition(edition);
+    saveOsEdition(edition);
+    const defaultWp = getOsEditionPreset(edition).defaultWallpaper;
+    setOsWallpaperId(defaultWp);
+    saveOsWallpaper(defaultWp);
+  }, []);
+  const handleToggleOsMotion = useCallback((enabled: boolean) => {
+    setOsMotionEnabled(enabled);
+    saveOsMotionEnabled(enabled);
+  }, []);
+  const handleChangeOsLockPin = useCallback((pin: string) => {
+    setOsLockPin(pin);
+    saveOsLockPin(pin);
+  }, []);
+  const handleChangeOsAdvanceSettings = useCallback((next: OsAdvanceSettings) => {
+    setOsAdvanceSettings(next);
+    saveOsAdvanceSettings(next);
+  }, []);
+  const pushOsClipboardEntry = useCallback((rawText: string) => {
+    const clean = rawText.trim();
+    if (!clean) return;
+    setOsClipboardHistory((prev) => {
+      const existing = prev.find((i) => i.text === clean);
+      const nextItem: OsClipboardItem = {
+        id: existing?.id || `clip-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        text: clean.slice(0, 1200),
+        copiedAtIso: new Date().toISOString(),
+        pinned: existing?.pinned || false,
+      };
+      const merged = [nextItem, ...prev.filter((i) => i.text !== clean)].slice(0, 15);
+      try {
+        localStorage.setItem('gaadidispatch_v28_os_clipboard', JSON.stringify(merged));
+      } catch {
+        // ignore storage quota errors
+      }
+      return merged;
+    });
+  }, []);
+  const saveClipboardList = useCallback((next: OsClipboardItem[]) => {
+    setOsClipboardHistory(next);
+    try {
+      localStorage.setItem('gaadidispatch_v28_os_clipboard', JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+  const handleAddOsShiftNote = useCallback((tag: OsShiftNoteTag, text: string) => {
+    const clean = text.trim();
+    if (!clean) return;
+    setOsShiftNotes((prev) => {
+      const next: OsShiftNoteItem[] = [
+        {
+          id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          tag,
+          text: clean.slice(0, 320),
+          createdAtIso: new Date().toISOString(),
+        },
+        ...prev,
+      ].slice(0, 40);
+      saveOsShiftNotes(next);
+      return next;
+    });
+  }, []);
+  const handleRemoveOsShiftNote = useCallback((id: string) => {
+    setOsShiftNotes((prev) => {
+      const next = prev.filter((item) => item.id !== id);
+      saveOsShiftNotes(next);
+      return next;
+    });
+  }, []);
+
+  /* Auto-Lock Inactivity Idle Timer */
+  useEffect(() => {
+    if (!osWorkspaceMode || osPowerPhase !== 'active' || osLocked) return;
+    const mins = osAdvanceSettings.autoLockMinutes;
+    if (!mins || mins <= 0) return;
+
+    let idleTimer = window.setTimeout(() => {
+      setOsLocked(true);
+    }, mins * 60 * 1000);
+
+    const resetIdle = () => {
+      window.clearTimeout(idleTimer);
+      idleTimer = window.setTimeout(() => {
+        setOsLocked(true);
+      }, mins * 60 * 1000);
+    };
+
+    const events: Array<keyof WindowEventMap> = [
+      'mousemove',
+      'mousedown',
+      'keydown',
+      'touchstart',
+      'scroll',
+    ];
+    events.forEach((ev) => window.addEventListener(ev, resetIdle, { passive: true }));
+    return () => {
+      window.clearTimeout(idleTimer);
+      events.forEach((ev) => window.removeEventListener(ev, resetIdle));
+    };
+  }, [osWorkspaceMode, osPowerPhase, osLocked, osAdvanceSettings.autoLockMinutes]);
+
+  /* Auto-Lock When Switching Browser Tabs / Hiding Window */
+  useEffect(() => {
+    if (!osWorkspaceMode || osPowerPhase !== 'active' || osLocked || !osAdvanceSettings.lockOnTabHide) {
+      return;
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        setOsLocked(true);
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  }, [osWorkspaceMode, osPowerPhase, osLocked, osAdvanceSettings.lockOnTabHide]);
+
+  /* Global OS Power Shortcuts: Alt+L (Lock), Alt+M (Desktop), Alt+V (Clipboard), Alt+N (Shift Notes) */
+  useEffect(() => {
+    if (!osWorkspaceMode || osPowerPhase !== 'active' || osLocked) return;
+    const onKey = (ev: KeyboardEvent) => {
+      if (!ev.altKey || ev.ctrlKey || ev.metaKey) return;
+      const k = ev.key.toLowerCase();
+      if (k === 'l') {
+        ev.preventDefault();
+        setOsLocked(true);
+      } else if (k === 'm') {
+        ev.preventDefault();
+        setOsDesktopMinimized((v) => !v);
+      } else if (k === 'v') {
+        ev.preventDefault();
+        setOsClipboardOpen((v) => !v);
+      } else if (k === 'n') {
+        ev.preventDefault();
+        setOsShiftNotesOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [osWorkspaceMode, osPowerPhase, osLocked]);
+
+  /* Android APK Back Button -> Return to ColorOS 17 Mobile Home Screen before exiting */
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.__gdHandleOsAndroidBack = () => {
+      if (!osWorkspaceMode || osPowerPhase !== 'active' || osLocked) return false;
+      if (osStartMenuOpen) {
+        setOsStartMenuOpen(false);
+        return true;
+      }
+      if (!osDesktopMinimized) {
+        setOsDesktopMinimized(true);
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      if (window.__gdHandleOsAndroidBack) {
+        delete window.__gdHandleOsAndroidBack;
+      }
+    };
+  }, [osWorkspaceMode, osPowerPhase, osLocked, osStartMenuOpen, osDesktopMinimized]);
+
+  /* Windows 11 Style Clipboard History Capture (document copy + navigator.clipboard.writeText) */
+  useEffect(() => {
+    if (!osWorkspaceMode || !osAdvanceSettings.winClipboardHistory) return;
+    const onCopy = () => {
+      const sel = window.getSelection()?.toString() || '';
+      if (sel.trim()) pushOsClipboardEntry(sel);
+    };
+    document.addEventListener('copy', onCopy);
+
+    const clipObj = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+    const originalWrite = clipObj && typeof clipObj.writeText === 'function'
+      ? clipObj.writeText.bind(clipObj)
+      : null;
+
+    if (clipObj && originalWrite) {
+      try {
+        clipObj.writeText = (text: string) => {
+          pushOsClipboardEntry(text);
+          return originalWrite(text);
+        };
+      } catch {
+        // ignore readonly clipboard object in restricted contexts
+      }
+    }
+
+    return () => {
+      document.removeEventListener('copy', onCopy);
+      if (clipObj && originalWrite) {
+        try {
+          clipObj.writeText = originalWrite;
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [osWorkspaceMode, osAdvanceSettings.winClipboardHistory, pushOsClipboardEntry]);
+  const handleTriggerOsRestart = useCallback(() => {
+    if (osPowerTimerRef.current !== null) window.clearTimeout(osPowerTimerRef.current);
+    setOsPowerMenuOpen(false);
+    setOsSettingsOpen(false);
+    setOsStartMenuOpen(false);
+    setOsLocked(false);
+    setOsPowerPhase('restarting');
+    osPowerTimerRef.current = window.setTimeout(() => {
+      setOsPowerPhase('active');
+      setOsDesktopMinimized(false);
+    }, 1150);
+  }, []);
+  const handleTriggerOsPowerOff = useCallback(() => {
+    if (osPowerTimerRef.current !== null) window.clearTimeout(osPowerTimerRef.current);
+    setOsPowerMenuOpen(false);
+    setOsSettingsOpen(false);
+    setOsStartMenuOpen(false);
+    setOsLocked(false);
+    setOsPowerPhase('shutting_down');
+    osPowerTimerRef.current = window.setTimeout(() => {
+      setOsPowerPhase('powered_off');
+    }, 950);
+  }, []);
+  const handleTriggerOsPowerOn = useCallback(() => {
+    if (osPowerTimerRef.current !== null) window.clearTimeout(osPowerTimerRef.current);
+    setOsPowerPhase('booting');
+    osPowerTimerRef.current = window.setTimeout(() => {
+      setOsPowerPhase('active');
+    }, 1100);
+  }, []);
   const toggleExcelWorkspaceMode = useCallback(() => {
     setExcelWorkspaceMode((prev) => {
       const next = !prev;
@@ -1154,12 +1493,15 @@ export function App() {
         localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', next ? '1' : '0');
         if (next) {
           localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '0');
+          localStorage.setItem('gaadidispatch_v27_os_workspace_mode', '0');
         }
       } catch {
         // ignore storage error
       }
       if (next) {
         setSapWorkspaceMode(false);
+        setOsWorkspaceMode(false);
+        setOsStartMenuOpen(false);
       }
       return next;
     });
@@ -1171,12 +1513,15 @@ export function App() {
         localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', next ? '1' : '0');
         if (next) {
           localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '0');
+          localStorage.setItem('gaadidispatch_v27_os_workspace_mode', '0');
         }
       } catch {
         // ignore storage error
       }
       if (next) {
         setExcelWorkspaceMode(false);
+        setOsWorkspaceMode(false);
+        setOsStartMenuOpen(false);
       }
       return next;
     });
@@ -1184,9 +1529,66 @@ export function App() {
   const activateSapWorkspaceMode = useCallback(() => {
     setSapWorkspaceMode(true);
     setExcelWorkspaceMode(false);
+    setOsWorkspaceMode(false);
+    setOsStartMenuOpen(false);
     try {
       localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '1');
       localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '0');
+      localStorage.setItem('gaadidispatch_v27_os_workspace_mode', '0');
+    } catch {
+      // ignore storage error
+    }
+  }, []);
+  const toggleOsWorkspaceMode = useCallback(() => {
+    setOsWorkspaceMode((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('gaadidispatch_v27_os_workspace_mode', next ? '1' : '0');
+        if (next) {
+          localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '0');
+          localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '0');
+        }
+      } catch {
+        // ignore storage error
+      }
+      if (next) {
+        setExcelWorkspaceMode(false);
+        setSapWorkspaceMode(false);
+        setOsDesktopMinimized(false);
+      }
+      setOsStartMenuOpen(false);
+      return next;
+    });
+  }, []);
+  const activateOsWorkspaceMode = useCallback(() => {
+    setOsWorkspaceMode(true);
+    setExcelWorkspaceMode(false);
+    setSapWorkspaceMode(false);
+    setOsDesktopMinimized(false);
+    setOsStartMenuOpen(false);
+    try {
+      localStorage.setItem('gaadidispatch_v27_os_workspace_mode', '1');
+      localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '0');
+      localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '0');
+    } catch {
+      // ignore storage error
+    }
+  }, []);
+  const activateOsEdition = useCallback((edition: OsEditionId) => {
+    setOsEdition(edition);
+    saveOsEdition(edition);
+    const defaultWp = getOsEditionPreset(edition).defaultWallpaper;
+    setOsWallpaperId(defaultWp);
+    saveOsWallpaper(defaultWp);
+    setOsWorkspaceMode(true);
+    setExcelWorkspaceMode(false);
+    setSapWorkspaceMode(false);
+    setOsDesktopMinimized(false);
+    setOsStartMenuOpen(false);
+    try {
+      localStorage.setItem('gaadidispatch_v27_os_workspace_mode', '1');
+      localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '0');
+      localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '0');
     } catch {
       // ignore storage error
     }
@@ -1293,8 +1695,30 @@ export function App() {
     if (typeof document !== 'undefined') {
       document.documentElement.setAttribute('data-excel-mode', excelWorkspaceMode ? '1' : '0');
       document.documentElement.setAttribute('data-sap-mode', sapWorkspaceMode ? '1' : '0');
+      document.documentElement.setAttribute('data-os-mode', osWorkspaceMode ? '1' : '0');
+      document.documentElement.setAttribute('data-os-edition', osEdition);
+      document.documentElement.setAttribute('data-os-wallpaper', osWallpaperId);
+      document.documentElement.setAttribute(
+        'data-os-light',
+        getOsWallpaperPreset(osWallpaperId).isLight ? '1' : '0'
+      );
+      const effectiveMotion =
+        osMotionEnabled &&
+        !(osEdition === 'color_os' && osAdvanceSettings.colorOsPerformanceMode === 'power_saver');
+      document.documentElement.setAttribute('data-os-motion', effectiveMotion ? '1' : '0');
     }
-  }, [appThemeId, tableDensity, displaySize, excelWorkspaceMode, sapWorkspaceMode]);
+  }, [
+    appThemeId,
+    tableDensity,
+    displaySize,
+    excelWorkspaceMode,
+    sapWorkspaceMode,
+    osWorkspaceMode,
+    osEdition,
+    osWallpaperId,
+    osMotionEnabled,
+    osAdvanceSettings.colorOsPerformanceMode,
+  ]);
 
   useEffect(() => {
     if (
@@ -5328,6 +5752,31 @@ export function App() {
   ]);
 
   const distinctDemandCount = navCounts.distinctDemands;
+  const handleCopyOsShiftBrief = useCallback(() => {
+    const timeStr = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const lines = [
+      `*${appBrandTitle || 'Gaadi Dispatch'} — Shift Brief (${timeStr})*`,
+      `• Demands: ${distinctDemandCount} | Pending SAP: ${cleanedData.length} | Dispatched Archive: ${archive.length}`,
+      `• Audit Alerts: ${dailyAuditIssues.length} | Desk: ${deskMode.toUpperCase()}`,
+    ];
+    if (osShiftNotes.length > 0) {
+      lines.push(`• Latest Note [${osShiftNotes[0].tag}]: ${osShiftNotes[0].text}`);
+    }
+    const brief = lines.join('\n');
+    pushOsClipboardEntry(brief);
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(brief).catch(() => {});
+    }
+  }, [
+    appBrandTitle,
+    distinctDemandCount,
+    cleanedData.length,
+    archive.length,
+    dailyAuditIssues.length,
+    deskMode,
+    osShiftNotes,
+    pushOsClipboardEntry,
+  ]);
 
   // Derived heavy sheets computed lazily ONLY when their tab is active
   const mergedMatrix = useMemo(
@@ -14869,6 +15318,10 @@ export function App() {
           e.preventDefault();
           toggleExcelWorkspaceMode();
           break;
+        case 'o':
+          e.preventDefault();
+          toggleOsWorkspaceMode();
+          break;
         case '\\':
           e.preventDefault();
           toggleSapWorkspaceMode();
@@ -16084,8 +16537,8 @@ export function App() {
         </div>
       )}
 
-      {/* Left Sidebar Navigation (Hidden when Focus Mode, Excel Mode, or SAP Fiori Mode is active) */}
-      {!focusMode && !excelWorkspaceMode && !sapWorkspaceMode && (
+      {/* Left Sidebar Navigation (Hidden when Focus Mode, Excel Mode, SAP Fiori Mode, or OS Mode is active) */}
+      {!focusMode && !excelWorkspaceMode && !sapWorkspaceMode && !osWorkspaceMode && (
       <aside
         className={`no-print gd-sidebar fixed lg:sticky top-0 left-0 z-40 h-screen w-[248px] shrink-0 bg-slate-900 text-slate-200 flex flex-col border-r border-slate-800 transition-transform duration-150 ${
           sidebarOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
@@ -16820,6 +17273,57 @@ export function App() {
             </span>
           </button>
 
+          <div className="grid grid-cols-3 gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarOpen(false);
+                activateOsEdition('apple_os');
+              }}
+              title="1-Click Apple macOS View (Traffic Lights + Translucent Menu Bar + Floating Dock)"
+              className={`gd-sidebar-tab py-2 px-1.5 text-[11px] font-bold text-white bg-[#007aff]/85 hover:bg-[#007aff] border border-sky-400/50 rounded-md flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+                displaySize.sidebarCollapsed ? 'lg:px-1' : ''
+              }`}
+            >
+              <LayoutGrid className="w-3 h-3 shrink-0" />
+              <span className={`truncate ${displaySize.sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                Apple
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarOpen(false);
+                activateOsEdition('color_os');
+              }}
+              title="1-Click ColorOS Aquamorphic View (Fluid Cloud + Aqua Gradients + Pill Dock)"
+              className={`gd-sidebar-tab py-2 px-1.5 text-[11px] font-bold text-white bg-[#00a884]/85 hover:bg-[#00a884] border border-teal-400/50 rounded-md flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+                displaySize.sidebarCollapsed ? 'lg:px-1' : ''
+              }`}
+            >
+              <LayoutGrid className="w-3 h-3 shrink-0" />
+              <span className={`truncate ${displaySize.sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                Color
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSidebarOpen(false);
+                activateOsEdition('windows_os');
+              }}
+              title="1-Click Windows 11 Pro View (Fluent Mica + Centered Taskbar + Snap Split)"
+              className={`gd-sidebar-tab py-2 px-1.5 text-[11px] font-bold text-white bg-[#0078d4]/90 hover:bg-[#0078d4] border border-sky-300/40 rounded-md flex items-center justify-center gap-1 transition-colors whitespace-nowrap ${
+                displaySize.sidebarCollapsed ? 'lg:px-1' : ''
+              }`}
+            >
+              <LayoutGrid className="w-3 h-3 shrink-0" />
+              <span className={`truncate ${displaySize.sidebarCollapsed ? 'lg:hidden' : ''}`}>
+                Win 11
+              </span>
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => {
@@ -17037,6 +17541,10 @@ export function App() {
             onRemoveDemoOrReset={handleRemoveDemoOrResetData}
             onHardReset={handleHardResetEverything}
             onSwitchToSapMode={toggleSapWorkspaceMode}
+            onSwitchToOsMode={toggleOsWorkspaceMode}
+            onSwitchToAppleOsMode={() => activateOsEdition('apple_os')}
+            onSwitchToColorOsMode={() => activateOsEdition('color_os')}
+            onSwitchToWindowsOsMode={() => activateOsEdition('windows_os')}
             onApplyLaptopComfort={handleApplyLaptopComfort}
           />
         ) : sapWorkspaceMode && !focusMode ? (
@@ -17106,6 +17614,10 @@ export function App() {
             colorCounter={colorCounter}
             onExitSapMode={toggleSapWorkspaceMode}
             onSwitchToExcelMode={toggleExcelWorkspaceMode}
+            onSwitchToOsMode={toggleOsWorkspaceMode}
+            onSwitchToAppleOsMode={() => activateOsEdition('apple_os')}
+            onSwitchToColorOsMode={() => activateOsEdition('color_os')}
+            onSwitchToWindowsOsMode={() => activateOsEdition('windows_os')}
             onApplyLaptopComfort={handleApplyLaptopComfort}
             onOpenQuickPopup={() => {
               if (showQuickInputPopup) setShowQuickInputPopup(false);
@@ -17185,6 +17697,159 @@ export function App() {
               pushToast('info', `SAP T-Code: ${code}`, 'Valid T-Codes: ZQI01, VL01N, VL10B, VL06O, VA05N, MB52, VF04, XD03.')
             }
           />
+        ) : osWorkspaceMode && !focusMode ? (
+          <OsTopMenuBar
+            appBrandTitle={appBrandTitle}
+            activeTab={visualActiveTab}
+            activeSheetMeta={activeNavMeta}
+            navItems={excelVisibleNavItems}
+            onSelectTab={(tabId) => {
+              switchTabInstant(tabId);
+              setOsDesktopMinimized(false);
+            }}
+            getTabCountLabel={(id) => getTabCountLabel(id) || ''}
+            deskMode={deskMode}
+            onSelectDeskMode={(modeId) => {
+              setDeskMode(modeId);
+              setShowAllDeskTabs(false);
+              const allowed = DESK_MODE_TABS[modeId];
+              if (allowed && !allowed.includes(activeTab)) setActiveTab(allowed[0]);
+            }}
+            userRolePreset={userRolePreset}
+            onSelectRolePreset={(preset) => {
+              setUserRolePreset(preset);
+              setShowAllDeskTabs(false);
+              const allowed = ROLE_PRESET_TABS[preset];
+              if (allowed && !allowed.includes(activeTab)) setActiveTab(allowed[0]);
+            }}
+            rolePresetLabels={ROLE_PRESET_LABELS}
+            showAllDeskTabs={showAllDeskTabs}
+            onToggleShowAllDeskTabs={() => setShowAllDeskTabs((v) => !v)}
+            distinctDemandCount={distinctDemandCount}
+            pendingRowCount={cleanedData.length}
+            archiveRowCount={archive.length}
+            backupsCount={backups.length}
+            auditIssueCount={dailyAuditIssues.length}
+            hasAuditError={dailyAuditIssues.some((i) => i.severity === 'error')}
+            hasActiveDemand={Boolean(currentMatrix)}
+            hasSingleDemand={Boolean(currentMatrix && !currentMatrix.isMultiDemand)}
+            userDisplayName={
+              firebaseUser ? firebaseUser.displayName || firebaseUser.email || 'Account' : null
+            }
+            userRoleLabel={(userProfile?.role || 'USER').toUpperCase()}
+            isCurrentUserAdmin={isCurrentUserAdmin}
+            cloudWorkspace={cloudWorkspace}
+            watchActive={watchActive}
+            watchNeedsResume={watchNeedsPermissionResume}
+            watchFolderLabel={watchConfig.folderLabel}
+            hasActiveSupervisorPin={hasActiveSupervisorPin}
+            lastSapRecoSnapshot={lastSapRecoSnapshot}
+            undoSnapshots={undoSnapshots}
+            tableDensity={tableDensity}
+            uiScalePct={displaySize.uiScalePct}
+            showSapStrip={showSapStrip}
+            showCalcWidget={showCalcWidget}
+            isDemoData={isDemoData}
+            colorCounter={colorCounter}
+            flexToolbarOpen={flexToolbarOpen}
+            onToggleFlexToolbar={handleToggleFlexToolbar}
+            osEdition={osEdition}
+            onChangeOsEdition={handleChangeOsEdition}
+            wallpaperId={osWallpaperId}
+            onChangeWallpaper={handleChangeOsWallpaper}
+            desktopMinimized={osDesktopMinimized}
+            onToggleDesktopMinimized={() => setOsDesktopMinimized((v) => !v)}
+            windowMaximized={osWindowMaximized}
+            onToggleWindowMaximized={() => setOsWindowMaximized((v) => !v)}
+            startMenuOpen={osStartMenuOpen}
+            onToggleStartMenu={() => setOsStartMenuOpen((v) => !v)}
+            onCloseStartMenu={() => setOsStartMenuOpen(false)}
+            onExitOsMode={toggleOsWorkspaceMode}
+            onSwitchToSapMode={toggleSapWorkspaceMode}
+            onSwitchToExcelMode={toggleExcelWorkspaceMode}
+            onApplyLaptopComfort={handleApplyLaptopComfort}
+            onOpenQuickPopup={() => {
+              if (showQuickInputPopup) setShowQuickInputPopup(false);
+              else openQuickInputPopup('focus-vehicle');
+            }}
+            onImportPending={() => fileInputRef.current?.click()}
+            onSaveDemand={handleSaveEditedDemand}
+            onApplyAllAndSync={handleApplyAllAndSync}
+            onExportWorkbook={handleExportWorkbookSafe}
+            onExportCurrentSheet={() => {
+              if (currentMatrix) void handleExportCurrentSheetSafe(currentMatrix);
+            }}
+            onExportWorkspaceJson={handleExportFullWorkspaceJson}
+            onOpenSpotlight={() => {
+              setSpotlightTCodeHint(false);
+              setShowSpotlight(true);
+            }}
+            onOpenGlobalSearch={() => setShowGlobalSearch(true)}
+            onOpenAuthModal={() => {
+              setAuthModalTab(firebaseUser ? 'profile' : 'login');
+              setShowAuthModal(true);
+            }}
+            onOpenMultiSapDrop={() => setShowMultiSapDropModal(true)}
+            onOpenDailyAudit={() => setShowDailyAuditModal(true)}
+            onOpenVl06oSnapshot={() => {
+              if (lastSapRecoSnapshot) {
+                openSapBillingWithTab(
+                  lastSapRecoSnapshot.result.mismatches.length > 0 ? 'mismatches' : 'date_summary'
+                );
+              }
+            }}
+            onOpenBulkObd={() => setShowBulkObdModal(true)}
+            onOpenWatchFolder={() => setShowWatchFolderModal(true)}
+            onResumeWatchPermission={() => {
+              void handleResumeBrowserWatchPermission();
+            }}
+            onOpenDeliveryBilling={() => setShowDeliveryBillingModal(true)}
+            onOpenBrandStamp={() => setShowBrandStampModal(true)}
+            onOpenEodWizard={() => setShowEodWizard(true)}
+            onOpenExcelMacro={() => setShowExcelMacroModal(true)}
+            onOpenSkippedOrders={() => setShowSkippedOrdersModal(true)}
+            onOpenQrScanner={() => setShowQrScannerModal(true)}
+            onOpenBackupModal={() => setShowBackupModal(true)}
+            onOpenCloudModal={() => setShowCloudModal(true)}
+            onOpenSupervisorPin={() => setSupervisorPinModalMode('manage')}
+            onOpenAdminModal={() => setShowAdminModal(true)}
+            onOpenUserGuide={() => setShowUserGuideModal(true)}
+            onOpenOfflinePortable={() => setShowOfflinePortableModal(true)}
+            onOpenShortcuts={() => setShowShortcutsModal(true)}
+            onOpenThemeModal={() => setShowThemeModal(true)}
+            onToggleSapStrip={() => setShowSapStrip((v) => !v)}
+            onToggleCalcWidget={() => setShowCalcWidget((v) => !v)}
+            onToggleFocusMode={() => setFocusMode((v) => !v)}
+            onToggleDensity={() => {
+              const next = tableDensity === 'compact' ? 'comfortable' : 'compact';
+              setTableDensity(next);
+              saveTableDensity(next);
+            }}
+            onAdjustZoom={(delta) =>
+              handleChangeDisplaySize({
+                ...displaySize,
+                uiScalePct: Math.min(115, Math.max(85, displaySize.uiScalePct + delta)),
+              })
+            }
+            onResetZoom100={handleResetActualSize}
+            onUndoSnapshot={handleRestoreUndoSnapshot}
+            onPrintCurrent={() => window.print()}
+            onRemoveDemoOrReset={handleRemoveDemoOrResetData}
+            onHardReset={handleHardResetEverything}
+            onQuickSendAndCopyQueue={() => void handleQuickSendAndCopyQueue()}
+            quickQueueCopied={quickQueueCopied}
+            onOpenVl01nDemo={() => setShowVl01nDemoModal(true)}
+            onOpenOsSettings={() => setOsSettingsOpen(true)}
+            onOpenPowerMenu={() => setOsPowerMenuOpen(true)}
+            onLockOsScreen={() => setOsLocked(true)}
+            advanceSettings={osAdvanceSettings}
+            onChangeAdvanceSettings={handleChangeOsAdvanceSettings}
+            clipboardCount={osClipboardHistory.length}
+            onOpenClipboardHistory={() => setOsClipboardOpen(true)}
+            shiftNotesCount={osShiftNotes.length}
+            onOpenShiftNotes={() => setOsShiftNotesOpen(true)}
+            onCopyShiftBrief={handleCopyOsShiftBrief}
+          />
         ) : (
         /* Top Bar: Clean 2-tier layout prevents breadcrumb / tab overlap & horizontal clipping at all widths */
         <header className="no-print gd-header sticky top-0 z-30 w-full max-w-full bg-white border-b border-slate-200 px-3 lg:px-5 py-2 flex flex-col gap-1.5">
@@ -17232,6 +17897,33 @@ export function App() {
                 <kbd className="hidden xl:inline px-1 py-0.2 text-[9px] font-mono-num bg-white/85 text-[#145331] border border-[#217346]/30 rounded">
                   Ctrl+Alt+X
                 </kbd>
+              </button>
+              <button
+                type="button"
+                onClick={() => activateOsEdition('apple_os')}
+                title="1-Click Apple macOS View: Frosted Menu Bar, Traffic Lights & Floating Dock [Ctrl+Alt+O]"
+                className="gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-white bg-[#007aff] border border-[#0062cc] hover:bg-[#0062cc] rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <LayoutGrid className="w-3.5 h-3.5 text-white" />
+                <span>Apple OS</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => activateOsEdition('color_os')}
+                title="1-Click ColorOS Aquamorphic View: Fluid Cloud, Teal Gradients & Pill Dock"
+                className="gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-white bg-[#00a884] border border-[#008a6c] hover:bg-[#008a6c] rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <LayoutGrid className="w-3.5 h-3.5 text-white" />
+                <span>ColorOS</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => activateOsEdition('windows_os')}
+                title="1-Click Windows 11 Pro View: Fluent Mica, Centered Taskbar & Snap Split"
+                className="gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-white bg-[#0078d4] border border-[#005a9e] hover:bg-[#005a9e] rounded-md transition-colors whitespace-nowrap shrink-0"
+              >
+                <LayoutGrid className="w-3.5 h-3.5 text-white" />
+                <span>Win 11</span>
               </button>
               <button
                 type="button"
@@ -17537,6 +18229,36 @@ export function App() {
                         className="px-2.5 py-2 text-left font-bold bg-[#eaf4ee] text-[#145331] border border-[#217346]/50 rounded flex items-center gap-1.5"
                       >
                         <FileSpreadsheet className="w-3.5 h-3.5 text-[#217346]" /> Excel View
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          activateOsEdition('apple_os');
+                        }}
+                        className="px-2.5 py-2 text-left font-bold bg-[#007aff] text-white border border-[#0062cc] rounded flex items-center gap-1.5"
+                      >
+                        <LayoutGrid className="w-3.5 h-3.5 text-white" /> Apple OS
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          activateOsEdition('color_os');
+                        }}
+                        className="px-2.5 py-2 text-left font-bold bg-[#00a884] text-white border border-[#008a6c] rounded flex items-center gap-1.5"
+                      >
+                        <LayoutGrid className="w-3.5 h-3.5 text-white" /> ColorOS
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          activateOsEdition('windows_os');
+                        }}
+                        className="px-2.5 py-2 text-left font-bold bg-[#0078d4] text-white border border-[#005a9e] rounded flex items-center gap-1.5"
+                      >
+                        <LayoutGrid className="w-3.5 h-3.5 text-white" /> Win 11 Pro
                       </button>
                       <button
                         type="button"
@@ -18846,7 +19568,7 @@ export function App() {
           className={`flex-1 min-w-0 gd-main-viewport w-full mx-auto ${
             excelWorkspaceMode
               ? 'p-1.5 sm:p-2'
-              : sapWorkspaceMode
+              : sapWorkspaceMode || osWorkspaceMode
               ? 'p-0'
               : displaySize.workspaceWidth === 'full' || displaySize.headerCompact
               ? 'p-2.5 lg:p-3.5'
@@ -19820,6 +20542,65 @@ export function App() {
               >
                 {tabBody}
               </SapSheetCanvasFrame>
+            ) : osWorkspaceMode ? (
+              <OsDesktopCanvasFrame
+                activeTab={visualActiveTab}
+                activeSheetMeta={activeNavMeta}
+                navItems={excelVisibleNavItems}
+                pinnedTabs={pinnedTabs}
+                onTogglePinTab={handleTogglePinTab}
+                onSelectTab={switchTabInstant}
+                getTabCountLabel={(id) => getTabCountLabel(id) || ''}
+                osEdition={osEdition}
+                onChangeOsEdition={handleChangeOsEdition}
+                wallpaperId={osWallpaperId}
+                desktopMinimized={osDesktopMinimized}
+                onSetDesktopMinimized={setOsDesktopMinimized}
+                windowMaximized={osWindowMaximized}
+                onToggleWindowMaximized={() => setOsWindowMaximized((v) => !v)}
+                flexToolbarOpen={flexToolbarOpen}
+                onToggleFlexToolbar={handleToggleFlexToolbar}
+                onOpenQuickPopup={() => {
+                  if (showQuickInputPopup) setShowQuickInputPopup(false);
+                  else openQuickInputPopup('focus-vehicle');
+                }}
+                onOpenSpotlight={() => {
+                  setSpotlightTCodeHint(false);
+                  setShowSpotlight(true);
+                }}
+                onOpenStartMenu={() => setOsStartMenuOpen((v) => !v)}
+                onImportPending={() => fileInputRef.current?.click()}
+                onOpenDailyAudit={() => setShowDailyAuditModal(true)}
+                onOpenCloudModal={() => setShowCloudModal(true)}
+                onQuickSendAndCopyQueue={() => void handleQuickSendAndCopyQueue()}
+                onOpenQrScanner={() => setShowQrScannerModal(true)}
+                onOpenEodWizard={() => setShowEodWizard(true)}
+                hasActiveDemand={Boolean(currentMatrix)}
+                onSaveDemand={handleSaveEditedDemand}
+                layoutPrefs={excelSheetLayout}
+                onChangeLayoutPrefs={handleChangeExcelSheetLayout}
+                tableColWidths={excelTableColWidths}
+                onUpdateTableColWidths={handleChangeExcelTableColWidths}
+                tableBoxHeights={tableBoxHeights}
+                onUpdateTableBoxHeights={handleChangeTableBoxHeights}
+                defaultBoxMaxHeightPx={defaultBoxMaxHeightPx}
+                distinctDemandCount={distinctDemandCount}
+                pendingRowCount={cleanedData.length}
+                archiveRowCount={archive.length}
+                auditIssueCount={dailyAuditIssues.length}
+                hasAuditError={dailyAuditIssues.some((i) => i.severity === 'error')}
+                onLockOsScreen={() => setOsLocked(true)}
+                advanceSettings={osAdvanceSettings}
+                onChangeAdvanceSettings={handleChangeOsAdvanceSettings}
+                onOpenClipboardHistory={() => setOsClipboardOpen(true)}
+                onOpenShiftNotes={() => setOsShiftNotesOpen(true)}
+                shiftNotesCount={osShiftNotes.length}
+                onCopyShiftBrief={handleCopyOsShiftBrief}
+                onOpenOsSettings={() => setOsSettingsOpen(true)}
+                companionPendingRows={cleanedData}
+              >
+                {tabBody}
+              </OsDesktopCanvasFrame>
             ) : (
               <UniversalGridFlexSurface
                 activeTab={activeTab}
@@ -19870,6 +20651,10 @@ export function App() {
             onResetZoom100={handleResetActualSize}
             onExitExcelMode={toggleExcelWorkspaceMode}
             onSwitchToSapMode={toggleSapWorkspaceMode}
+            onSwitchToOsMode={toggleOsWorkspaceMode}
+            onSwitchToAppleOsMode={() => activateOsEdition('apple_os')}
+            onSwitchToColorOsMode={() => activateOsEdition('color_os')}
+            onSwitchToWindowsOsMode={() => activateOsEdition('windows_os')}
           />
         )}
 
@@ -19903,8 +20688,202 @@ export function App() {
             onResetZoom100={handleResetActualSize}
             onApplyLaptopComfort={handleApplyLaptopComfort}
             onSwitchToExcelMode={toggleExcelWorkspaceMode}
+            onSwitchToOsMode={toggleOsWorkspaceMode}
+            onSwitchToAppleOsMode={() => activateOsEdition('apple_os')}
+            onSwitchToColorOsMode={() => activateOsEdition('color_os')}
+            onSwitchToWindowsOsMode={() => activateOsEdition('windows_os')}
             onExitSapMode={toggleSapWorkspaceMode}
           />
+        )}
+
+        {osWorkspaceMode && !focusMode && (
+          <OsBottomDock
+            navItems={excelVisibleNavItems}
+            pinnedTabs={pinnedTabs}
+            activeTab={visualActiveTab}
+            onSelectTab={(tabId) => {
+              switchTabInstant(tabId);
+              setOsDesktopMinimized(false);
+              setOsStartMenuOpen(false);
+            }}
+            getTabCountLabel={(id) => getTabCountLabel(id) || ''}
+            osEdition={osEdition}
+            onChangeOsEdition={handleChangeOsEdition}
+            wallpaperId={osWallpaperId}
+            onChangeWallpaper={handleChangeOsWallpaper}
+            desktopMinimized={osDesktopMinimized}
+            onToggleDesktopMinimized={() => {
+              setOsDesktopMinimized((v) => !v);
+              setOsStartMenuOpen(false);
+            }}
+            startMenuOpen={osStartMenuOpen}
+            onToggleStartMenu={() => setOsStartMenuOpen((v) => !v)}
+            onOpenQuickPopup={() => {
+              if (showQuickInputPopup) setShowQuickInputPopup(false);
+              else openQuickInputPopup('focus-vehicle');
+            }}
+            onOpenDailyAudit={() => setShowDailyAuditModal(true)}
+            auditIssueCount={dailyAuditIssues.length}
+            onOpenCloudModal={() => setShowCloudModal(true)}
+            onOpenOsSettings={() => setOsSettingsOpen(true)}
+            onOpenPowerMenu={() => setOsPowerMenuOpen(true)}
+            onSwitchToSapMode={toggleSapWorkspaceMode}
+            onSwitchToExcelMode={toggleExcelWorkspaceMode}
+            onExitOsMode={toggleOsWorkspaceMode}
+          />
+        )}
+
+        {osWorkspaceMode && (
+          <>
+            <OsSettingsModal
+              open={osSettingsOpen}
+              onClose={() => setOsSettingsOpen(false)}
+              appBrandTitle={appBrandTitle}
+              osEdition={osEdition}
+              onChangeOsEdition={handleChangeOsEdition}
+              wallpaperId={osWallpaperId}
+              onChangeWallpaper={handleChangeOsWallpaper}
+              motionEnabled={osMotionEnabled}
+              onToggleMotion={handleToggleOsMotion}
+              advanceSettings={osAdvanceSettings}
+              onChangeAdvanceSettings={handleChangeOsAdvanceSettings}
+              clipboardCount={osClipboardHistory.length}
+              onOpenClipboardHistory={() => setOsClipboardOpen(true)}
+              deskMode={deskMode}
+              onSelectDeskMode={(modeId) => {
+                setDeskMode(modeId);
+                setShowAllDeskTabs(false);
+                const allowed = DESK_MODE_TABS[modeId];
+                if (allowed && !allowed.includes(activeTab)) setActiveTab(allowed[0]);
+              }}
+              userRolePreset={userRolePreset}
+              onSelectRolePreset={(preset) => {
+                setUserRolePreset(preset);
+                setShowAllDeskTabs(false);
+                const allowed = ROLE_PRESET_TABS[preset];
+                if (allowed && !allowed.includes(activeTab)) setActiveTab(allowed[0]);
+              }}
+              rolePresetLabels={ROLE_PRESET_LABELS}
+              showAllDeskTabs={showAllDeskTabs}
+              onToggleShowAllDeskTabs={() => setShowAllDeskTabs((v) => !v)}
+              tableDensity={tableDensity}
+              onToggleDensity={() => {
+                const next = tableDensity === 'compact' ? 'comfortable' : 'compact';
+                setTableDensity(next);
+                saveTableDensity(next);
+              }}
+              uiScalePct={displaySize.uiScalePct}
+              onAdjustZoom={(delta) =>
+                handleChangeDisplaySize({
+                  ...displaySize,
+                  uiScalePct: Math.min(115, Math.max(85, displaySize.uiScalePct + delta)),
+                })
+              }
+              onResetZoom100={handleResetActualSize}
+              onApplyLaptopComfort={handleApplyLaptopComfort}
+              showSapStrip={showSapStrip}
+              onToggleSapStrip={() => setShowSapStrip((v) => !v)}
+              showCalcWidget={showCalcWidget}
+              onToggleCalcWidget={() => setShowCalcWidget((v) => !v)}
+              flexToolbarOpen={flexToolbarOpen}
+              onToggleFlexToolbar={handleToggleFlexToolbar}
+              onToggleFocusMode={() => setFocusMode((v) => !v)}
+              onOpenThemeModal={() => setShowThemeModal(true)}
+              onOpenSupervisorPin={() => setSupervisorPinModalMode('manage')}
+              hasActiveSupervisorPin={hasActiveSupervisorPin}
+              osLockPin={osLockPin}
+              onChangeOsLockPin={handleChangeOsLockPin}
+              onTriggerLock={() => setOsLocked(true)}
+              onTriggerRestart={handleTriggerOsRestart}
+              onTriggerPowerOff={handleTriggerOsPowerOff}
+              onSwitchToSapMode={toggleSapWorkspaceMode}
+              onSwitchToExcelMode={toggleExcelWorkspaceMode}
+              onExitOsMode={toggleOsWorkspaceMode}
+            />
+            <OsPowerMenuModal
+              open={osPowerMenuOpen}
+              onClose={() => setOsPowerMenuOpen(false)}
+              osEdition={osEdition}
+              wallpaperId={osWallpaperId}
+              onLock={() => setOsLocked(true)}
+              onRestart={handleTriggerOsRestart}
+              onPowerOff={handleTriggerOsPowerOff}
+              onOpenSettings={() => setOsSettingsOpen(true)}
+            />
+            <OsLockScreenOverlay
+              open={osLocked && osPowerPhase === 'active'}
+              appBrandTitle={appBrandTitle}
+              osEdition={osEdition}
+              userDisplayName={
+                firebaseUser ? firebaseUser.displayName || firebaseUser.email || 'Operator' : null
+              }
+              deskMode={deskMode}
+              distinctDemandCount={distinctDemandCount}
+              pendingRowCount={cleanedData.length}
+              osLockPin={osLockPin}
+              autoLockMinutes={osAdvanceSettings.autoLockMinutes}
+              colorOsAodClock={osAdvanceSettings.colorOsAodClock}
+              colorOsPerformanceMode={osAdvanceSettings.colorOsPerformanceMode}
+              onUnlock={() => setOsLocked(false)}
+              onResetForgottenPin={() => {
+                handleChangeOsLockPin('');
+                setOsLocked(false);
+              }}
+              onPowerOff={handleTriggerOsPowerOff}
+            />
+            <OsClipboardDrawer
+              open={osClipboardOpen}
+              onClose={() => setOsClipboardOpen(false)}
+              osEdition={osEdition}
+              wallpaperId={osWallpaperId}
+              items={osClipboardHistory}
+              onCopyItem={(txt) => {
+                if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                  void navigator.clipboard.writeText(txt).catch(() => {});
+                }
+              }}
+              onTogglePin={(id) =>
+                saveClipboardList(
+                  osClipboardHistory.map((item) =>
+                    item.id === id ? { ...item, pinned: !item.pinned } : item
+                  )
+                )
+              }
+              onRemoveItem={(id) =>
+                saveClipboardList(osClipboardHistory.filter((item) => item.id !== id))
+              }
+              onClearAll={() =>
+                saveClipboardList(osClipboardHistory.filter((item) => Boolean(item.pinned)))
+              }
+            />
+            <OsShiftNotesDrawer
+              open={osShiftNotesOpen}
+              onClose={() => setOsShiftNotesOpen(false)}
+              osEdition={osEdition}
+              wallpaperId={osWallpaperId}
+              notes={osShiftNotes}
+              onAddNote={handleAddOsShiftNote}
+              onRemoveNote={handleRemoveOsShiftNote}
+              onCopyNote={(txt) => {
+                pushOsClipboardEntry(txt);
+                if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+                  void navigator.clipboard.writeText(txt).catch(() => {});
+                }
+              }}
+            />
+            <OsNightLightFilter
+              nightLight={osAdvanceSettings.nightLight}
+              powerSaver={
+                osEdition === 'color_os' && osAdvanceSettings.colorOsPerformanceMode === 'power_saver'
+              }
+            />
+            <OsPowerTransitionOverlay
+              phase={osPowerPhase}
+              osEdition={osEdition}
+              appBrandTitle={appBrandTitle}
+              onPowerOn={handleTriggerOsPowerOn}
+            />
+          </>
         )}
       </div>
 
@@ -20985,9 +21964,11 @@ export function App() {
                   case 'excel_mode':
                     setExcelWorkspaceMode(true);
                     setSapWorkspaceMode(false);
+                    setOsWorkspaceMode(false);
                     try {
                       localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '1');
                       localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '0');
+                      localStorage.setItem('gaadidispatch_v27_os_workspace_mode', '0');
                     } catch {
                       // ignore storage error
                     }
@@ -20995,15 +21976,29 @@ export function App() {
                   case 'standard_mode':
                     setSapWorkspaceMode(false);
                     setExcelWorkspaceMode(false);
+                    setOsWorkspaceMode(false);
                     try {
                       localStorage.setItem('gaadidispatch_v26_sap_workspace_mode', '0');
                       localStorage.setItem('gaadidispatch_v23_excel_workspace_mode', '0');
+                      localStorage.setItem('gaadidispatch_v27_os_workspace_mode', '0');
                     } catch {
                       // ignore storage error
                     }
                     break;
                   case 'sap_mode':
                     activateSapWorkspaceMode();
+                    break;
+                  case 'os_mode':
+                    activateOsWorkspaceMode();
+                    break;
+                  case 'apple_os_mode':
+                    activateOsEdition('apple_os');
+                    break;
+                  case 'color_os_mode':
+                    activateOsEdition('color_os');
+                    break;
+                  case 'windows_os_mode':
+                    activateOsEdition('windows_os');
                     break;
                   case 'shortcuts_help':
                     setShowShortcutsModal(true);
@@ -21016,6 +22011,30 @@ export function App() {
           )}
           actions={
             [
+              {
+                id: 'switch_apple_os',
+                label: 'Switch to Apple OS Look (macOS View)',
+                hint: 'Traffic lights, frosted menu bar, SF-glass cards & floating dock',
+                keywords: 'apple macos os view glass traffic lights dock',
+                icon: 'theme',
+                run: () => activateOsEdition('apple_os'),
+              },
+              {
+                id: 'switch_color_os',
+                label: 'Switch to ColorOS Look (Aquamorphic View)',
+                hint: 'Fluid Cloud capsule, aqua-teal gradients, pill buttons & smart dock',
+                keywords: 'coloros color os oppo aqua teal fluid cloud view',
+                icon: 'theme',
+                run: () => activateOsEdition('color_os'),
+              },
+              {
+                id: 'switch_windows_os',
+                label: 'Switch to Windows 11 Pro Look (Fluent Mica)',
+                hint: 'Centered Start taskbar, Snap Split 2-pane & Fluent acrylic tiles',
+                keywords: 'windows 11 win11 win 11 fluent mica taskbar snap view',
+                icon: 'theme',
+                run: () => activateOsEdition('windows_os'),
+              },
               {
                 id: 'toggle_focus',
                 label: focusMode ? 'Exit Focus / Clean Mode' : 'Enter Focus / Clean Mode',

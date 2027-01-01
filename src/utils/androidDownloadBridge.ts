@@ -15,6 +15,7 @@ declare global {
     GaadiAndroidBridge?: GaadiAndroidBridgeApi;
     __GD_ANDROID_BRIDGE_INSTALLED__?: boolean;
     __gdHandleAndroidBack?: () => 'handled' | 'none';
+    __gdHandleOsAndroidBack?: () => boolean;
     saveAs?: (data: Blob | string, filename?: string) => void;
   }
 }
@@ -462,6 +463,9 @@ export function installAndroidDownloadBridge(): void {
         document.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
         );
+        return 'handled';
+      }
+      if (window.__gdHandleOsAndroidBack && window.__gdHandleOsAndroidBack()) {
         return 'handled';
       }
     } catch {

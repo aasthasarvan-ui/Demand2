@@ -342,7 +342,7 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
 
   if (collapsed && !anyRunning) {
     return (
-      <div className="no-print w-full border-b border-slate-200 bg-slate-50 px-3 lg:px-5 py-1 flex items-center justify-between gap-2 text-[11px] text-slate-600">
+      <div className="no-print gd-live-bot-strip w-full border-b border-slate-200 bg-slate-50 px-3 lg:px-5 py-1 flex items-center justify-between gap-2 text-[11px] text-slate-600">
         <div className="flex items-center gap-3 min-w-0 font-mono-num">
           <span className="font-sans font-semibold text-slate-700 flex items-center gap-1.5">
             <Bot className="w-3.5 h-3.5 text-indigo-600" />
@@ -456,7 +456,7 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
   return (
     <section
       aria-label="Live SAP Bot Status Strip"
-      className="no-print w-full border-b border-slate-200 bg-slate-50/95 px-3 lg:px-5 py-1.5 text-[11px] text-slate-700"
+      className="no-print gd-live-bot-strip w-full border-b border-slate-200 bg-slate-50/95 px-3 lg:px-5 py-1.5 text-[11px] text-slate-700"
     >
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 min-w-0">
         {/* Left: VL01N Auto-Punch Bot v7.4 Live Telemetry */}
