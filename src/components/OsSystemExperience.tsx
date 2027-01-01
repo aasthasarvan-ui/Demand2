@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Battery,
   BatteryCharging,
+  BatteryLow,
   BellOff,
   Calculator,
   Check,
@@ -37,11 +39,17 @@ import {
   Trash2,
   Unlock,
   User,
+  WifiOff,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import { checkServiceWorkerUpdateNow } from './PWAInstallControls';
+import {
+  useOsNetworkOnline,
+  useOsSystemBattery,
+  useOsSystemClock,
+} from '../utils/osSystemTelemetry';
 
 function triggerOsHaptic(ms = 10): void {
   try {
@@ -926,7 +934,7 @@ export const OsSettingsModal: React.FC<OsSettingsModalProps> = ({
                   <div className="pt-2 border-t border-current/10 flex flex-wrap items-center justify-between gap-2 text-[10.5px] opacity-75">
                     <span>OS Shortcuts:</span>
                     <span className="font-mono-num">
-                      Alt+L Lock · Alt+M Desktop · Alt+V Clip · Alt+N Notes
+                      Alt+L / Ctrl+Shift+L Lock · Alt+M Desktop · Alt+V Clip · Alt+N Notes
                     </span>
                   </div>
                 </div>
@@ -1757,7 +1765,9 @@ export const OsLockScreenOverlay: React.FC<OsLockScreenOverlayProps> = ({
   const isAppleOs = osEdition === 'apple_os';
   const isColorOs = osEdition === 'color_os';
   const editionMeta = getOsEditionPreset(osEdition);
-  const [now, setNow] = useState(() => new Date());
+  const now = useOsSystemClock(open);
+  const battery = useOsSystemBattery(open);
+  const isOnline = useOsNetworkOnline();
   const [pinInput, setPinInput] = useState('');
   const [pinError, setPinError] = useState(false);
   const [showPinPad, setShowPinPad] = useState(false);
@@ -1767,9 +1777,35 @@ export const OsLockScreenOverlay: React.FC<OsLockScreenOverlayProps> = ({
     setPinInput('');
     setPinError(false);
     setShowPinPad(false);
-    const id = window.setInterval(() => setNow(new Date()), isColorOs ? 1000 : 10000);
-    return () => window.clearInterval(id);
-  }, [open, isColorOs]);
+  }, [open, osEdition]);
+
+  const handleDigit = React.useCallback(
+    (digit: string) => {
+      if (!osLockPin) return;
+      triggerOsHaptic(8);
+      setPinInput((prev) => {
+        const next = (prev + digit).slice(0, 4);
+        if (next.length === 4) {
+          if (next === osLockPin) {
+            triggerOsHaptic(18);
+            setPinError(false);
+            window.setTimeout(() => onUnlock(), 0);
+          } else {
+            triggerOsHaptic(35);
+            setPinError(true);
+            window.setTimeout(() => {
+              setPinInput('');
+              setPinError(false);
+            }, 500);
+          }
+        } else {
+          setPinError(false);
+        }
+        return next;
+      });
+    },
+    [osLockPin, onUnlock]
+  );
 
   useEffect(() => {
     if (!open || !osLockPin) return;
@@ -1779,33 +1815,37 @@ export const OsLockScreenOverlay: React.FC<OsLockScreenOverlayProps> = ({
         handleDigit(ev.key);
       } else if (ev.key === 'Backspace') {
         setPinInput((p) => p.slice(0, -1));
+      } else if (ev.key === 'Escape' && isColorOs) {
+        setShowPinPad(false);
       }
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  });
+  }, [open, osLockPin, isColorOs, handleDigit]);
 
   if (!open) return null;
 
-  const handleDigit = (digit: string) => {
-    if (!osLockPin) return;
-    triggerOsHaptic(8);
-    const next = (pinInput + digit).slice(0, 4);
-    setPinInput(next);
-    setPinError(false);
-    if (next.length === 4) {
-      if (next === osLockPin) {
-        triggerOsHaptic(18);
-        onUnlock();
-      } else {
-        triggerOsHaptic(35);
-        setPinError(true);
-        window.setTimeout(() => {
-          setPinInput('');
-          setPinError(false);
-        }, 500);
-      }
-    }
+  const isLowBattery = battery.supported && battery.level !== null && battery.level <= 20;
+  const batteryColorClass = battery.charging
+    ? 'text-[#22d3ee]'
+    : isLowBattery
+    ? 'text-rose-400'
+    : 'text-emerald-300';
+  const renderBatteryBadge = (compact = false) => {
+    if (!battery.supported || battery.level === null) return null;
+    const Icon = battery.charging
+      ? BatteryCharging
+      : isLowBattery
+      ? BatteryLow
+      : Battery;
+    return (
+      <span className={`inline-flex items-center gap-1 font-mono-num ${compact ? 'text-[11px]' : 'text-xs'} ${batteryColorClass}`}>
+        <Icon className={compact ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
+        <span>
+          {battery.level}%{battery.charging ? ' ⚡' : ''}
+        </span>
+      </span>
+    );
   };
 
   const hours24 = now.getHours();
@@ -1890,9 +1930,13 @@ export const OsLockScreenOverlay: React.FC<OsLockScreenOverlayProps> = ({
 
           <div className="space-y-1.5">
             <div className="text-sm font-medium text-[#22d3ee]">{shortAodDate}</div>
-            <div className="inline-flex items-center gap-1.5 text-xs font-mono-num text-[#22d3ee]">
-              <BatteryCharging className="w-4 h-4 text-[#22d3ee]" />
-              <span>100%</span>
+            <div className="flex items-center justify-center gap-2.5">
+              {renderBatteryBadge(false)}
+              {!isOnline && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-400">
+                  <WifiOff className="w-3.5 h-3.5" /> Offline
+                </span>
+              )}
             </div>
             {(colorOsAodClock || distinctDemandCount > 0 || pendingRowCount > 0) && (
               <div className="text-[11px] font-mono-num text-white/60">
@@ -1966,7 +2010,11 @@ export const OsLockScreenOverlay: React.FC<OsLockScreenOverlayProps> = ({
           <OsEditionMark edition={osEdition} className="w-3.5 h-3.5" />
           <span>{appBrandTitle} · {editionMeta.shortLabel}</span>
         </span>
-        <span className="font-mono-num">{deskMode}</span>
+        <span className="inline-flex items-center gap-2 font-mono-num">
+          {!isOnline && <WifiOff className="w-3.5 h-3.5 text-amber-300" />}
+          {renderBatteryBadge(true)}
+          <span>{deskMode}</span>
+        </span>
       </div>
 
       {/* Center Lock Screen Clock & Avatar */}

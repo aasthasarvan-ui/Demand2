@@ -3,9 +3,11 @@ import { onAuthStateChanged, User } from 'firebase/auth';
 import {
   AlertTriangle,
   Archive,
+  ArrowLeft,
   BarChart3,
   BookMarked,
   BookOpen,
+  Bot,
   Calculator,
   Check,
   CheckCircle2,
@@ -43,6 +45,7 @@ import {
   Pin,
   Printer,
   QrCode,
+  Radio,
   Receipt,
   RefreshCw,
   RotateCcw,
@@ -53,6 +56,7 @@ import {
   ShieldAlert,
   ShieldCheck,
   SlidersHorizontal,
+  Smartphone,
   Stamp,
   Star,
   Table2,
@@ -404,6 +408,17 @@ import { DailyAuditModal } from './components/DailyAuditModal';
 import { FloatingSapPunchStrip } from './components/FloatingSapPunchStrip';
 import { FioriVl01nBotModal } from './components/FioriVl01nBotModal';
 import { InAppBotHudWidget, InAppHudTab } from './components/InAppBotHudWidget';
+import { RemoteBotControlModal } from './components/RemoteBotControlModal';
+import {
+  BotRemoteAction,
+  formatVl01nStatusForRelay,
+  loadPcRemoteReceiverEnabled,
+  publishPcBotRelayStatus,
+  savePcRemoteReceiverEnabled,
+  sendRemoteBotCommand,
+  subscribeToBotRemoteRelay,
+  WorkspaceBotRelayState,
+} from './utils/botRemoteRelay';
 import {
   BILL_BOT_LIVE_STATUS_KEY,
   BillBotLiveStatus,
@@ -1009,6 +1024,9 @@ const EMPTY_STRING_SET = new Set<string>();
 export function App() {
   const [activeTab, setActiveTab] = useState<SheetTabId>('quick_input');
   const [pendingNavTab, setPendingNavTab] = useState<SheetTabId | null>(null);
+  const [tabHistory, setTabHistory] = useState<SheetTabId[]>([]);
+  const prevActiveTabForHistoryRef = useRef<SheetTabId>('quick_input');
+  const skipNextHistoryPushRef = useRef<boolean>(false);
   const visualActiveTab = pendingNavTab ?? activeTab;
   const switchTabInstant = useCallback((nextTab: SheetTabId) => {
     setPendingNavTab(nextTab);
@@ -1018,6 +1036,17 @@ export function App() {
   }, []);
   useEffect(() => {
     setPendingNavTab(null);
+    const prevTab = prevActiveTabForHistoryRef.current;
+    if (prevTab !== activeTab) {
+      if (!skipNextHistoryPushRef.current) {
+        setTabHistory((hist) => {
+          const filtered = hist[hist.length - 1] === prevTab ? hist : [...hist, prevTab];
+          return filtered.length > 25 ? filtered.slice(-25) : filtered;
+        });
+      }
+      skipNextHistoryPushRef.current = false;
+      prevActiveTabForHistoryRef.current = activeTab;
+    }
   }, [activeTab]);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [deskMode, setDeskMode] = useState<DeskMode>(() => {
@@ -1327,7 +1356,7 @@ export function App() {
           createdAtIso: new Date().toISOString(),
         },
         ...prev,
-      ].slice(0, 40);
+      ].slice(0, 30);
       saveOsShiftNotes(next);
       return next;
     });
@@ -1385,12 +1414,17 @@ export function App() {
     return () => document.removeEventListener('visibilitychange', onVisibility);
   }, [osWorkspaceMode, osPowerPhase, osLocked, osAdvanceSettings.lockOnTabHide]);
 
-  /* Global OS Power Shortcuts: Alt+L (Lock), Alt+M (Desktop), Alt+V (Clipboard), Alt+N (Shift Notes) */
+  /* Global OS Power Shortcuts: Alt+L / Ctrl+Shift+L (Lock), Alt+M (Desktop), Alt+V (Clipboard), Alt+N (Shift Notes) */
   useEffect(() => {
     if (!osWorkspaceMode || osPowerPhase !== 'active' || osLocked) return;
     const onKey = (ev: KeyboardEvent) => {
-      if (!ev.altKey || ev.ctrlKey || ev.metaKey) return;
       const k = ev.key.toLowerCase();
+      if ((ev.ctrlKey || ev.metaKey) && ev.shiftKey && !ev.altKey && k === 'l') {
+        ev.preventDefault();
+        setOsLocked(true);
+        return;
+      }
+      if (!ev.altKey || ev.ctrlKey || ev.metaKey) return;
       if (k === 'l') {
         ev.preventDefault();
         setOsLocked(true);
@@ -1408,6 +1442,40 @@ export function App() {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [osWorkspaceMode, osPowerPhase, osLocked]);
+
+  /* Real-time Cross-Tab Sync for OS Mode, Edition, Wallpaper, PIN, Settings, Notes & Clipboard */
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onStorage = (ev: StorageEvent) => {
+      if (!ev.key) return;
+      if (ev.key === 'gaadidispatch_v28_os_edition') {
+        setOsEdition(loadOsEdition());
+      } else if (ev.key === 'gaadidispatch_v27_os_wallpaper') {
+        setOsWallpaperId(loadOsWallpaper());
+      } else if (ev.key === 'gaadidispatch_v27_os_lock_pin') {
+        setOsLockPin(loadOsLockPin());
+      } else if (ev.key === 'gaadidispatch_v27_os_animations') {
+        setOsMotionEnabled(loadOsMotionEnabled());
+      } else if (ev.key === 'gaadidispatch_v28_os_advance_settings') {
+        setOsAdvanceSettings(loadOsAdvanceSettings());
+      } else if (ev.key === 'gaadidispatch_v28_os_shift_notes') {
+        setOsShiftNotes(loadOsShiftNotes());
+      } else if (ev.key === 'gaadidispatch_v28_os_clipboard') {
+        try {
+          const parsed = ev.newValue ? JSON.parse(ev.newValue) : [];
+          if (Array.isArray(parsed)) setOsClipboardHistory(parsed.slice(0, 15));
+        } catch {
+          // ignore malformed clipboard JSON
+        }
+      } else if (ev.key === 'gaadidispatch_v27_os_workspace_mode') {
+        const xlOn = localStorage.getItem('gaadidispatch_v23_excel_workspace_mode') === '1';
+        const sapOn = localStorage.getItem('gaadidispatch_v26_sap_workspace_mode') === '1';
+        setOsWorkspaceMode(!xlOn && !sapOn && ev.newValue === '1');
+      }
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
+  }, []);
 
   /* Android APK Back Button -> Return to ColorOS 17 Mobile Home Screen before exiting */
   useEffect(() => {
@@ -2614,6 +2682,8 @@ export function App() {
   const [autoSaveEnabled, setAutoSaveEnabled] = useState<boolean>(() =>
     readStorage<boolean>(STORAGE_KEYS.autoSave, true)
   );
+  const currentMatrixRef = useRef<DemandMatrixData | null>(currentMatrix);
+  currentMatrixRef.current = currentMatrix;
   const archiveRef = useRef<ArchiveRecord[]>(archive);
   archiveRef.current = archive;
   const cleanedRef = useRef<CleanedOrderRow[]>(cleanedData);
@@ -2710,6 +2780,18 @@ export function App() {
   }, []);
   const [showVl01nDemoModal, setShowVl01nDemoModal] = useState(false);
   const [quickQueueCopied, setQuickQueueCopied] = useState(false);
+  const isPhoneClient = useMemo(
+    () =>
+      isAndroidMobileRuntime() ||
+      (typeof navigator !== 'undefined' && /iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')),
+    []
+  );
+  const [showRemoteBotModal, setShowRemoteBotModal] = useState(false);
+  const [remoteRelayState, setRemoteRelayState] = useState<WorkspaceBotRelayState | null>(null);
+  const [remoteCmdSending, setRemoteCmdSending] = useState(false);
+  const [pcReceiverEnabled, setPcReceiverEnabled] = useState<boolean>(() =>
+    !isPhoneClient && loadPcRemoteReceiverEnabled()
+  );
   const [vl01nBotStatus, setVl01nBotStatus] = useState<Vl01nBotLiveStatus | null>(() =>
     readCachedVl01nLiveStatus()
   );
@@ -4574,6 +4656,254 @@ export function App() {
     });
     return () => unsub();
   }, [firebaseUser, cloudWorkspace?.workspaceId, pushToast, applyCloudWorkspaceInfo, applyCloudWorkspaceData]);
+
+  // Mobile <-> PC Remote SAP Bot Relay (Firestore event-driven command + live telemetry mirror)
+  const remoteRelayStateRef = useRef<WorkspaceBotRelayState | null>(remoteRelayState);
+  remoteRelayStateRef.current = remoteRelayState;
+  const vl01nBotStatusRef = useRef<Vl01nBotLiveStatus | null>(vl01nBotStatus);
+  vl01nBotStatusRef.current = vl01nBotStatus;
+  const initialRelaySeqCapturedRef = useRef<boolean>(false);
+  const lastHandledRemoteSeqRef = useRef<number>(0);
+  const lastPushedRelaySigRef = useRef<string>('');
+  const relayStatusTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const pushFreshQueueToVl01nExtension = useCallback((announce: boolean): number => {
+    let ledger: Record<string, SkuLedgerEntry> = {};
+    try {
+      const raw = localStorage.getItem(SKU_LEDGER_MIRROR_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') ledger = parsed as Record<string, SkuLedgerEntry>;
+      }
+    } catch {
+      // ignore storage errors
+    }
+    const activeMat = currentMatrixRef.current;
+    const focusId = activeMat && !activeMat.isMultiDemand ? activeMat.demandId : undefined;
+    const base = buildFioriVl01nQueuePayload({
+      scope: 'today_and_pending',
+      focusDemandId: focusId,
+      currentMatrix: activeMat,
+      archive: archiveRef.current,
+      cleanedData: cleanedRef.current,
+      materialSlocs: opsConfigRef.current.materialSlocs,
+      demandMeta: demandMetaRef.current,
+    });
+    const filtered = applySkuLedgerToQueuePayload(base, ledger, true);
+    const finalPayload = filtered.payload.trucks.length > 0 ? filtered.payload : base;
+    if (finalPayload.trucks.length > 0) {
+      publishVl01nQueueToExtension(finalPayload, announce);
+    }
+    return finalPayload.trucks.length;
+  }, []);
+
+  const handleTogglePcReceiver = useCallback(
+    (next: boolean) => {
+      if (isPhoneClient) return;
+      savePcRemoteReceiverEnabled(next);
+      setPcReceiverEnabled(next);
+      if (next && firebaseUser && cloudWorkspace?.workspaceId) {
+        window.postMessage({ source: 'GD_APP_QUEUE', action: 'REQUEST_LIVE_STATUS' }, '*');
+        void publishPcBotRelayStatus({
+          workspaceId: cloudWorkspace.workspaceId,
+          uid: firebaseUser.uid,
+          vl01nStatus: vl01nBotStatusRef.current,
+          currentRelay: remoteRelayStateRef.current,
+          ackNote: 'PC Receiver Ready',
+        });
+      }
+    },
+    [isPhoneClient, firebaseUser, cloudWorkspace?.workspaceId]
+  );
+
+  const handleSendRemoteCommand = useCallback(
+    async (action: Exclude<BotRemoteAction, ''>, arg = '') => {
+      if (!firebaseUser || !cloudWorkspace?.workspaceId) {
+        pushToast('warning', 'Cloud Connect Karein', 'Remote control ke liye Cloud Workspace link karein.');
+        return;
+      }
+      setRemoteCmdSending(true);
+      try {
+        await sendRemoteBotCommand({
+          workspaceId: cloudWorkspace.workspaceId,
+          uid: firebaseUser.uid,
+          userName: firebaseUser.displayName || firebaseUser.email || 'Mobile',
+          action,
+          arg,
+          currentRelay: remoteRelayStateRef.current,
+        });
+        if (action !== 'PING_PC') {
+          pushToast('info', 'Remote Command Sent', `Office PC ko "${action}" bhej diya gaya hai.`);
+        }
+      } catch (err) {
+        pushToast(
+          'error',
+          'Remote Command Failed',
+          err instanceof Error ? err.message : 'Cloud command bhej nahi paye.'
+        );
+      } finally {
+        setRemoteCmdSending(false);
+      }
+    },
+    [firebaseUser, cloudWorkspace?.workspaceId, pushToast]
+  );
+
+  useEffect(() => {
+    const wsId = cloudWorkspace?.workspaceId;
+    if (!firebaseUser || !wsId) {
+      setRemoteRelayState(null);
+      initialRelaySeqCapturedRef.current = false;
+      lastHandledRemoteSeqRef.current = 0;
+      lastPushedRelaySigRef.current = '';
+      return;
+    }
+    initialRelaySeqCapturedRef.current = false;
+    lastHandledRemoteSeqRef.current = 0;
+    lastPushedRelaySigRef.current = '';
+
+    const unsub = subscribeToBotRemoteRelay(
+      wsId,
+      (st) => {
+        setRemoteRelayState(st);
+        if (!initialRelaySeqCapturedRef.current) {
+          initialRelaySeqCapturedRef.current = true;
+          lastHandledRemoteSeqRef.current = st ? st.commandSeq : 0;
+          return;
+        }
+        if (!st || !pcReceiverEnabled || isPhoneClient) return;
+        if (st.commandSeq <= lastHandledRemoteSeqRef.current || !st.commandAction) return;
+        lastHandledRemoteSeqRef.current = st.commandSeq;
+        if (st.commandAtMs > 0 && Date.now() - st.commandAtMs > 180_000) {
+          return;
+        }
+
+        const cmdSeq = st.commandSeq;
+        const cmdAction = st.commandAction;
+        const cmdArg = st.commandArg || '';
+        const sender = st.commandByName || 'Remote';
+        let ackNote = `${cmdAction} executed`;
+
+        if (cmdAction === 'PING_PC') {
+          window.postMessage({ source: 'GD_APP_QUEUE', action: 'REQUEST_LIVE_STATUS' }, '*');
+          ackNote = 'PC Online & SAP Extension Ready';
+        } else if (cmdAction === 'SYNC_QUEUE') {
+          const trucks = pushFreshQueueToVl01nExtension(true);
+          ackNote = trucks > 0 ? `Queue synced (${trucks} truck)` : 'No pending truck in queue';
+          pushToast('info', `Remote Sync (${sender})`, ackNote);
+        } else if (cmdAction === 'RUN_AUTO') {
+          const trucks = pushFreshQueueToVl01nExtension(true);
+          if (trucks > 0) {
+            window.setTimeout(() => {
+              handleRunVl01nBot(cmdArg !== 'background');
+            }, 220);
+            ackNote = `VL01N Auto-Run started (${trucks} truck)`;
+            pushToast('success', `Phone Triggered Bot (${sender})`, ackNote);
+          } else {
+            handleRunVl01nBot(cmdArg !== 'background');
+            ackNote = 'Auto-Run signal sent to SAP tab';
+          }
+        } else if (cmdAction === 'STOP_AUTO') {
+          handleStopVl01nBot();
+          ackNote = 'VL01N Bot Stopped by remote';
+          pushToast('warning', `Remote Stop (${sender})`, ackNote);
+        } else if (cmdAction === 'STEP_PREV') {
+          window.postMessage({ source: 'GD_APP_QUEUE', action: 'REMOTE_STEP_ORDER', delta: -1 }, '*');
+          ackNote = 'Stepped to previous order';
+        } else if (cmdAction === 'STEP_NEXT') {
+          window.postMessage({ source: 'GD_APP_QUEUE', action: 'REMOTE_STEP_ORDER', delta: 1 }, '*');
+          ackNote = 'Stepped to next order';
+        } else if (cmdAction === 'STEP_ACTION') {
+          window.postMessage(
+            { source: 'GD_APP_QUEUE', action: 'REMOTE_STEP_ACTION', stepAction: cmdArg || 'go' },
+            '*'
+          );
+          ackNote = `SAP step: ${cmdArg || 'go'}`;
+        } else if (cmdAction === 'SET_SPEED') {
+          window.postMessage(
+            { source: 'GD_APP_QUEUE', action: 'REMOTE_SET_SPEED', profile: cmdArg || 'normal' },
+            '*'
+          );
+          ackNote = `Bot speed: ${cmdArg || 'normal'}`;
+        } else if (cmdAction === 'OPEN_SAP_APP') {
+          window.postMessage(
+            { source: 'GD_APP_QUEUE', action: 'REMOTE_OPEN_SAP_APP', target: cmdArg || 'vl01n' },
+            '*'
+          );
+          ackNote = `Opening SAP ${cmdArg || 'vl01n'}`;
+        }
+
+        window.setTimeout(() => {
+          void publishPcBotRelayStatus({
+            workspaceId: wsId,
+            uid: firebaseUser.uid,
+            vl01nStatus: vl01nBotStatusRef.current,
+            currentRelay: remoteRelayStateRef.current,
+            ackCommandSeq: cmdSeq,
+            ackNote,
+          });
+        }, 350);
+      },
+      () => {
+        // silent listener tolerance for transient offline
+      }
+    );
+
+    if (pcReceiverEnabled && !isPhoneClient) {
+      window.postMessage({ source: 'GD_APP_QUEUE', action: 'REQUEST_LIVE_STATUS' }, '*');
+      window.setTimeout(() => {
+        if (!remoteRelayStateRef.current || Date.now() - (remoteRelayStateRef.current.pcOnlineAtMs || 0) > 60_000) {
+          void publishPcBotRelayStatus({
+            workspaceId: wsId,
+            uid: firebaseUser.uid,
+            vl01nStatus: vl01nBotStatusRef.current,
+            currentRelay: remoteRelayStateRef.current,
+            ackNote: 'PC Connected & Ready',
+          });
+        }
+      }, 900);
+    }
+
+    return () => unsub();
+  }, [
+    firebaseUser,
+    cloudWorkspace?.workspaceId,
+    pcReceiverEnabled,
+    isPhoneClient,
+    pushFreshQueueToVl01nExtension,
+    handleRunVl01nBot,
+    handleStopVl01nBot,
+    pushToast,
+  ]);
+
+  useEffect(() => {
+    const wsId = cloudWorkspace?.workspaceId;
+    if (!firebaseUser || !wsId || !pcReceiverEnabled || isPhoneClient) return;
+    if (!vl01nBotStatus) return;
+
+    const formatted = formatVl01nStatusForRelay(vl01nBotStatus);
+    const sig = JSON.stringify(formatted);
+    if (sig === lastPushedRelaySigRef.current) return;
+
+    if (relayStatusTimerRef.current) clearTimeout(relayStatusTimerRef.current);
+    const delayMs = formatted.botRunning ? 1400 : 450;
+    relayStatusTimerRef.current = setTimeout(() => {
+      relayStatusTimerRef.current = null;
+      lastPushedRelaySigRef.current = sig;
+      void publishPcBotRelayStatus({
+        workspaceId: wsId,
+        uid: firebaseUser.uid,
+        vl01nStatus: vl01nBotStatusRef.current,
+        currentRelay: remoteRelayStateRef.current,
+      });
+    }, delayMs);
+
+    return () => {
+      if (relayStatusTimerRef.current) {
+        clearTimeout(relayStatusTimerRef.current);
+        relayStatusTimerRef.current = null;
+      }
+    };
+  }, [firebaseUser, cloudWorkspace?.workspaceId, pcReceiverEnabled, isPhoneClient, vl01nBotStatus]);
 
   // Debounced auto-push local edits to Cloud Firestore when signed in
   useEffect(() => {
@@ -11470,6 +11800,27 @@ export function App() {
     );
   }, []);
 
+  const handleApplyMobileFit = useCallback(() => {
+    const mobilePreset: DisplaySizeSettings = normalizeDisplaySizeSettings({
+      ...ACTUAL_NATIVE_DISPLAY_SIZE,
+      uiScalePct: 85,
+      headerCompact: true,
+      tabBarLayout: 'hidden',
+      subWindowSize: 'fullscreen',
+      workspaceWidth: 'full',
+      hideAllKbdBadges: true,
+    });
+    setDisplaySize(mobilePreset);
+    saveDisplaySize(mobilePreset);
+    setTableDensity('compact');
+    saveTableDensity('compact');
+    pushToast(
+      'success',
+      'Mobile Screen Fit (85%) Applied',
+      'Chhoti mobile screen ke liye 85% Zoom, Compact Tables aur Fullscreen Modals set ho gaye.'
+    );
+  }, []);
+
   const startSidebarResizeDrag = (e: React.MouseEvent<HTMLDivElement>) => {
     e.preventDefault();
     const startX = e.clientX;
@@ -15002,6 +15353,7 @@ export function App() {
       else if (showBorrowModal) setShowBorrowModal(false);
       else if (showBulkObdModal) setShowBulkObdModal(false);
       else if (showFioriBotGlobal) setShowFioriBotGlobal(false);
+      else if (showRemoteBotModal) setShowRemoteBotModal(false);
       else if (showWhatsAppParserModal) setShowWhatsAppParserModal(false);
       else if (showHardCopyScannerModal) setShowHardCopyScannerModal(false);
       else if (showSapBillingModal) setShowSapBillingModal(false);
@@ -15064,6 +15416,7 @@ export function App() {
         showBorrowModal ||
         showBulkObdModal ||
         showFioriBotGlobal ||
+        showRemoteBotModal ||
         showWhatsAppParserModal ||
         showHardCopyScannerModal ||
         showSapBillingModal ||
@@ -15910,6 +16263,110 @@ export function App() {
   };
 
   const activeNavMeta = SHEET_NAV_ITEMS.find((item) => item.id === activeTab) || SHEET_NAV_ITEMS[0];
+  const previousTabId = tabHistory.length > 0 ? tabHistory[tabHistory.length - 1] : null;
+  const previousTabLabel = previousTabId
+    ? SHEET_NAV_ITEMS.find((item) => item.id === previousTabId)?.label || 'Back'
+    : activeTab !== 'quick_input'
+    ? 'Quick Input'
+    : '';
+  const canGoBack = Boolean(showQuickInputPopup || tabHistory.length > 0 || activeTab !== 'quick_input');
+
+  const handleGoBackStep = useCallback((): boolean => {
+    if (showQuickInputPopup) {
+      setShowQuickInputPopup(false);
+      return true;
+    }
+    if (tabHistory.length > 0) {
+      const targetTab = tabHistory[tabHistory.length - 1];
+      skipNextHistoryPushRef.current = true;
+      setTabHistory((hist) => hist.slice(0, -1));
+      switchTabInstant(targetTab);
+      return true;
+    }
+    if (activeTab !== 'quick_input') {
+      skipNextHistoryPushRef.current = true;
+      switchTabInstant('quick_input');
+      return true;
+    }
+    return false;
+  }, [showQuickInputPopup, tabHistory, activeTab, switchTabInstant]);
+
+  const appAndroidBackHandlerRef = useRef<() => boolean>(() => false);
+  appAndroidBackHandlerRef.current = () => {
+    if (confirmPrompt) { setConfirmPrompt(null); return true; }
+    if (sidebarOpen) { setSidebarOpen(false); return true; }
+    if (showMultiSapDropModal) { setShowMultiSapDropModal(false); return true; }
+    if (showDailyAuditModal) { setShowDailyAuditModal(false); return true; }
+    if (showMobileToolsPopover) { setShowMobileToolsPopover(false); return true; }
+    if (showDesktopToolsPopover) { setShowDesktopToolsPopover(false); return true; }
+    if (showUndoPopover) { setShowUndoPopover(false); return true; }
+    if (showSizePopover) { setShowSizePopover(false); return true; }
+    if (showCustomizeTabsPopover) { setShowCustomizeTabsPopover(false); return true; }
+    if (showRemoteBotModal) { setShowRemoteBotModal(false); return true; }
+    if (showFioriBotGlobal) { setShowFioriBotGlobal(false); return true; }
+    if (showResetDataModal) { setShowResetDataModal(false); return true; }
+    if (sapMappingPrompt) { setSapMappingPrompt(null); return true; }
+    if (supervisorPinModalMode) { setSupervisorPinModalMode(null); setPinVerifyRequest(null); return true; }
+    if (showAdminModal) { setShowAdminModal(false); return true; }
+    if (showAuthModal && !showStartupAuthGate) { setShowAuthModal(false); return true; }
+    if (showSpotlight) { setShowSpotlight(false); return true; }
+    if (showTruckBalancer) { setShowTruckBalancer(false); return true; }
+    if (partyHistoryTarget) { setPartyHistoryTarget(null); return true; }
+    if (showBrandStampModal) { setShowBrandStampModal(false); return true; }
+    if (showDeliveryBillingModal) { setShowDeliveryBillingModal(false); return true; }
+    if (showThermalModal) { setShowThermalModal(false); return true; }
+    if (showUserGuideModal) { setShowUserGuideModal(false); return true; }
+    if (sapSummaryModalTab !== null) { setSapSummaryModalTab(null); return true; }
+    if (showWatchFolderModal) { setShowWatchFolderModal(false); return true; }
+    if (showOfflinePortableModal) { setShowOfflinePortableModal(false); return true; }
+    if (showShortcutsModal) { setShowShortcutsModal(false); return true; }
+    if (showGlobalSearch) { setShowGlobalSearch(false); return true; }
+    if (showPreviewModal) { setShowPreviewModal(false); return true; }
+    if (markObdDefaultId !== null) { setMarkObdDefaultId(null); return true; }
+    if (deleteDefaultId !== null) { setDeleteDefaultId(null); return true; }
+    if (showBackupModal) { setShowBackupModal(false); return true; }
+    if (showExcelMacroModal) { setShowExcelMacroModal(false); return true; }
+    if (showManualExcelModal) { setShowManualExcelModal(false); return true; }
+    if (showPasteVa05Modal) { setShowPasteVa05Modal(false); return true; }
+    if (manualModalState?.open) { setManualModalState(null); return true; }
+    if (showCloudModal) { setShowCloudModal(false); return true; }
+    if (showReverseLoadingModal) { setShowReverseLoadingModal(false); return true; }
+    if (showA5ChallanModal) { setShowA5ChallanModal(false); return true; }
+    if (showDeliverySlipsModal) { setShowDeliverySlipsModal(false); return true; }
+    if (showBatchChallanModal) { setShowBatchChallanModal(false); return true; }
+    if (showDowngradeModal) { setShowDowngradeModal(false); return true; }
+    if (showBorrowModal) { setShowBorrowModal(false); return true; }
+    if (showBulkObdModal) { setShowBulkObdModal(false); return true; }
+    if (showWhatsAppParserModal) { setShowWhatsAppParserModal(false); return true; }
+    if (showHardCopyScannerModal) { setShowHardCopyScannerModal(false); return true; }
+    if (showSapBillingModal) { setShowSapBillingModal(false); return true; }
+    if (showSkippedOrdersModal) { setShowSkippedOrdersModal(false); return true; }
+    if (showEodWizard) { setShowEodWizard(false); return true; }
+    if (showPendingDiffModal) { setShowPendingDiffModal(false); return true; }
+    if (showDemandQrModal) { setShowDemandQrModal(false); return true; }
+    if (showQrScannerModal) { setShowQrScannerModal(false); return true; }
+    if (showThemeModal) { setShowThemeModal(false); return true; }
+    if (showSapStrip) { setShowSapStrip(false); return true; }
+    if (showCalcWidget) { setShowCalcWidget(false); return true; }
+    if (flexToolbarOpen) { setFlexToolbarOpen(false); return true; }
+    if (showQuickInputPopup) { setShowQuickInputPopup(false); return true; }
+    if (focusMode) { setFocusMode(false); return true; }
+    if (qrScannedDemand) { setQrScannedDemand(null); setQrStandaloneMode(false); return true; }
+    if (window.__gdHandleOsAndroidBack && window.__gdHandleOsAndroidBack()) {
+      return true;
+    }
+    return handleGoBackStep();
+  };
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    window.__gdHandleAppAndroidBack = () => appAndroidBackHandlerRef.current();
+    return () => {
+      if (window.__gdHandleAppAndroidBack) {
+        delete window.__gdHandleAppAndroidBack;
+      }
+    };
+  }, []);
 
   const excelVisibleNavItems = useMemo(
     () =>
@@ -16464,6 +16921,8 @@ export function App() {
     dailyAuditCount: dailyAuditIssues.length,
     displaySize,
     excelMode: excelWorkspaceMode,
+    onBack: canGoBack ? () => { void handleGoBackStep(); } : undefined,
+    backLabel: previousTabLabel || undefined,
   };
 
   return (
@@ -17866,7 +18325,7 @@ export function App() {
         <header className="no-print gd-header sticky top-0 z-30 w-full max-w-full bg-white border-b border-slate-200 px-3 lg:px-5 py-2 flex flex-col gap-1.5">
           {/* Tier 1: Breadcrumb + Right Action Buttons */}
           <div className="flex flex-wrap items-center justify-between gap-2 min-w-0 w-full">
-            <div className="flex items-center gap-2.5 min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setSidebarOpen(true)}
@@ -17875,10 +18334,24 @@ export function App() {
               >
                 <Menu className="w-5 h-5" />
               </button>
+              {canGoBack && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void handleGoBackStep();
+                  }}
+                  title={`Wapas pichhli screen (${previousTabLabel || 'Back'}) par jayein`}
+                  aria-label="Go Back"
+                  className="gd-action-btn inline-flex items-center gap-1 px-2 py-1 text-xs font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back</span>
+                </button>
+              )}
               <div className="flex items-center gap-1.5 text-sm min-w-0 whitespace-nowrap">
-                <span className="text-slate-500 shrink-0">Operations</span>
-                <span className="text-slate-300 shrink-0">/</span>
-                <span className="font-semibold text-slate-900 truncate max-w-[180px] sm:max-w-[280px]">
+                <span className="hidden sm:inline text-slate-500 shrink-0">Operations</span>
+                <span className="hidden sm:inline text-slate-300 shrink-0">/</span>
+                <span className="font-semibold text-slate-900 truncate max-w-[140px] sm:max-w-[280px]">
                   {activeNavMeta.label}
                 </span>
               </div>
@@ -17887,9 +18360,26 @@ export function App() {
             <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
               <button
                 type="button"
+                onClick={() => setShowRemoteBotModal(true)}
+                title="Phone ↔ Office PC Remote SAP Bot Control"
+                className={`gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-bold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                  vl01nBotStatus?.running || remoteRelayState?.botRunning
+                    ? 'text-white bg-emerald-700 border-emerald-700 hover:bg-emerald-800'
+                    : remoteRelayState && Date.now() - (remoteRelayState.pcOnlineAtMs || 0) < 300000
+                    ? 'text-emerald-900 bg-emerald-50 border-emerald-300 hover:bg-emerald-100'
+                    : 'text-indigo-900 bg-indigo-50 border-indigo-300 hover:bg-indigo-100'
+                }`}
+              >
+                <Radio className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">
+                  {isPhoneClient ? 'Remote Bot' : 'Phone Remote'}
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={toggleSapWorkspaceMode}
                 title="1-Click SAP Latest Look: SAP S/4HANA Fiori Horizon view + T-Code Command Bar [F8]"
-                className="gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-[#0057c2] bg-[#ebf3ff] border border-[#0070f2]/50 hover:bg-[#dbeafe] rounded-md transition-colors whitespace-nowrap shrink-0"
+                className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-[#0057c2] bg-[#ebf3ff] border border-[#0070f2]/50 hover:bg-[#dbeafe] rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 <Command className="w-3.5 h-3.5 text-[#0070f2]" />
                 <span>SAP Latest</span>
@@ -17901,7 +18391,7 @@ export function App() {
                 type="button"
                 onClick={toggleExcelWorkspaceMode}
                 title="1-Click Excel View: Pura App Excel Ribbon, Formula Bar, Gridlines aur Bottom Sheet Tabs me badlein [Ctrl+Alt+X]"
-                className="gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-[#145331] bg-[#eaf4ee] border border-[#217346]/60 hover:bg-[#d9eadf] rounded-md transition-colors whitespace-nowrap shrink-0"
+                className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-[#145331] bg-[#eaf4ee] border border-[#217346]/60 hover:bg-[#d9eadf] rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-[#217346]" />
                 <span>Excel View</span>
@@ -17913,7 +18403,7 @@ export function App() {
                 type="button"
                 onClick={() => activateOsEdition('apple_os')}
                 title="1-Click Apple macOS View: Frosted Menu Bar, Traffic Lights & Floating Dock [Ctrl+Alt+O]"
-                className="gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-white bg-[#007aff] border border-[#0062cc] hover:bg-[#0062cc] rounded-md transition-colors whitespace-nowrap shrink-0"
+                className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-white bg-[#007aff] border border-[#0062cc] hover:bg-[#0062cc] rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 <LayoutGrid className="w-3.5 h-3.5 text-white" />
                 <span>Apple OS</span>
@@ -17922,7 +18412,7 @@ export function App() {
                 type="button"
                 onClick={() => activateOsEdition('color_os')}
                 title="1-Click ColorOS Aquamorphic View: Fluid Cloud, Teal Gradients & Pill Dock"
-                className="gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-white bg-[#00a884] border border-[#008a6c] hover:bg-[#008a6c] rounded-md transition-colors whitespace-nowrap shrink-0"
+                className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-white bg-[#00a884] border border-[#008a6c] hover:bg-[#008a6c] rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 <LayoutGrid className="w-3.5 h-3.5 text-white" />
                 <span>ColorOS</span>
@@ -17931,7 +18421,7 @@ export function App() {
                 type="button"
                 onClick={() => activateOsEdition('windows_os')}
                 title="1-Click Windows 11 Pro View: Fluent Mica, Centered Taskbar & Snap Split"
-                className="gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-white bg-[#0078d4] border border-[#005a9e] hover:bg-[#005a9e] rounded-md transition-colors whitespace-nowrap shrink-0"
+                className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold text-white bg-[#0078d4] border border-[#005a9e] hover:bg-[#005a9e] rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 <LayoutGrid className="w-3.5 h-3.5 text-white" />
                 <span>Win 11</span>
@@ -17940,7 +18430,7 @@ export function App() {
                 type="button"
                 onClick={handleToggleFlexToolbar}
                 title="Har Table & Box ko Excel jaisa drag-to-resize & adjust karein (Col Width, Row Height, Table Box Height)"
-                className={`gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
                   flexToolbarOpen
                     ? 'text-emerald-950 bg-emerald-100 border-emerald-400'
                     : 'text-slate-700 bg-white border-slate-300 hover:bg-slate-50'
@@ -17956,7 +18446,7 @@ export function App() {
                   else openQuickInputPopup('focus-vehicle');
                 }}
                 title="Quick Input Popup Window (Ctrl+Enter = Create & Close · Alt+Shift+Backspace = Clear & Re-open) [F4]"
-                className={`gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`gd-action-btn hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
                   showQuickInputPopup
                     ? 'text-white bg-indigo-700 border-indigo-700'
                     : 'text-white bg-indigo-600 border-indigo-700 hover:bg-indigo-700'
@@ -17972,7 +18462,7 @@ export function App() {
                 type="button"
                 onClick={() => void handleQuickSendAndCopyQueue()}
                 title="1-Click Send & Copy VL01N Queue (Today + All Pending Demands) directly to SAP Extension — no need to open SAP Punch List"
-                className={`gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`gd-action-btn hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
                   quickQueueCopied
                     ? 'text-white bg-emerald-700 border-emerald-800'
                     : 'text-white bg-teal-700 border-teal-800 hover:bg-teal-800'
@@ -17989,7 +18479,7 @@ export function App() {
                 type="button"
                 onClick={() => setShowVl01nDemoModal(true)}
                 title="Offline Interactive SAP VL01N Demo Sandbox: Batch Split, Multi-Batch, Suffix, Stock Short, Error Skip sab live test karein"
-                className="gd-action-btn inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 rounded-md transition-colors whitespace-nowrap shrink-0"
+                className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-bold border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 <Command className="w-3.5 h-3.5 text-amber-700" />
                 <span>SAP Demo</span>
@@ -18031,7 +18521,7 @@ export function App() {
                 type="button"
                 onClick={() => setShowMultiSapDropModal(true)}
                 title="1-Click Multi-File SAP Auto-Drop (FG Stock + Pending Orders + VL06O)"
-                className="gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap shrink-0"
+                className="gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded-md transition-colors whitespace-nowrap shrink-0"
               >
                 <Layers className="w-3.5 h-3.5 text-indigo-700" />
                 <span className="hidden sm:inline">Multi-Drop SAP</span>
@@ -18040,7 +18530,7 @@ export function App() {
                 type="button"
                 onClick={() => setShowDailyAuditModal(true)}
                 title="One-Click Daily Dispatch Sanity & Audit Check"
-                className={`gd-action-btn inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
+                className={`gd-action-btn hidden md:inline-flex items-center gap-1 px-2 py-1.5 text-xs font-semibold border rounded-md transition-colors whitespace-nowrap shrink-0 ${
                   dailyAuditIssues.some((i) => i.severity === 'error')
                     ? 'text-red-950 bg-red-50 border-red-300 hover:bg-red-100'
                     : dailyAuditIssues.length > 0
@@ -18076,6 +18566,22 @@ export function App() {
                       </button>
                     </div>
                     <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowMobileToolsPopover(false);
+                          setShowRemoteBotModal(true);
+                        }}
+                        className="col-span-2 px-2.5 py-2 text-left font-bold bg-emerald-700 text-white border border-emerald-800 rounded flex items-center justify-between gap-1.5"
+                      >
+                        <span className="flex items-center gap-1.5">
+                          <Radio className="w-3.5 h-3.5" />
+                          Remote SAP Bot (Phone ↔ PC)
+                        </span>
+                        <span className="text-[10px] bg-white/20 px-1.5 py-0.5 rounded">
+                          {vl01nBotStatus?.running || remoteRelayState?.botRunning ? 'RUNNING' : 'OPEN'}
+                        </span>
+                      </button>
                       <button
                         type="button"
                         onClick={() => {
@@ -18757,6 +19263,15 @@ export function App() {
                           className="px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 rounded disabled:opacity-45 whitespace-nowrap"
                         >
                           Restore Default
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleApplyMobileFit}
+                          title="Mobile Phone Fit (85% UI Zoom, Compact Tables & Fullscreen Modals)"
+                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-emerald-900 bg-emerald-50 border border-emerald-300 hover:bg-emerald-100 rounded whitespace-nowrap"
+                        >
+                          <Smartphone className="w-3 h-3" />
+                          Mobile 85%
                         </button>
                         <button
                           type="button"
@@ -19556,6 +20071,11 @@ export function App() {
             }}
             inAppHudOpen={inAppHudOpen}
             onToggleInAppHud={() => toggleInAppHud()}
+            onOpenRemoteControl={() => setShowRemoteBotModal(true)}
+            remotePcOnline={Boolean(
+              remoteRelayState && Date.now() - (remoteRelayState.pcOnlineAtMs || 0) < 300000
+            )}
+            remoteBotRunning={Boolean(vl01nBotStatus?.running || remoteRelayState?.botRunning)}
           />
         )}
 
@@ -19582,8 +20102,8 @@ export function App() {
               : sapWorkspaceMode || osWorkspaceMode
               ? 'p-0'
               : displaySize.workspaceWidth === 'full' || displaySize.headerCompact
-              ? 'p-2.5 lg:p-3.5'
-              : 'p-4 lg:p-5'
+              ? 'p-2.5 lg:p-3.5 pb-20 md:pb-3.5'
+              : 'p-4 lg:p-5 pb-20 md:pb-5'
           }`}
         >
           {(() => {
@@ -20584,6 +21104,25 @@ export function App() {
                 onOpenDailyAudit={() => setShowDailyAuditModal(true)}
                 onOpenCloudModal={() => setShowCloudModal(true)}
                 onQuickSendAndCopyQueue={() => void handleQuickSendAndCopyQueue()}
+                quickQueueCopied={quickQueueCopied}
+                onOpenVl01nDemo={() => setShowVl01nDemoModal(true)}
+                onOpenMultiSapDrop={() => setShowMultiSapDropModal(true)}
+                onOpenAuthModal={() => {
+                  setAuthModalTab(firebaseUser ? 'profile' : 'login');
+                  setShowAuthModal(true);
+                }}
+                userDisplayName={
+                  firebaseUser ? firebaseUser.displayName || firebaseUser.email || 'Account' : null
+                }
+                userRoleLabel={(userProfile?.role || 'USER').toUpperCase()}
+                isCurrentUserAdmin={isCurrentUserAdmin}
+                onOpenDeliveryBilling={() => setShowDeliveryBillingModal(true)}
+                onOpenSkippedOrders={() => setShowSkippedOrdersModal(true)}
+                onOpenWatchFolder={() => setShowWatchFolderModal(true)}
+                onOpenBackupModal={() => setShowBackupModal(true)}
+                onOpenBrandStamp={() => setShowBrandStampModal(true)}
+                onOpenThemeModal={() => setShowThemeModal(true)}
+                onOpenAdminModal={() => setShowAdminModal(true)}
                 onOpenQrScanner={() => setShowQrScannerModal(true)}
                 onOpenEodWizard={() => setShowEodWizard(true)}
                 hasActiveDemand={Boolean(currentMatrix)}
@@ -22447,7 +22986,7 @@ export function App() {
       {showQuickInputPopup && quickPopupWindowMode !== 'minimized' && (
         <div
           className={`no-print fixed inset-0 bg-slate-950/60 backdrop-blur-[1px] flex items-center justify-center ${
-            quickPopupWindowMode === 'maximized' ? 'p-0' : 'p-2 sm:p-4'
+            quickPopupWindowMode === 'maximized' ? 'p-0' : 'p-0 sm:p-4'
           }`}
           style={{ zIndex: 48 }}
           role="dialog"
@@ -22458,7 +22997,7 @@ export function App() {
             className={`bg-slate-50 border-slate-300 shadow-2xl w-full flex flex-col overflow-hidden transition-all ${
               quickPopupWindowMode === 'maximized'
                 ? 'h-full max-w-none max-h-none rounded-none border-0'
-                : 'border rounded-xl max-w-[1440px] max-h-[94vh]'
+                : 'border-0 sm:border rounded-none sm:rounded-xl max-w-[1440px] h-[100dvh] sm:h-auto sm:max-h-[94vh]'
             }`}
           >
             <div
@@ -22466,14 +23005,23 @@ export function App() {
                 setQuickPopupWindowMode((m) => (m === 'maximized' ? 'normal' : 'maximized'))
               }
               title="Double-click header to Maximize / Restore"
-              className="px-4 py-2.5 bg-gradient-to-r from-indigo-900 via-slate-900 to-blue-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0 select-none"
+              className="px-3 sm:px-4 py-2.5 bg-gradient-to-r from-indigo-900 via-slate-900 to-blue-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0 select-none"
             >
               <div className="flex flex-wrap items-center gap-2 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => setShowQuickInputPopup(false)}
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded bg-white/15 hover:bg-white/25 text-white text-xs font-bold whitespace-nowrap"
+                  title="Popup band karke pichhli screen par jayein"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" />
+                  <span>Back</span>
+                </button>
                 <span className="inline-flex items-center gap-1.5 text-sm font-bold whitespace-nowrap">
                   <Layers className="w-4 h-4 text-indigo-300" />
-                  Quick Input Popup Window
+                  Quick Input Popup
                 </span>
-                <span className="px-2 py-0.5 rounded bg-white/15 text-[11px] font-medium text-indigo-100 whitespace-nowrap">
+                <span className="hidden sm:inline px-2 py-0.5 rounded bg-white/15 text-[11px] font-medium text-indigo-100 whitespace-nowrap">
                   Saare Functions Enabled
                 </span>
                 {vehicleNo.trim() && (
@@ -22559,9 +23107,134 @@ export function App() {
         </div>
       )}
 
+      {showRemoteBotModal && (
+        <RemoteBotControlModal
+          open={showRemoteBotModal}
+          onClose={() => setShowRemoteBotModal(false)}
+          isMobileRuntime={isPhoneClient}
+          isCloudConnected={Boolean(firebaseUser && cloudWorkspace?.workspaceId)}
+          cloudWorkspace={cloudWorkspace}
+          onOpenCloudSetup={() => {
+            setShowRemoteBotModal(false);
+            setShowCloudModal(true);
+          }}
+          relayState={remoteRelayState}
+          pcReceiverEnabled={pcReceiverEnabled}
+          onTogglePcReceiver={handleTogglePcReceiver}
+          localVl01nStatus={vl01nBotStatus}
+          pendingObdTrucks={liveBotTodayStats.pendingObdTrucks}
+          punchedObdToday={liveBotTodayStats.punchedObdToday}
+          sendingCmd={remoteCmdSending}
+          onSendRemoteCommand={handleSendRemoteCommand}
+          onLocalRunVl01n={() => {
+            const trucks = pushFreshQueueToVl01nExtension(true);
+            handleRunVl01nBot(true);
+            if (trucks === 0) {
+              pushToast('info', 'VL01N Bot Signal Sent', 'SAP Fiori tab check karein.');
+            }
+          }}
+          onLocalStopVl01n={handleStopVl01nBot}
+          onLocalSyncQueue={() => {
+            const trucks = pushFreshQueueToVl01nExtension(true);
+            pushToast(
+              trucks > 0 ? 'success' : 'warning',
+              trucks > 0 ? 'Queue Synced to SAP Extension' : 'No Pending Demands',
+              trucks > 0 ? `${trucks} truck(s) queue SAP extension ko bhej diya.` : 'Pending queue khaali hai.'
+            );
+          }}
+          onOpenFullVl01nModal={() => {
+            setShowRemoteBotModal(false);
+            setFioriBotInitialMode('vl01n');
+            setShowFioriBotGlobal(true);
+          }}
+        />
+      )}
+
+      {/* Mobile Bottom Thumb Navigation Bar (Phone / Android APK) */}
+      {!focusMode && !excelWorkspaceMode && !sapWorkspaceMode && !osWorkspaceMode && !showStartupAuthGate && (
+        <nav
+          aria-label="Mobile quick navigation"
+          className="no-print md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 shadow-[0_-4px_16px_rgba(15,23,42,0.08)] grid grid-cols-5 h-14 px-1"
+        >
+          <button
+            type="button"
+            disabled={!canGoBack}
+            onClick={() => {
+              void handleGoBackStep();
+            }}
+            className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold text-slate-700 disabled:text-slate-300 active:bg-slate-100 rounded-md"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (showQuickInputPopup) setShowQuickInputPopup(false);
+              switchTabInstant('quick_input');
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold rounded-md ${
+              activeTab === 'quick_input' && !showQuickInputPopup
+                ? 'text-blue-700 bg-blue-50/80'
+                : 'text-slate-700 active:bg-slate-100'
+            }`}
+          >
+            <LayoutGrid className="w-4 h-4" />
+            <span>Quick</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (showQuickInputPopup) setShowQuickInputPopup(false);
+              switchTabInstant('demand_view');
+            }}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold rounded-md ${
+              activeTab === 'demand_view'
+                ? 'text-blue-700 bg-blue-50/80'
+                : 'text-slate-700 active:bg-slate-100'
+            }`}
+          >
+            <Table2 className="w-4 h-4" />
+            <span>Demand</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowRemoteBotModal(true)}
+            className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold rounded-md ${
+              vl01nBotStatus?.running || remoteRelayState?.botRunning
+                ? 'text-emerald-800 bg-emerald-50'
+                : showRemoteBotModal
+                ? 'text-indigo-700 bg-indigo-50'
+                : 'text-slate-700 active:bg-slate-100'
+            }`}
+          >
+            <span className="relative inline-flex">
+              <Bot className="w-4 h-4" />
+              {(vl01nBotStatus?.running || remoteRelayState?.botRunning) && (
+                <span className="absolute -top-0.5 -right-1 w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
+              )}
+            </span>
+            <span>Bot</span>
+          </button>
+          <button
+            type="button"
+            onMouseDown={(e) => e.stopPropagation()}
+            onClick={() => setShowMobileToolsPopover((v) => !v)}
+            className={`flex flex-col items-center justify-center gap-0.5 text-[10px] font-bold rounded-md ${
+              showMobileToolsPopover
+                ? 'text-indigo-700 bg-indigo-50'
+                : 'text-slate-700 active:bg-slate-100'
+            }`}
+          >
+            <Wrench className="w-4 h-4" />
+            <span>Tools</span>
+          </button>
+        </nav>
+      )}
+
       {/* Toast Notification Stack */}
       {toasts.length > 0 && (
-        <div className="no-print fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
+        <div className="no-print fixed bottom-16 md:bottom-4 right-3 sm:right-4 z-50 flex flex-col gap-2 max-w-[calc(100vw-24px)] sm:max-w-sm w-full pointer-events-none">
           {toasts.map((t) => (
             <div
               key={t.id}

@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Archive,
   ArrowDown,
+  ArrowLeft,
   ArrowUp,
   Calendar,
   Camera,
@@ -303,6 +304,8 @@ interface QuickInputViewProps {
     posCode?: string;
   }) => void;
   onGenerateAllDrafts?: () => void;
+  onBack?: () => void;
+  backLabel?: string;
 }
 
 type SpeechRecognitionResultEventLike = {
@@ -527,6 +530,8 @@ export const QuickInputView: React.FC<QuickInputViewProps> = React.memo(({
   onCloseDraftTab,
   onMovePartyToDraft,
   onGenerateAllDrafts,
+  onBack,
+  backLabel,
 }) => {
   const [independentSplitScroll, setIndependentSplitScroll] = useState<boolean>(() => {
     try {
@@ -3875,18 +3880,31 @@ export const QuickInputView: React.FC<QuickInputViewProps> = React.memo(({
               }
             >
               <div className="min-w-0 w-full sm:w-auto sm:min-w-[220px] flex-1">
-                <h1
-                  className={
-                    excelMode
-                      ? 'text-xs font-bold uppercase tracking-wide text-white flex items-center gap-1.5'
-                      : 'text-xl font-semibold text-slate-900 tracking-tight'
-                  }
-                >
-                  {excelMode && <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />}
-                  <span>Quick Input — Typed Sequence Demand</span>
-                </h1>
+                <div className="flex flex-wrap items-center gap-2">
+                  {onBack && !isPopupMode && (
+                    <button
+                      type="button"
+                      onClick={onBack}
+                      title={`Wapas pichhli screen par jayein${backLabel ? ` (${backLabel})` : ''}`}
+                      className="gd-ui-btn inline-flex items-center gap-1 px-2.5 py-1 text-xs font-bold text-slate-800 bg-slate-100 hover:bg-slate-200 border border-slate-300 rounded-md transition-colors whitespace-nowrap shrink-0"
+                    >
+                      <ArrowLeft className="w-3.5 h-3.5" />
+                      <span>{backLabel ? `Back · ${backLabel}` : 'Back'}</span>
+                    </button>
+                  )}
+                  <h1
+                    className={
+                      excelMode
+                        ? 'text-xs font-bold uppercase tracking-wide text-white flex items-center gap-1.5'
+                        : 'text-lg sm:text-xl font-semibold text-slate-900 tracking-tight'
+                    }
+                  >
+                    {excelMode && <FileSpreadsheet className="w-3.5 h-3.5 shrink-0" />}
+                    <span>Quick Input — Typed Sequence Demand</span>
+                  </h1>
+                </div>
                 {!excelMode && (
-                  <p className="text-sm text-slate-500 mt-1">
+                  <p className="text-xs sm:text-sm text-slate-500 mt-1">
                     Enter Vehicle No and party sequence (AG No, DR Code, or Sales Order). Already
                     planned orders are automatically excluded to prevent double dispatch.
                   </p>

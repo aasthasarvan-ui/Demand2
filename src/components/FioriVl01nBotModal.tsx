@@ -791,7 +791,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
     [capturedRaw]
   );
 
-  const handleDownloadExtension = async (version: Vl01nBotVersionId = '8.15') => {
+  const handleDownloadExtension = async (version: Vl01nBotVersionId = '8.16') => {
     setDownloading(true);
     setDownloadMsg('');
     try {
@@ -1559,7 +1559,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                   ? 'Edge & Chrome SAP Fiori VL02N Bulk Edit & Vehicle Swap Bot v1.0'
                   : activeBotTab === 'cheatsheet'
                   ? 'VL01N Bot Operational Cheat Sheet & Daily Rule Book'
-                  : 'Edge & Chrome SAP Fiori VL01N Auto-Punch Bot v8.15'}
+                  : 'Edge & Chrome SAP Fiori VL01N Auto-Punch Bot v8.16'}
               </h2>
               <p className="text-[11px] text-slate-300 truncate">
                 {activeBotTab === 'billing'
@@ -1598,7 +1598,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
             }`}
           >
             <Bot className="w-3.5 h-3.5" />
-            1. VL01N Auto-Punch (v8.15)
+            1. VL01N Auto-Punch (v8.16)
           </button>
           <button
             type="button"
@@ -1677,7 +1677,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-white border border-slate-300 text-slate-800 hover:bg-slate-50 transition-colors"
-              title="Alag browser tab me khol kar Alt+Shift+B se apni asli v8.15 extension test karein"
+              title="Alag browser tab me khol kar Alt+Shift+B se apni asli v8.16 extension test karein"
             >
               <ExternalLink className="w-3.5 h-3.5 text-indigo-700" />
               New Tab SAP Test
@@ -1693,7 +1693,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
               <div className="p-3.5 rounded-lg border border-emerald-300 bg-emerald-50/70 space-y-2.5">
                 <div className="font-bold text-emerald-950 text-sm flex items-center gap-2">
                   <BookOpen className="w-4 h-4 text-emerald-700" />
-                  <span>VL01N Bot v8.15 Chalane Ka Sahi Tarika (Daily Workflow)</span>
+                  <span>VL01N Bot v8.16 Chalane Ka Sahi Tarika (Daily Workflow)</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
                   <div className="bg-white border border-emerald-200 rounded p-2.5 space-y-1">
@@ -2428,7 +2428,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-700 leading-relaxed">
-                    Alag standalone bot (VL01N v8.15 bilkul untouched rahega!). Unzip →{' '}
+                    Alag standalone bot (VL01N v8.16 bilkul untouched rahega!). Unzip →{' '}
                     <strong className="font-mono">edge://extensions</strong> /{' '}
                     <strong className="font-mono">chrome://extensions</strong> → <strong>Load unpacked</strong>. SAP VL02N (Change Outbound Delivery) tab me <strong className="font-mono">Alt+Shift+V</strong> dabayein.
                   </p>
@@ -2813,7 +2813,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                   className="flex-1 min-w-[200px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 rounded-md transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  {downloading ? 'Preparing Extension ZIP...' : 'Download Fiori VL01N Bot v8.15 (.zip)'}
+                  {downloading ? 'Preparing Extension ZIP...' : 'Download Fiori VL01N Bot v8.16 (.zip)'}
                 </button>
                 {onOpenDemo && (
                   <button
@@ -2827,7 +2827,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                 )}
               </div>
               <div className="text-[10.5px] text-slate-900 bg-white border border-slate-300 rounded px-2.5 py-1.5">
-                <strong>New v8.15 Update:</strong> <strong>Full 8+ Line (9–40+ SKU) Demand OBD Support</strong> (Batch Split, Picking ATP sync, extra-line delete loop aur strict final check sab ab 8 visible rows se neeche PageDown/PageUp se poori table demand ke hisab se process &amp; verify karte hain — Single aur Multi-OBD dono me!) · Baaki v8.14/v8.13/v8.12/v8.11/v8.10/v8.9 features &amp; <strong>Alt+S</strong> Sync 100% preserved!
+                <strong>New v8.16 Update:</strong> <strong>True 8+ Line (9, 10, 12, 20+ SKU) Parity</strong> — Virtual-backfill delete detection (row-sig + deleted keys se 5.5s hang &amp; double Shift+F2 fix), bidirectional PageDown/PageUp + native SAP scrollbar button fallback (15 hops), 20 delete passes, Picking tab page-button fallback &amp; short last-page Final Check! · Baaki v8.15–v8.9 features &amp; <strong>Alt+S</strong> Sync 100% preserved!
               </div>
               {/* In-App Rollback / Previous Versions Archive */}
               <div className="rounded border border-slate-300 bg-white/90 px-2.5 py-2 space-y-1.5">
@@ -2835,8 +2835,8 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                   <span>Rollback Archive (Purane Versions — kabhi bhi wapas jayein)</span>
                   <span className="text-[9.5px] font-semibold text-slate-500">1-click ZIP</span>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-1.5">
-                  {VL01N_BOT_VERSIONS.filter((v) => v.id !== '8.15').map((v) => (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-1.5">
+                  {VL01N_BOT_VERSIONS.filter((v) => v.id !== '8.16').map((v) => (
                     <button
                       key={v.id}
                       type="button"

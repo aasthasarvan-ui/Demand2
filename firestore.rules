@@ -360,6 +360,93 @@ service cloud.firestore {
         allow delete: if isValidId(shardId) && isAccountEnabled() &&
           (isWorkspaceMember(workspaceId) || isWorkspaceOwner(workspaceId) || isAdmin());
       }
+
+      // =======================================================================
+      // 2c. Remote SAP Bot Relay (/workspaces/{workspaceId}/botRelay/{relayId})
+      // =======================================================================
+      function isValidBotRelayShape(relayId) {
+        let data = incoming();
+        return data.keys().hasAll([
+            'relayId', 'workspaceId', 'commandSeq', 'commandId', 'commandAction', 'commandArg',
+            'commandByUid', 'commandByName', 'commandAtMs', 'ackCommandSeq', 'ackNote',
+            'pcDeviceLabel', 'pcOnlineAtMs', 'sapTabOpen', 'botRunning', 'botPhase',
+            'vehicleNo', 'demandId', 'salesOrder', 'partyName', 'orderProgress',
+            'truckProgress', 'obdCount', 'lastObdNo', 'tallySummary', 'statusMsg',
+            'updatedBy', 'createdAt', 'updatedAt'
+          ]) &&
+          data.keys().hasOnly([
+            'relayId', 'workspaceId', 'commandSeq', 'commandId', 'commandAction', 'commandArg',
+            'commandByUid', 'commandByName', 'commandAtMs', 'ackCommandSeq', 'ackNote',
+            'pcDeviceLabel', 'pcOnlineAtMs', 'sapTabOpen', 'botRunning', 'botPhase',
+            'vehicleNo', 'demandId', 'salesOrder', 'partyName', 'orderProgress',
+            'truckProgress', 'obdCount', 'lastObdNo', 'tallySummary', 'statusMsg',
+            'updatedBy', 'createdAt', 'updatedAt'
+          ]) &&
+          data.relayId == 'vl01n' &&
+          data.relayId == relayId &&
+          data.workspaceId == workspaceId &&
+          data.commandSeq is int && data.commandSeq >= 0 && data.commandSeq <= 10000000 &&
+          validOptionalStr(data.commandId, 64) &&
+          data.commandAction in [
+            '', 'RUN_AUTO', 'STOP_AUTO', 'SYNC_QUEUE', 'STEP_PREV',
+            'STEP_NEXT', 'STEP_ACTION', 'SET_SPEED', 'OPEN_SAP_APP', 'PING_PC'
+          ] &&
+          validOptionalStr(data.commandArg, 80) &&
+          validOptionalStr(data.commandByUid, 128) &&
+          validOptionalStr(data.commandByName, 80) &&
+          data.commandAtMs is int && data.commandAtMs >= 0 && data.commandAtMs <= 9999999999999 &&
+          data.ackCommandSeq is int && data.ackCommandSeq >= 0 && data.ackCommandSeq <= 10000000 &&
+          validOptionalStr(data.ackNote, 160) &&
+          validOptionalStr(data.pcDeviceLabel, 80) &&
+          data.pcOnlineAtMs is int && data.pcOnlineAtMs >= 0 && data.pcOnlineAtMs <= 9999999999999 &&
+          data.sapTabOpen is bool &&
+          data.botRunning is bool &&
+          validOptionalStr(data.botPhase, 40) &&
+          validOptionalStr(data.vehicleNo, 32) &&
+          validOptionalStr(data.demandId, 32) &&
+          validOptionalStr(data.salesOrder, 32) &&
+          validOptionalStr(data.partyName, 80) &&
+          validOptionalStr(data.orderProgress, 32) &&
+          validOptionalStr(data.truckProgress, 32) &&
+          data.obdCount is int && data.obdCount >= 0 && data.obdCount <= 10000 &&
+          validOptionalStr(data.lastObdNo, 32) &&
+          validOptionalStr(data.tallySummary, 64) &&
+          validOptionalStr(data.statusMsg, 200) &&
+          data.updatedBy == request.auth.uid &&
+          data.updatedAt == request.time;
+      }
+
+      match /botRelay/{relayId} {
+        allow get: if isValidId(relayId) && relayId == 'vl01n' && isSignedIn() && (
+          isWorkspaceMember(workspaceId) ||
+          isWorkspaceOwner(workspaceId) ||
+          isAdmin()
+        );
+        allow list: if false;
+        allow create: if isValidId(relayId) && relayId == 'vl01n' && isAccountEnabled() &&
+          (isWorkspaceMember(workspaceId) || isWorkspaceOwner(workspaceId) || isAdmin()) &&
+          isValidBotRelayShape(relayId) &&
+          incoming().createdAt == request.time;
+        allow update: if isValidId(relayId) && relayId == 'vl01n' && isAccountEnabled() &&
+          (isWorkspaceMember(workspaceId) || isWorkspaceOwner(workspaceId) || isAdmin()) &&
+          isValidBotRelayShape(relayId) &&
+          incoming().relayId == existing().relayId &&
+          incoming().workspaceId == existing().workspaceId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'commandSeq', 'commandId', 'commandAction', 'commandArg',
+            'commandByUid', 'commandByName', 'commandAtMs',
+            'ackCommandSeq', 'ackNote',
+            'pcDeviceLabel', 'pcOnlineAtMs', 'sapTabOpen', 'botRunning', 'botPhase',
+            'vehicleNo', 'demandId', 'salesOrder', 'partyName', 'orderProgress',
+            'truckProgress', 'obdCount', 'lastObdNo', 'tallySummary', 'statusMsg',
+            'updatedBy', 'updatedAt'
+          ]);
+        allow delete: if isValidId(relayId) && relayId == 'vl01n' && isAccountEnabled() && (
+          isWorkspaceOwner(workspaceId) ||
+          isAdmin()
+        );
+      }
     }
 
     // =========================================================================

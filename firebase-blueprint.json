@@ -169,6 +169,87 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["requireLoginOnStartup", "updatedBy", "updatedAt"]
+    },
+    "WorkspaceBotRelay": {
+      "title": "WorkspaceBotRelay",
+      "description": "Lightweight event-driven Mobile-to-PC SAP Bot remote command and live status relay inside a workspace.",
+      "type": "object",
+      "properties": {
+        "relayId": { "type": "string", "enum": ["vl01n"] },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "commandSeq": { "type": "integer" },
+        "commandId": { "type": "string", "maxLength": 64 },
+        "commandAction": {
+          "type": "string",
+          "enum": [
+            "",
+            "RUN_AUTO",
+            "STOP_AUTO",
+            "SYNC_QUEUE",
+            "STEP_PREV",
+            "STEP_NEXT",
+            "STEP_ACTION",
+            "SET_SPEED",
+            "OPEN_SAP_APP",
+            "PING_PC"
+          ]
+        },
+        "commandArg": { "type": "string", "maxLength": 80 },
+        "commandByUid": { "type": "string", "maxLength": 128 },
+        "commandByName": { "type": "string", "maxLength": 80 },
+        "commandAtMs": { "type": "integer" },
+        "ackCommandSeq": { "type": "integer" },
+        "ackNote": { "type": "string", "maxLength": 160 },
+        "pcDeviceLabel": { "type": "string", "maxLength": 80 },
+        "pcOnlineAtMs": { "type": "integer" },
+        "sapTabOpen": { "type": "boolean" },
+        "botRunning": { "type": "boolean" },
+        "botPhase": { "type": "string", "maxLength": 40 },
+        "vehicleNo": { "type": "string", "maxLength": 32 },
+        "demandId": { "type": "string", "maxLength": 32 },
+        "salesOrder": { "type": "string", "maxLength": 32 },
+        "partyName": { "type": "string", "maxLength": 80 },
+        "orderProgress": { "type": "string", "maxLength": 32 },
+        "truckProgress": { "type": "string", "maxLength": 32 },
+        "obdCount": { "type": "integer" },
+        "lastObdNo": { "type": "string", "maxLength": 32 },
+        "tallySummary": { "type": "string", "maxLength": 64 },
+        "statusMsg": { "type": "string", "maxLength": 200 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "relayId",
+        "workspaceId",
+        "commandSeq",
+        "commandId",
+        "commandAction",
+        "commandArg",
+        "commandByUid",
+        "commandByName",
+        "commandAtMs",
+        "ackCommandSeq",
+        "ackNote",
+        "pcDeviceLabel",
+        "pcOnlineAtMs",
+        "sapTabOpen",
+        "botRunning",
+        "botPhase",
+        "vehicleNo",
+        "demandId",
+        "salesOrder",
+        "partyName",
+        "orderProgress",
+        "truckProgress",
+        "obdCount",
+        "lastObdNo",
+        "tallySummary",
+        "statusMsg",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -187,6 +268,10 @@
     "/workspaces/{workspaceId}/shards/{shardId}": {
       "schema": { "$ref": "#/entities/WorkspaceShard" },
       "description": "Deterministic sharded sync documents (pending_0..N, archive_0..N, meta_0..4)."
+    },
+    "/workspaces/{workspaceId}/botRelay/{relayId}": {
+      "schema": { "$ref": "#/entities/WorkspaceBotRelay" },
+      "description": "Single-document (vl01n) remote SAP bot command & live status relay between Mobile APK and Office PC."
     },
     "/workspaceInvites/{joinCode}": {
       "schema": { "$ref": "#/entities/WorkspaceInvite" },

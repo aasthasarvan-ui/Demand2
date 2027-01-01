@@ -8,6 +8,7 @@ import {
   Package,
   Play,
   Printer,
+  Radio,
   RefreshCw,
   Square,
 } from 'lucide-react';
@@ -260,6 +261,9 @@ interface LiveBotStatusStripProps {
   onResumeWatchPermission?: () => void;
   inAppHudOpen?: boolean;
   onToggleInAppHud?: () => void;
+  onOpenRemoteControl?: () => void;
+  remotePcOnline?: boolean;
+  remoteBotRunning?: boolean;
 }
 
 const STRIP_HIDDEN_KEY = 'gd_live_bot_strip_hidden_v1';
@@ -297,6 +301,9 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
   onResumeWatchPermission,
   inAppHudOpen,
   onToggleInAppHud,
+  onOpenRemoteControl,
+  remotePcOnline,
+  remoteBotRunning,
 }) => {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
@@ -364,11 +371,28 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
           </span>
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenRemoteControl && (
+            <button
+              type="button"
+              onClick={onOpenRemoteControl}
+              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-bold whitespace-nowrap border ${
+                remoteBotRunning
+                  ? 'bg-emerald-700 text-white border-emerald-700'
+                  : remotePcOnline
+                  ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                  : 'bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100'
+              }`}
+              title="Phone ↔ PC Remote SAP Bot Control"
+            >
+              <Radio className="w-2.5 h-2.5" />
+              Remote
+            </button>
+          )}
           {onToggleInAppHud && (
             <button
               type="button"
               onClick={onToggleInAppHud}
-              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded font-bold whitespace-nowrap border ${
+              className={`hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded font-bold whitespace-nowrap border ${
                 inAppHudOpen
                   ? 'bg-indigo-700 text-white border-indigo-700'
                   : 'bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100'
@@ -383,7 +407,7 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
             <button
               type="button"
               onClick={() => onRunVl01nBot()}
-              className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-bold whitespace-nowrap"
+              className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-bold whitespace-nowrap"
               title="SAP tab par VL01N Auto-Run shuru karein"
             >
               <Play className="w-2.5 h-2.5 fill-current" />
@@ -393,14 +417,14 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
           <button
             type="button"
             onClick={onOpenVl01nBot}
-            className="px-2 py-0.5 rounded border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-800 font-semibold whitespace-nowrap"
+            className="hidden md:inline-block px-2 py-0.5 rounded border border-indigo-200 bg-white hover:bg-indigo-50 text-indigo-800 font-semibold whitespace-nowrap"
           >
             VL01N Bot
           </button>
           <button
             type="button"
             onClick={onOpenBillBot}
-            className="px-2 py-0.5 rounded border border-teal-200 bg-white hover:bg-teal-50 text-teal-800 font-semibold whitespace-nowrap"
+            className="hidden md:inline-block px-2 py-0.5 rounded border border-teal-200 bg-white hover:bg-teal-50 text-teal-800 font-semibold whitespace-nowrap"
           >
             Print Bot
           </button>
@@ -428,7 +452,7 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
           <button
             type="button"
             onClick={isAndroidRuntime && onRunSyncBot ? onRunSyncBot : onOpenSyncBot}
-            className="px-2 py-0.5 rounded border border-sky-200 bg-white hover:bg-sky-50 text-sky-800 font-semibold whitespace-nowrap"
+            className="hidden sm:inline-block px-2 py-0.5 rounded border border-sky-200 bg-white hover:bg-sky-50 text-sky-800 font-semibold whitespace-nowrap"
             title={
               isAndroidRuntime
                 ? 'Android: PC Cloud Pull ya Phone SAP Excel Sync kholein'
@@ -656,18 +680,35 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
                 Stock
               </button>
             )}
+            {onOpenRemoteControl && (
+              <button
+                type="button"
+                onClick={onOpenRemoteControl}
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[10.5px] font-bold whitespace-nowrap transition-colors ${
+                  remoteBotRunning
+                    ? 'bg-emerald-700 text-white border-emerald-700'
+                    : remotePcOnline
+                    ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
+                    : 'bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100'
+                }`}
+                title="Phone se PC SAP Bot chalane ya PC Remote Receiver status dekhne ke liye kholein"
+              >
+                <Radio className="w-3 h-3" />
+                <span>{isAndroidRuntime ? 'PC Remote' : 'Phone Remote'}</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={onOpenVl01nBot}
-              className="px-2 py-0.5 rounded border border-indigo-300 bg-white hover:bg-indigo-50 text-indigo-800 text-[10.5px] font-bold whitespace-nowrap transition-colors"
+              className="hidden sm:inline-block px-2 py-0.5 rounded border border-indigo-300 bg-white hover:bg-indigo-50 text-indigo-800 text-[10.5px] font-bold whitespace-nowrap transition-colors"
             >
-              VL01N Bot v8.15
+              VL01N Bot v8.16
             </button>
           </div>
         </div>
 
         {/* Right: Bill Print Bot v3.4 Live Telemetry & Strip Collapse */}
-        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
+        <div className="hidden sm:flex flex-wrap items-center gap-x-2.5 gap-y-1 min-w-0">
           <div className="flex items-center gap-1.5 shrink-0">
             <Printer className="w-3.5 h-3.5 text-teal-700 shrink-0" />
             <span className="font-bold text-slate-900 tracking-tight whitespace-nowrap">
@@ -864,6 +905,21 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
             )}
           </div>
         </div>
+        {!anyRunning && (
+          <div className="flex sm:hidden items-center justify-between pt-0.5">
+            <span className="text-[10px] text-slate-500">
+              Pending OBD: <strong>{todayStats.pendingObdTrucks}</strong>
+            </span>
+            <button
+              type="button"
+              onClick={() => toggleCollapsed(true)}
+              className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-slate-200 bg-white text-slate-600 text-[10px] whitespace-nowrap"
+            >
+              <ChevronUp className="w-3 h-3" />
+              Compact
+            </button>
+          </div>
+        )}
       </div>
     </section>
   );

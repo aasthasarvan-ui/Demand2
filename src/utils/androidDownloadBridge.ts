@@ -8,6 +8,7 @@ interface GaadiAndroidBridgeApi {
   openExternalUrl?: (url: string) => boolean;
   requestCameraPermission?: () => void;
   printCurrentPage?: () => void;
+  getBatteryStatusJson?: () => string;
 }
 
 declare global {
@@ -15,6 +16,7 @@ declare global {
     GaadiAndroidBridge?: GaadiAndroidBridgeApi;
     __GD_ANDROID_BRIDGE_INSTALLED__?: boolean;
     __gdHandleAndroidBack?: () => 'handled' | 'none';
+    __gdHandleAppAndroidBack?: () => boolean;
     __gdHandleOsAndroidBack?: () => boolean;
     saveAs?: (data: Blob | string, filename?: string) => void;
   }
@@ -453,9 +455,12 @@ export function installAndroidDownloadBridge(): void {
     };
   }
 
-  // Android Hardware Back Button handler: closes open modals cleanly before exiting
+  // Android Hardware Back Button handler: closes open modals, drawers & steps back through tab history before exiting
   window.__gdHandleAndroidBack = (): 'handled' | 'none' => {
     try {
+      if (window.__gdHandleAppAndroidBack && window.__gdHandleAppAndroidBack()) {
+        return 'handled';
+      }
       const hadModal = Boolean(
         document.querySelector('[role="dialog"], .fixed.inset-0')
       );

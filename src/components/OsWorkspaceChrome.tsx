@@ -5,6 +5,8 @@ import {
   Archive,
   BarChart3,
   Battery,
+  BatteryCharging,
+  BatteryLow,
   Bell,
   BellOff,
   BookOpen,
@@ -69,11 +71,17 @@ import {
   UserCheck,
   Volume2,
   Wifi,
+  WifiOff,
   X,
   Zap,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import {
+  useOsNetworkOnline,
+  useOsSystemBattery,
+  useOsSystemClock,
+} from '../utils/osSystemTelemetry';
 import {
   CloudWorkspaceInfo,
   DeskMode,
@@ -569,7 +577,9 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
   const [controlCenterOpen, setControlCenterOpen] = useState(false);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [briefCopied, setBriefCopied] = useState(false);
-  const [nowClock, setNowClock] = useState(() => new Date());
+  const nowClock = useOsSystemClock(true);
+  const battery = useOsSystemBattery(true);
+  const isOnline = useOsNetworkOnline();
   const menuBarRef = useRef<HTMLDivElement | null>(null);
   const wallpaper = getOsWallpaperPreset(wallpaperId);
   const editionMeta = getOsEditionPreset(osEdition);
@@ -585,11 +595,13 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
     setBriefCopied(true);
     window.setTimeout(() => setBriefCopied(false), 1600);
   };
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNowClock(new Date()), 30000);
-    return () => window.clearInterval(id);
-  }, []);
+  const isLowBattery = battery.supported && battery.level !== null && battery.level <= 20;
+  const BatteryIcon = battery.charging ? BatteryCharging : isLowBattery ? BatteryLow : Battery;
+  const batteryIconColor = battery.charging
+    ? 'text-[#00a884]'
+    : isLowBattery
+    ? 'text-rose-500'
+    : 'opacity-85';
 
   useEffect(() => {
     if (!openMenu && !controlCenterOpen && !notificationsOpen) return;
@@ -682,7 +694,7 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
           } text-[11px] sm:text-xs font-bold whitespace-nowrap shrink-0 transition-colors`}
         >
           <OsEditionMark edition={osEdition} className="w-3.5 h-3.5 shrink-0" />
-          <span className={isAppleOs ? 'font-display font-bold tracking-tight' : 'font-display font-semibold'}>
+          <span className={`hidden sm:inline ${isAppleOs ? 'font-display font-bold tracking-tight' : 'font-display font-semibold'}`}>
             {isColorOs ? 'ColorOS' : isWindowsOs ? 'Win 11' : appBrandTitle}
           </span>
         </button>
@@ -1448,12 +1460,27 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
       {/* Zone 3: Edition System Tray, Mode Switchers & Clock */}
       <div className="flex items-center gap-1 shrink-0">
         {isColorOs && (
-          <div className="hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-current/8 text-[10px] font-mono-num font-bold opacity-90">
-            <span>5G</span>
-            <Wifi className="w-3 h-3 text-[#00a884]" />
-            <span className="inline-flex items-center gap-0.5 px-1 rounded bg-current/10">
-              <span>100</span>
-            </span>
+          <div
+            className="hidden md:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full bg-current/8 text-[10px] font-mono-num font-bold opacity-90"
+            title={
+              battery.supported && battery.level !== null
+                ? `${isOnline ? 'Online' : 'Offline'} · Battery ${battery.level}%${battery.charging ? ' (Charging)' : ''}`
+                : isOnline
+                ? 'Online'
+                : 'Offline'
+            }
+          >
+            {isOnline ? (
+              <Wifi className="w-3 h-3 text-[#00a884]" />
+            ) : (
+              <WifiOff className="w-3 h-3 text-rose-500" />
+            )}
+            {battery.supported && battery.level !== null && (
+              <span className={`inline-flex items-center gap-0.5 px-1 rounded bg-current/10 ${isLowBattery && !battery.charging ? 'text-rose-500' : ''}`}>
+                <BatteryIcon className={`w-3 h-3 ${batteryIconColor}`} />
+                <span>{battery.level}%</span>
+              </span>
+            )}
           </div>
         )}
 
@@ -1516,12 +1543,12 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
         {/* Quick 1-click Switchers: Apple macOS / ColorOS 15 / Win 11 (+ SAP/Excel/Normal xl+) */}
         <div className="flex items-center gap-1 pl-1 border-l border-current/15">
           <div
-            className={`inline-flex items-center p-0.5 ${
+            className={`hidden sm:inline-flex items-center p-0.5 ${
               isWindowsOs ? 'rounded-[4px]' : 'rounded-full'
             } border ${
               isLightShell ? 'bg-slate-200/75 border-slate-300' : 'bg-white/10 border-white/15'
             }`}
-            title="Switch OS Edition: macOS / ColorOS 15 / Windows 11"
+            title="Switch OS Edition: macOS / ColorOS 17 / Windows 11"
           >
             {OS_EDITIONS.map((ed) => {
               const active = osEdition === ed.id;
@@ -1645,7 +1672,7 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
           )}
         </button>
 
-        {/* OS Settings, Lock & Power */}
+        {/* OS Settings, Lock & Power (Lock always visible even on mobile!) */}
         <button
           type="button"
           onClick={() => {
@@ -1656,7 +1683,7 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
           }}
           title={`Open ${editionMeta.shortLabel} Settings`}
           aria-label="OS Settings"
-          className={`p-1.5 ${isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'} transition-colors ${menuHover}`}
+          className={`hidden sm:inline-flex p-1.5 ${isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'} transition-colors ${menuHover}`}
         >
           <Settings className="w-3.5 h-3.5" />
         </button>
@@ -1669,9 +1696,9 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
             onCloseStartMenu();
             onLockOsScreen();
           }}
-          title="Quick Lock OS Screen"
+          title="Quick Lock OS Screen [Alt+L / Ctrl+Shift+L]"
           aria-label="Lock Screen"
-          className={`hidden sm:inline-flex p-1.5 ${isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'} transition-colors ${menuHover}`}
+          className={`inline-flex p-1.5 ${isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'} transition-colors ${menuHover}`}
         >
           <Lock className="w-3.5 h-3.5 text-sky-400" />
         </button>
@@ -1691,17 +1718,37 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
           <Power className="w-3.5 h-3.5" />
         </button>
 
-        {/* Native OS Clock */}
+        {/* Native OS Clock + Live Battery */}
         {isAppleOs && (
           <div className="hidden lg:flex items-center gap-1.5 pl-1 font-mono-num text-[11px] opacity-90 whitespace-nowrap">
+            {battery.supported && battery.level !== null && (
+              <span
+                className="inline-flex items-center gap-0.5 pr-1 border-r border-current/15"
+                title={`Battery ${battery.level}%${battery.charging ? ' (Charging)' : ''}`}
+              >
+                <BatteryIcon className={`w-3.5 h-3.5 ${batteryIconColor}`} />
+                <span className="text-[10px]">{battery.level}%</span>
+              </span>
+            )}
             <span>{dateLabel}</span>
             <span className="font-semibold">{timeLabel}</span>
           </div>
         )}
         {isWindowsOs && (
-          <div className="hidden lg:flex flex-col items-end leading-tight pl-1 font-mono-num text-[10px] opacity-90 whitespace-nowrap">
-            <span className="font-semibold">{timeLabel}</span>
-            <span className="opacity-70 text-[9px]">{winDateLabel}</span>
+          <div className="hidden lg:flex items-center gap-1.5 pl-1 font-mono-num text-[10px] opacity-90 whitespace-nowrap">
+            {battery.supported && battery.level !== null && (
+              <span
+                className="inline-flex items-center gap-0.5"
+                title={`Battery ${battery.level}%${battery.charging ? ' (Charging)' : ''}`}
+              >
+                <BatteryIcon className={`w-3.5 h-3.5 ${batteryIconColor}`} />
+                <span>{battery.level}%</span>
+              </span>
+            )}
+            <div className="flex flex-col items-end leading-tight">
+              <span className="font-semibold">{timeLabel}</span>
+              <span className="opacity-70 text-[9px]">{winDateLabel}</span>
+            </div>
           </div>
         )}
       </div>
@@ -2395,6 +2442,7 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
                   onLockOsScreen();
                 }}
                 className={`py-1.5 ${isColorOs ? 'rounded-full' : 'rounded-lg'} border flex items-center justify-center gap-1 text-[11px] font-semibold ${dividerClass} ${itemHoverClass}`}
+                title="Lock Screen [Alt+L / Ctrl+Shift+L]"
               >
                 <Lock className="w-3.5 h-3.5 text-indigo-400" /> Lock
               </button>
@@ -2879,6 +2927,20 @@ export interface OsDesktopCanvasFrameProps {
   onOpenDailyAudit: () => void;
   onOpenCloudModal: () => void;
   onQuickSendAndCopyQueue: () => void;
+  quickQueueCopied?: boolean;
+  onOpenVl01nDemo?: () => void;
+  onOpenMultiSapDrop?: () => void;
+  onOpenAuthModal?: () => void;
+  userDisplayName?: string | null;
+  userRoleLabel?: string;
+  isCurrentUserAdmin?: boolean;
+  onOpenDeliveryBilling?: () => void;
+  onOpenSkippedOrders?: () => void;
+  onOpenWatchFolder?: () => void;
+  onOpenBackupModal?: () => void;
+  onOpenBrandStamp?: () => void;
+  onOpenThemeModal?: () => void;
+  onOpenAdminModal?: () => void;
   onOpenQrScanner: () => void;
   onOpenEodWizard: () => void;
   hasActiveDemand: boolean;
@@ -2937,6 +2999,20 @@ export const OsDesktopCanvasFrame: React.FC<OsDesktopCanvasFrameProps> = ({
   onOpenDailyAudit,
   onOpenCloudModal,
   onQuickSendAndCopyQueue,
+  quickQueueCopied = false,
+  onOpenVl01nDemo,
+  onOpenMultiSapDrop,
+  onOpenAuthModal,
+  userDisplayName = null,
+  userRoleLabel = 'USER',
+  isCurrentUserAdmin = false,
+  onOpenDeliveryBilling,
+  onOpenSkippedOrders,
+  onOpenWatchFolder,
+  onOpenBackupModal,
+  onOpenBrandStamp,
+  onOpenThemeModal,
+  onOpenAdminModal,
   onOpenQrScanner,
   onOpenEodWizard,
   hasActiveDemand,
@@ -3897,23 +3973,6 @@ export const OsDesktopCanvasFrame: React.FC<OsDesktopCanvasFrameProps> = ({
             </button>
             <button
               type="button"
-              onClick={onToggleFlexToolbar}
-              title="Table & Box Size Adjuster"
-              className={`inline-flex items-center gap-1 px-2 py-0.5 ${
-                isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
-              } text-[11px] font-semibold border transition-colors ${
-                flexToolbarOpen
-                  ? 'bg-emerald-600 text-white border-emerald-600'
-                  : isLightShell
-                  ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
-                  : 'bg-slate-800 border-slate-700 text-slate-200 hover:bg-slate-700'
-              }`}
-            >
-              <SlidersHorizontal className="w-3 h-3" />
-              <span className="hidden sm:inline">Table Flex</span>
-            </button>
-            <button
-              type="button"
               onClick={() => setSplitOpen((v) => !v)}
               title={isWindowsOs ? 'Windows 11 Snap Split View (2-Pane)' : 'Toggle 2-Pane Split View'}
               className={`inline-flex items-center gap-1 px-2 py-0.5 ${
@@ -3982,6 +4041,306 @@ export const OsDesktopCanvasFrame: React.FC<OsDesktopCanvasFrameProps> = ({
               </div>
             )}
           </div>
+        </div>
+
+        {/* OS Quick Action Command Strip — 1-Click Parity with Normal View Toolbar (Table Flex, Quick Popup, Send & Copy Q, SAP Demo, Multi-Drop, Audit, Account & Dispatch Tools) */}
+        <div
+          className={`no-print gd-os-command-bar px-2.5 py-1.5 border-b flex items-center gap-1.5 overflow-x-auto no-scrollbar select-none ${
+            isColorOs
+              ? isLightShell
+                ? 'bg-white/90 border-teal-200/70 text-slate-800'
+                : 'bg-[#092229]/95 border-teal-500/20 text-slate-100'
+              : isLightShell
+              ? 'bg-[#f8fafc]/95 border-slate-200 text-slate-800'
+              : 'bg-[#121620]/95 border-slate-800 text-slate-100'
+          }`}
+        >
+          <button
+            type="button"
+            onClick={onToggleFlexToolbar}
+            title="Har Table & Box ko Excel jaisa drag-to-resize & adjust karein"
+            className={`inline-flex items-center gap-1 px-2.5 py-1 ${
+              isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+            } text-[11px] font-semibold border whitespace-nowrap shrink-0 transition-colors ${
+              flexToolbarOpen
+                ? 'bg-emerald-600 text-white border-emerald-600'
+                : isLightShell
+                ? 'bg-white border-slate-300 text-slate-700 hover:bg-slate-50'
+                : 'bg-slate-800/90 border-slate-700 text-slate-200 hover:bg-slate-700'
+            }`}
+          >
+            <SlidersHorizontal className={`w-3 h-3 ${flexToolbarOpen ? 'text-white' : 'text-emerald-500'}`} />
+            <span>Table Flex</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onOpenQuickPopup}
+            title="Quick Input Popup Window (Ctrl+Enter = Create & Close) [F4]"
+            className={`inline-flex items-center gap-1 px-2.5 py-1 ${
+              isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+            } text-[11px] font-semibold bg-indigo-600 hover:bg-indigo-700 text-white border border-indigo-700 whitespace-nowrap shrink-0 transition-colors`}
+          >
+            <Layers className="w-3 h-3" />
+            <span>Quick Popup</span>
+            <kbd className="hidden sm:inline px-1 py-0 text-[9px] font-mono-num bg-white/20 text-white rounded">
+              F4
+            </kbd>
+          </button>
+
+          <button
+            type="button"
+            onClick={onQuickSendAndCopyQueue}
+            title="1-Click Send & Copy VL01N Queue (Today + All Pending Demands) directly to SAP Extension"
+            className={`inline-flex items-center gap-1 px-2.5 py-1 ${
+              isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+            } text-[11px] font-bold text-white border whitespace-nowrap shrink-0 transition-colors ${
+              quickQueueCopied
+                ? 'bg-emerald-600 border-emerald-700'
+                : 'bg-teal-700 hover:bg-teal-800 border-teal-800'
+            }`}
+          >
+            {quickQueueCopied ? <CheckCircle2 className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+            <span>{quickQueueCopied ? 'Copied Q!' : 'Send & Copy Q'}</span>
+          </button>
+
+          {onOpenVl01nDemo && (
+            <button
+              type="button"
+              onClick={onOpenVl01nDemo}
+              title="Offline Interactive SAP VL01N Demo Sandbox"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 ${
+                isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+              } text-[11px] font-bold border whitespace-nowrap shrink-0 transition-colors ${
+                isLightShell
+                  ? 'bg-amber-50 hover:bg-amber-100 border-amber-400 text-amber-950'
+                  : 'bg-amber-500/15 hover:bg-amber-500/25 border-amber-400/50 text-amber-200'
+              }`}
+            >
+              <Command className="w-3 h-3 text-amber-500" />
+              <span>SAP Demo</span>
+            </button>
+          )}
+
+          {onOpenMultiSapDrop && (
+            <button
+              type="button"
+              onClick={onOpenMultiSapDrop}
+              title="1-Click Multi-File SAP Auto-Drop (FG Stock + Pending Orders + VL06O)"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 ${
+                isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+              } text-[11px] font-semibold border whitespace-nowrap shrink-0 transition-colors ${
+                isLightShell
+                  ? 'bg-indigo-50 hover:bg-indigo-100 border-indigo-300 text-indigo-900'
+                  : 'bg-indigo-500/15 hover:bg-indigo-500/25 border-indigo-400/40 text-indigo-200'
+              }`}
+            >
+              <Package className="w-3 h-3 text-indigo-500" />
+              <span>Multi-Drop SAP</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenDailyAudit}
+            title="One-Click Daily Dispatch Sanity & Audit Check"
+            className={`inline-flex items-center gap-1 px-2.5 py-1 ${
+              isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+            } text-[11px] font-semibold border whitespace-nowrap shrink-0 transition-colors ${
+              hasAuditError
+                ? isLightShell
+                  ? 'bg-red-50 hover:bg-red-100 border-red-300 text-red-950'
+                  : 'bg-red-500/20 hover:bg-red-500/30 border-red-400/50 text-red-200'
+                : auditIssueCount > 0
+                ? isLightShell
+                  ? 'bg-amber-50 hover:bg-amber-100 border-amber-300 text-amber-950'
+                  : 'bg-amber-500/20 hover:bg-amber-500/30 border-amber-400/50 text-amber-200'
+                : isLightShell
+                ? 'bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-950'
+                : 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-400/40 text-emerald-200'
+            }`}
+          >
+            <ShieldCheck className="w-3 h-3" />
+            <span>Audit</span>
+            <span className="font-mono-num text-[10px] px-1 rounded bg-current/10">
+              {auditIssueCount}
+            </span>
+          </button>
+
+          {onOpenAuthModal && (
+            <button
+              type="button"
+              onClick={onOpenAuthModal}
+              title="Current User Login, New User, Reset & Forgot Password"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 ${
+                isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+              } text-[11px] font-semibold border whitespace-nowrap shrink-0 transition-colors ${
+                userDisplayName
+                  ? isLightShell
+                    ? 'bg-blue-50 hover:bg-blue-100 border-blue-300 text-blue-900'
+                    : 'bg-blue-500/15 hover:bg-blue-500/25 border-blue-400/40 text-blue-200'
+                  : isLightShell
+                  ? 'bg-white hover:bg-slate-50 border-slate-300 text-slate-700'
+                  : 'bg-slate-800/90 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+            >
+              {userDisplayName ? (
+                <UserCheck className="w-3 h-3 text-blue-500" />
+              ) : (
+                <KeyRound className="w-3 h-3 text-blue-500" />
+              )}
+              <span className="max-w-[110px] truncate">{userDisplayName || 'Login / User'}</span>
+              {userDisplayName && (
+                <span className="text-[9px] font-mono-num font-bold uppercase px-1 rounded bg-current/10">
+                  {isCurrentUserAdmin ? 'ADMIN' : userRoleLabel}
+                </span>
+              )}
+            </button>
+          )}
+
+          <div className="w-px h-4 bg-current/15 mx-0.5 shrink-0" />
+
+          {onOpenDeliveryBilling && (
+            <button
+              type="button"
+              onClick={onOpenDeliveryBilling}
+              title="Challan / Delivery Billing"
+              className={`inline-flex items-center gap-1 px-2 py-1 ${
+                isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+              } text-[11px] font-medium border whitespace-nowrap shrink-0 transition-colors ${
+                isLightShell
+                  ? 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                  : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+            >
+              <FileText className="w-3 h-3 text-blue-500" />
+              <span>Challan</span>
+            </button>
+          )}
+
+          {onOpenSkippedOrders && (
+            <button
+              type="button"
+              onClick={onOpenSkippedOrders}
+              title="View Skipped Orders"
+              className={`inline-flex items-center gap-1 px-2 py-1 ${
+                isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+              } text-[11px] font-medium border whitespace-nowrap shrink-0 transition-colors ${
+                isLightShell
+                  ? 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                  : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+            >
+              <ClipboardList className="w-3 h-3 text-amber-500" />
+              <span>Skipped</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={onOpenQrScanner}
+            title="Scan Gate QR Slip"
+            className={`inline-flex items-center gap-1 px-2 py-1 ${
+              isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+            } text-[11px] font-medium border whitespace-nowrap shrink-0 transition-colors ${
+              isLightShell
+                ? 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
+            }`}
+          >
+            <ScanLine className="w-3 h-3 text-sky-500" />
+            <span>QR</span>
+          </button>
+
+          {onOpenWatchFolder && (
+            <button
+              type="button"
+              onClick={onOpenWatchFolder}
+              title="Watch Folder Auto-Sync"
+              className={`inline-flex items-center gap-1 px-2 py-1 ${
+                isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+              } text-[11px] font-medium border whitespace-nowrap shrink-0 transition-colors ${
+                isLightShell
+                  ? 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                  : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+            >
+              <FolderSync className="w-3 h-3 text-emerald-500" />
+              <span>Watch</span>
+            </button>
+          )}
+
+          {onOpenBackupModal && (
+            <button
+              type="button"
+              onClick={onOpenBackupModal}
+              title="Backup / Trim / Restore"
+              className={`inline-flex items-center gap-1 px-2 py-1 ${
+                isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+              } text-[11px] font-medium border whitespace-nowrap shrink-0 transition-colors ${
+                isLightShell
+                  ? 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                  : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+            >
+              <DatabaseBackup className="w-3 h-3 opacity-80" />
+              <span>Backup</span>
+            </button>
+          )}
+
+          {onOpenBrandStamp && (
+            <button
+              type="button"
+              onClick={onOpenBrandStamp}
+              title="Company Brand & Stamp"
+              className={`inline-flex items-center gap-1 px-2 py-1 ${
+                isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+              } text-[11px] font-medium border whitespace-nowrap shrink-0 transition-colors ${
+                isLightShell
+                  ? 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                  : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+            >
+              <Stamp className="w-3 h-3 text-indigo-400" />
+              <span>Stamp</span>
+            </button>
+          )}
+
+          {onOpenThemeModal && (
+            <button
+              type="button"
+              onClick={onOpenThemeModal}
+              title="Themes & Display Size"
+              className={`inline-flex items-center gap-1 px-2 py-1 ${
+                isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+              } text-[11px] font-medium border whitespace-nowrap shrink-0 transition-colors ${
+                isLightShell
+                  ? 'bg-white hover:bg-slate-50 border-slate-200 text-slate-700'
+                  : 'bg-slate-800/80 hover:bg-slate-700 border-slate-700 text-slate-200'
+              }`}
+            >
+              <Palette className="w-3 h-3 text-amber-500" />
+              <span>Theme</span>
+            </button>
+          )}
+
+          {onOpenAdminModal && (
+            <button
+              type="button"
+              onClick={onOpenAdminModal}
+              title="Admin Controls"
+              className={`inline-flex items-center gap-1 px-2 py-1 ${
+                isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+              } text-[11px] font-medium border whitespace-nowrap shrink-0 transition-colors ${
+                isLightShell
+                  ? 'bg-purple-50 hover:bg-purple-100 border-purple-200 text-purple-900'
+                  : 'bg-purple-500/15 hover:bg-purple-500/25 border-purple-400/40 text-purple-200'
+              }`}
+            >
+              <ShieldAlert className="w-3 h-3 text-purple-500" />
+              <span>Admin</span>
+            </button>
+          )}
         </div>
 
         {/* OS Window Multi-Tab Strip (Safari Capsules vs ColorOS Pills vs Windows 11 Edge Tabs) */}
@@ -4414,17 +4773,16 @@ export const OsBottomDock: React.FC<OsBottomDockProps> = ({
   onSwitchToExcelMode,
   onExitOsMode,
 }) => {
-  const [nowClock, setNowClock] = useState(() => new Date());
+  const nowClock = useOsSystemClock(true);
+  const battery = useOsSystemBattery(true);
+  const isOnline = useOsNetworkOnline();
   const wallpaper = getOsWallpaperPreset(wallpaperId);
   const isAppleOs = osEdition === 'apple_os';
   const isColorOs = osEdition === 'color_os';
   const isWindowsOs = osEdition === 'windows_os';
   const isLightShell = wallpaper.isLight;
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNowClock(new Date()), 30000);
-    return () => window.clearInterval(id);
-  }, []);
+  const isLowBattery = battery.supported && battery.level !== null && battery.level <= 20;
+  const BatteryIcon = battery.charging ? BatteryCharging : isLowBattery ? BatteryLow : Battery;
 
   const timeLabel = nowClock.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
   const winDateLabel = nowClock.toLocaleDateString([], { day: '2-digit', month: '2-digit', year: 'numeric' });
@@ -4469,9 +4827,9 @@ export const OsBottomDock: React.FC<OsBottomDockProps> = ({
           <div className="hidden lg:flex items-center gap-1 shrink-0">
             <button
               type="button"
-              onClick={() => onChangeOsEdition('apple_os')}
+              onClick={onOpenOsSettings}
               className="px-2 py-1 rounded-[4px] bg-[#0078d4] text-white text-[10.5px] font-bold inline-flex items-center gap-1 hover:brightness-110"
-              title="Switch to macOS Sequoia"
+              title="Open Windows 11 Settings"
             >
               <OsEditionMark edition="windows_os" className="w-3 h-3" />
               <span>Win 11 Pro</span>
@@ -4627,9 +4985,34 @@ export const OsBottomDock: React.FC<OsBottomDockProps> = ({
             >
               <Power className="w-3.5 h-3.5" />
             </button>
-            <div className="hidden sm:flex items-center gap-1.5 px-2 py-1 rounded-[4px] hover:bg-current/10">
-              <Wifi className="w-3.5 h-3.5 opacity-80" />
+            <div
+              className="hidden sm:flex items-center gap-1.5 px-2 py-1 rounded-[4px] hover:bg-current/10"
+              title={`${isOnline ? 'Online' : 'Offline'}${
+                battery.supported && battery.level !== null
+                  ? ` · Battery ${battery.level}%${battery.charging ? ' (Charging)' : ''}`
+                  : ''
+              }`}
+            >
+              {isOnline ? (
+                <Wifi className="w-3.5 h-3.5 opacity-80" />
+              ) : (
+                <WifiOff className="w-3.5 h-3.5 text-rose-400" />
+              )}
               <Volume2 className="w-3.5 h-3.5 opacity-80" />
+              {battery.supported && battery.level !== null && (
+                <span className="inline-flex items-center gap-0.5 font-mono-num text-[10px]">
+                  <BatteryIcon
+                    className={`w-3.5 h-3.5 ${
+                      battery.charging
+                        ? 'text-emerald-400'
+                        : isLowBattery
+                        ? 'text-rose-400'
+                        : 'opacity-85'
+                    }`}
+                  />
+                  <span>{battery.level}%</span>
+                </span>
+              )}
             </div>
             <div className="hidden sm:flex flex-col items-end leading-tight px-1.5 font-mono-num text-[10.5px]">
               <span className="font-semibold">{timeLabel}</span>

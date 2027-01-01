@@ -54,6 +54,12 @@
    - `create`, `update`: `settingId == "authPolicy" && isAdmin() && isValidAppAuthPolicy()` with strict `hasAll`/`hasOnly`, `updatedBy == request.auth.uid`, and `updatedAt == request.time`.
    - `delete`: `false`.
 
+7. `/workspaces/{workspaceId}/botRelay/{relayId}` (Remote SAP Bot Relay — fixed `relayId == 'vl01n'`)
+   - `get`: `isValidId(relayId) && relayId == 'vl01n' && isSignedIn() && (isWorkspaceMember(workspaceId) || isWorkspaceOwner(workspaceId) || isAdmin())`.
+   - `list`: `false` (deterministic document `vl01n` only).
+   - `create`, `update`: `isValidId(relayId) && relayId == 'vl01n' && isAccountEnabled() && (isWorkspaceMember(workspaceId) || isWorkspaceOwner(workspaceId) || isAdmin()) && isValidBotRelayShape(workspaceId, relayId)` with strict `hasAll`/`hasOnly`, allowlisted `commandAction` enum, bounded strings/integers, `updatedBy == request.auth.uid`, immutable `relayId`/`workspaceId`/`createdAt`, and `updatedAt == request.time`.
+   - `delete`: `isAccountEnabled() && (isWorkspaceOwner(workspaceId) || isAdmin())`.
+
 ## 2. Adversarial Test Vectors ("Dirty Dozen")
 1. **Unauthenticated read of shards/workspaces/users**: Rejected (`request.auth == null`).
 2. **Unverified email write**: Rejected (`email_verified != true`).
@@ -68,3 +74,4 @@
 11. **Injecting unexpected/rogue fields (e.g., `isAdmin: true`)**: Rejected via `hasOnly([...])`.
 12. **Reading another team's `meta_0` shard (containing driver mobile numbers)**: Rejected because caller is neither member nor owner of that workspace.
 13. **Non-admin tampering with `/appSettings/authPolicy` to disable startup login**: Rejected (`isAdmin()` required).
+14. **Cross-workspace Remote Bot hijack (`botRelay/vl01n` command injection by non-member)**: Rejected because caller is not in `/workspaces/{workspaceId}/members/{uid}`.
