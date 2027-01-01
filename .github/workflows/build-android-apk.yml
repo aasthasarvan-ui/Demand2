@@ -2,6 +2,10 @@ name: Build GaadiDispatch Android APK
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
 
 jobs:
   build-android-apk:
@@ -10,10 +14,10 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
@@ -36,12 +40,14 @@ jobs:
           printf "84831b9409646a918e30573bab4c9c91346d8abd\n" > "$SDK_DIR/licenses/android-sdk-preview-license"
           echo "Using Android SDK at: $SDK_DIR"
 
-      - name: Install dependencies & build offline bundle
+      - name: Install dependencies & build fresh offline bundle
         env:
           NODE_OPTIONS: --max-old-space-size=4096
         run: |
+          rm -f public/gaadidispatch-offline.html
           bun install
           bun run build:offline
+          grep -q "ColorOS 17.0" public/gaadidispatch-offline.html
 
       - name: Prepare Capacitor Android project
         run: |
@@ -53,9 +59,10 @@ jobs:
           fi
           node -e '
             const fs = require("fs");
+            const runNum = Number(process.env.GITHUB_RUN_NUMBER || 1);
             fs.writeFileSync("android-build/package.json", JSON.stringify({
               name: "gaadidispatch-android",
-              version: "1.0.0",
+              version: `17.0.${runNum}`,
               private: true,
               dependencies: {
                 "@capacitor/android": "^6.2.0",
@@ -113,6 +120,17 @@ jobs:
                 xml = xml.replace("</paths>", "    <cache-path name=\"gd_cache\" path=\".\" />\n    <external-files-path name=\"gd_ext_files\" path=\".\" />\n</paths>");
                 fs.writeFileSync(filePathsXml, xml, "utf8");
               }
+            }
+
+            const gradlePath = path.join("android", "app", "build.gradle");
+            if (fs.existsSync(gradlePath)) {
+              const runNum = Number(process.env.GITHUB_RUN_NUMBER || 1);
+              const nextCode = 100 + runNum;
+              const nextName = `17.0.${runNum}`;
+              let gradle = fs.readFileSync(gradlePath, "utf8");
+              gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${nextCode}`);
+              gradle = gradle.replace(/versionName\s+"[^"]*"/, `versionName "${nextName}"`);
+              fs.writeFileSync(gradlePath, gradle, "utf8");
             }
 
             const javaPath = path.join("android", "app", "src", "main", "java", "com", "gaadidispatch", "app", "MainActivity.java");
@@ -190,6 +208,15 @@ jobs:
               "    if (getBridge() != null && getBridge().getWebView() != null) {",
               "      WebView wv = getBridge().getWebView();",
               "      if (!gaadiBridgeAttached) {",
+              "        try {",
+              "          android.content.SharedPreferences prefs = getSharedPreferences(\"gaadi_apk_meta\", Context.MODE_PRIVATE);",
+              "          long curVer = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? getPackageManager().getPackageInfo(getPackageName(), 0).getLongVersionCode() : getPackageManager().getPackageInfo(getPackageName(), 0).versionCode;",
+              "          long prevVer = prefs.getLong(\"last_apk_ver\", -1L);",
+              "          if (prevVer != curVer) {",
+              "            wv.clearCache(true);",
+              "            prefs.edit().putLong(\"last_apk_ver\", curVer).apply();",
+              "          }",
+              "        } catch (Exception ignored) {}",
               "        wv.addJavascriptInterface(new GaadiDownloadBridge(), \"GaadiAndroidBridge\");",
               "        wv.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) -> {",
               "          if (url != null && !url.startsWith(\"blob:\")) {",
@@ -368,11 +395,11 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ../../GaadiDispatch_Android_1.0.0.apk
+          cp app/build/outputs/apk/debug/app-debug.apk "../../GaadiDispatch_ColorOS17_v17.0.${{ github.run_number }}.apk"
 
-      - name: Upload GaadiDispatch_Android_1.0.0.apk
+      - name: Upload Latest ColorOS 17 Android APK
         uses: actions/upload-artifact@v4
         with:
-          name: GaadiDispatch_Android_1.0.0_APK
-          path: GaadiDispatch_Android_1.0.0.apk
+          name: GaadiDispatch_ColorOS17_APK_v17.0.${{ github.run_number }}
+          path: GaadiDispatch_ColorOS17_v17.0.${{ github.run_number }}.apk
           retention-days: 30

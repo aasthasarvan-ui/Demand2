@@ -1129,8 +1129,19 @@ export function App() {
       const xlOn = localStorage.getItem('gaadidispatch_v23_excel_workspace_mode') === '1';
       const sapOn = localStorage.getItem('gaadidispatch_v26_sap_workspace_mode') === '1';
       if (xlOn || sapOn) return false;
+      const isApk = typeof window !== 'undefined' && Boolean(window.GaadiAndroidBridge);
+      if (isApk) {
+        const migrated = localStorage.getItem('gaadidispatch_v17_apk_coloros_boot');
+        if (!migrated) {
+          localStorage.setItem('gaadidispatch_v17_apk_coloros_boot', '1');
+          localStorage.setItem('gaadidispatch_v27_os_workspace_mode', '1');
+          localStorage.setItem('gaadidispatch_v28_os_edition', 'color_os');
+          localStorage.setItem('gaadidispatch_v27_os_wallpaper', 'coloros_coral_wave');
+          return true;
+        }
+      }
       if (rawOs === '1') return true;
-      if (rawOs === null && typeof window !== 'undefined' && Boolean(window.GaadiAndroidBridge)) {
+      if (rawOs === null && isApk) {
         return true;
       }
       return false;
