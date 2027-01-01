@@ -119,6 +119,7 @@ import { SAMPLE_PENDING_ORDERS } from './data/samplePendingOrders';
 import {
   auth,
   changeCurrentUserPassword,
+  isFirestoreInternalAssertionError,
   isQuotaExceededFirestoreError,
   isTransientOfflineFirestoreError,
   refreshCurrentAuthUser,
@@ -4649,6 +4650,9 @@ export function App() {
         if (isTransientOfflineFirestoreError(err)) {
           return;
         }
+        if (isFirestoreInternalAssertionError(err)) {
+          return;
+        }
         pushToast(
           'error',
           'Live Sync Interrupted',
@@ -4750,8 +4754,6 @@ export function App() {
       const pingStartMs = Date.now();
       setRemoteCmdSending(true);
       try {
-        await resumeFirestoreNetwork(true);
-
         // Flush unpushed phone changes before telling PC to sync/run VL01N
         if (
           (action === 'SYNC_QUEUE' || action === 'RUN_AUTO') &&
@@ -4874,16 +4876,14 @@ export function App() {
     setRemoteRelayError(null);
 
     let cancelled = false;
-    void resumeFirestoreNetwork(true).then(() =>
-      fetchBotRemoteRelayOnce(wsId)
-        .then((initialSnap) => {
-          if (!cancelled && initialSnap) {
-            setRemoteRelayState(initialSnap);
-            setRemoteRelayError(null);
-          }
-        })
-        .catch(() => {})
-    );
+    void fetchBotRemoteRelayOnce(wsId)
+      .then((initialSnap) => {
+        if (!cancelled && initialSnap) {
+          setRemoteRelayState(initialSnap);
+          setRemoteRelayError(null);
+        }
+      })
+      .catch(() => {});
 
     const executeIncomingRemoteCommand = (st: WorkspaceBotRelayState) => {
       const cmdSeq = st.commandSeq;
@@ -4953,45 +4953,53 @@ export function App() {
       }, 280);
     };
 
-    const unsub = subscribeToBotRemoteRelay(
-      wsId,
-      (st) => {
-        setRemoteRelayState(st);
-        setRemoteRelayError(null);
-        if (!initialRelaySeqCapturedRef.current) {
-          initialRelaySeqCapturedRef.current = true;
-          if (!st) {
-            lastHandledRemoteSeqRef.current = 0;
-            return;
-          }
-          const isUnackedFreshCommand =
-            pcReceiverEnabled &&
-            !isPhoneClient &&
-            st.commandAction &&
-            st.commandSeq > st.ackCommandSeq &&
-            st.commandAtMs > 0 &&
-            Date.now() - st.commandAtMs <= 90_000;
-          lastHandledRemoteSeqRef.current = st.commandSeq;
-          if (isUnackedFreshCommand) {
-            executeIncomingRemoteCommand(st);
-          }
+    const handleIncomingRelayDoc = (st: WorkspaceBotRelayState | null) => {
+      setRemoteRelayState(st);
+      setRemoteRelayError(null);
+      if (!initialRelaySeqCapturedRef.current) {
+        initialRelaySeqCapturedRef.current = true;
+        if (!st) {
+          lastHandledRemoteSeqRef.current = 0;
           return;
         }
-        if (!st || !pcReceiverEnabled || isPhoneClient) return;
-        if (st.commandSeq <= lastHandledRemoteSeqRef.current || !st.commandAction) return;
+        const isUnackedFreshCommand =
+          pcReceiverEnabled &&
+          !isPhoneClient &&
+          st.commandAction &&
+          st.commandSeq > st.ackCommandSeq &&
+          st.commandAtMs > 0 &&
+          Date.now() - st.commandAtMs <= 90_000;
         lastHandledRemoteSeqRef.current = st.commandSeq;
-        if (st.commandAtMs > 0 && Date.now() - st.commandAtMs > 180_000) {
-          return;
+        if (isUnackedFreshCommand) {
+          executeIncomingRemoteCommand(st);
         }
-        executeIncomingRemoteCommand(st);
-      },
-      (err) => {
-        const msg = err instanceof Error ? err.message : 'Cloud Relay listener offline';
-        setRemoteRelayError(msg);
+        return;
       }
-    );
+      if (!st || !pcReceiverEnabled || isPhoneClient) return;
+      if (st.commandSeq <= lastHandledRemoteSeqRef.current || !st.commandAction) return;
+      lastHandledRemoteSeqRef.current = st.commandSeq;
+      if (st.commandAtMs > 0 && Date.now() - st.commandAtMs > 180_000) {
+        return;
+      }
+      executeIncomingRemoteCommand(st);
+    };
+
+    // On Phone/APK: avoid onSnapshot on botRelay so Android WebView never triggers Firestore 13.4.0 Watch ca9/b815 crashes.
+    // Desktop PC keeps onSnapshot for <300ms command reaction + periodic REST backup poll.
+    const unsub = !isPhoneClient
+      ? subscribeToBotRemoteRelay(
+          wsId,
+          handleIncomingRelayDoc,
+          (err) => {
+            if (isFirestoreInternalAssertionError(err)) return;
+            const msg = err instanceof Error ? err.message : 'Cloud Relay listener offline';
+            setRemoteRelayError(msg);
+          }
+        )
+      : () => {};
 
     let heartbeatId: number | null = null;
+    let pcRestBackupId: number | null = null;
     const onPcVisibility = () => {
       if (
         document.visibilityState === 'visible' &&
@@ -4999,6 +5007,11 @@ export function App() {
         !isPhoneClient &&
         !isCloudWritePaused()
       ) {
+        void fetchBotRemoteRelayOnce(wsId)
+          .then((fresh) => {
+            if (!cancelled && fresh) handleIncomingRelayDoc(fresh);
+          })
+          .catch(() => {});
         const lastOnline = remoteRelayStateRef.current?.pcOnlineAtMs || 0;
         if (Date.now() - lastOnline > 90_000) {
           window.postMessage({ source: 'GD_APP_QUEUE', action: 'REQUEST_LIVE_STATUS' }, '*');
@@ -5028,6 +5041,16 @@ export function App() {
         }
       }, 900);
 
+      pcRestBackupId = window.setInterval(() => {
+        if (document.visibilityState === 'visible') {
+          void fetchBotRemoteRelayOnce(wsId)
+            .then((fresh) => {
+              if (!cancelled && fresh) handleIncomingRelayDoc(fresh);
+            })
+            .catch(() => {});
+        }
+      }, 45_000);
+
       heartbeatId = window.setInterval(() => {
         if (
           document.visibilityState === 'visible' &&
@@ -5050,10 +5073,33 @@ export function App() {
     return () => {
       cancelled = true;
       unsub();
+      if (pcRestBackupId !== null) window.clearInterval(pcRestBackupId);
       if (heartbeatId !== null) window.clearInterval(heartbeatId);
       document.removeEventListener('visibilitychange', onPcVisibility);
     };
   }, [firebaseUser?.uid, cloudWorkspace?.workspaceId, pcReceiverEnabled, isPhoneClient]);
+
+  // Live REST polling ONLY while Remote Bot Control modal is open on Phone/APK (zero WebView Watch bugs)
+  useEffect(() => {
+    const wsId = cloudWorkspace?.workspaceId;
+    if (!showRemoteBotModal || !isPhoneClient || !firebaseUser?.uid || !wsId) return;
+    let cancelled = false;
+    const pollNow = () => {
+      void fetchBotRemoteRelayOnce(wsId)
+        .then((fresh) => {
+          if (!cancelled) {
+            setRemoteRelayState(fresh);
+            setRemoteRelayError(null);
+          }
+        })
+        .catch(() => {});
+    };
+    const id = window.setInterval(pollNow, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [showRemoteBotModal, isPhoneClient, firebaseUser?.uid, cloudWorkspace?.workspaceId]);
 
   useEffect(() => {
     const wsId = cloudWorkspace?.workspaceId;

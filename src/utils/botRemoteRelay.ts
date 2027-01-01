@@ -1,20 +1,18 @@
 import {
   doc,
-  getDocFromServer,
   onSnapshot,
-  serverTimestamp,
-  setDoc,
   Timestamp,
   Unsubscribe,
-  updateDoc,
 } from 'firebase/firestore';
 import {
+  auth,
   db,
+  FIREBASE_DATABASE_ID,
+  FIREBASE_PROJECT_ID,
   handleFirestoreError,
+  isFirestoreInternalAssertionError,
   isQuotaExceededFirestoreError,
   OperationType,
-  resumeFirestoreNetwork,
-  withFirestoreRetry,
 } from '../firebase';
 import { isCloudWritePaused, pauseCloudWritesOnQuotaAsync } from './cloudSync';
 import { isAndroidMobileRuntime } from './watchFolderSync';
@@ -95,6 +93,10 @@ function clampAction(val: unknown): BotRemoteAction {
 
 function tsToMs(ts: unknown): number {
   if (ts instanceof Timestamp) return ts.toMillis();
+  if (typeof ts === 'string') {
+    const parsed = Date.parse(ts);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }
   if (typeof ts === 'object' && ts !== null && 'toMillis' in ts) {
     try {
       return Number((ts as { toMillis: () => number }).toMillis()) || 0;
@@ -130,7 +132,6 @@ export function loadPcRemoteReceiverEnabled(): boolean {
   } catch {
     // ignore storage errors
   }
-  // Default ON for desktop browsers so Office PC is automatically ready once Cloud Workspace is linked
   return true;
 }
 
@@ -209,6 +210,202 @@ function parseRelayDoc(workspaceId: string, raw: Record<string, unknown>): Works
   };
 }
 
+// ---------- Firestore REST Transport (Zero SDK Watch/Cache Assertion Risk) ----------
+
+type RestFieldValue =
+  | { stringValue: string }
+  | { integerValue: string }
+  | { booleanValue: boolean }
+  | { timestampValue: string };
+
+function decodeRestFields(fields: Record<string, RestFieldValue> | undefined): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (!fields || typeof fields !== 'object') return out;
+  for (const [key, val] of Object.entries(fields)) {
+    if (!val || typeof val !== 'object') continue;
+    if ('stringValue' in val) out[key] = val.stringValue;
+    else if ('integerValue' in val) out[key] = Number(val.integerValue) || 0;
+    else if ('booleanValue' in val) out[key] = Boolean(val.booleanValue);
+    else if ('timestampValue' in val) out[key] = val.timestampValue;
+  }
+  return out;
+}
+
+function encodeRestFieldValue(val: unknown): RestFieldValue {
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') return { integerValue: String(Math.trunc(Number.isFinite(val) ? val : 0)) };
+  return { stringValue: String(val ?? '') };
+}
+
+function buildRestFields(obj: Record<string, unknown>): Record<string, RestFieldValue> {
+  const fields: Record<string, RestFieldValue> = {};
+  for (const [key, val] of Object.entries(obj)) {
+    if (val === undefined) continue;
+    fields[key] = encodeRestFieldValue(val);
+  }
+  return fields;
+}
+
+function getRelayDocResourceName(workspaceId: string): string {
+  return `projects/${FIREBASE_PROJECT_ID}/databases/${FIREBASE_DATABASE_ID}/documents/workspaces/${workspaceId}/botRelay/${RELAY_DOC_ID}`;
+}
+
+function getFirestoreRestDocUrl(workspaceId: string): string {
+  return `https://firestore.googleapis.com/v1/${getRelayDocResourceName(workspaceId)}`;
+}
+
+function getFirestoreRestCommitUrl(): string {
+  return `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents:commit`;
+}
+
+async function getActiveIdToken(): Promise<string> {
+  const user = auth.currentUser;
+  if (!user) throw new Error('Cloud Login required.');
+  return user.getIdToken();
+}
+
+async function restGetRelayDoc(workspaceId: string): Promise<WorkspaceBotRelayState | null> {
+  const token = await getActiveIdToken();
+  const res = await fetch(getFirestoreRestDocUrl(workspaceId), {
+    method: 'GET',
+    cache: 'no-store',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    const lower = text.toLowerCase();
+    if (res.status === 429 || lower.includes('resource_exhausted') || lower.includes('quota')) {
+      await pauseCloudWritesOnQuotaAsync();
+      throw new Error('Cloud daily quota reached.');
+    }
+    if (res.status === 403 || lower.includes('permission')) {
+      handleFirestoreError(new Error(text || `HTTP ${res.status}`), OperationType.GET, `workspaces/${workspaceId}/botRelay/${RELAY_DOC_ID}`);
+    }
+    throw new Error(`Cloud Relay read failed (HTTP ${res.status}).`);
+  }
+  const json = (await res.json()) as { fields?: Record<string, RestFieldValue> };
+  return parseRelayDoc(workspaceId, decodeRestFields(json.fields));
+}
+
+async function restCommitRelayCreate(
+  workspaceId: string,
+  allFields: Record<string, unknown>
+): Promise<boolean> {
+  const token = await getActiveIdToken();
+  const docName = getRelayDocResourceName(workspaceId);
+  const res = await fetch(getFirestoreRestCommitUrl(), {
+    method: 'POST',
+    cache: 'no-store',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      writes: [
+        {
+          currentDocument: { exists: false },
+          update: {
+            name: docName,
+            fields: buildRestFields(allFields),
+          },
+          updateTransforms: [
+            { fieldPath: 'createdAt', setToServerValue: 'REQUEST_TIME' },
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+        },
+      ],
+    }),
+  });
+  if (res.status === 409 || res.status === 400) {
+    const text = await res.text().catch(() => '');
+    if (text.toLowerCase().includes('already exists') || text.toLowerCase().includes('failed_precondition')) {
+      return false;
+    }
+    throw new Error(text || `Relay create failed (HTTP ${res.status}).`);
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    const lower = text.toLowerCase();
+    if (res.status === 429 || lower.includes('resource_exhausted') || lower.includes('quota')) {
+      await pauseCloudWritesOnQuotaAsync();
+      throw new Error('Cloud daily write quota pause active hai.');
+    }
+    if (res.status === 403 || lower.includes('permission')) {
+      handleFirestoreError(
+        new Error(text || `HTTP ${res.status}`),
+        OperationType.CREATE,
+        `workspaces/${workspaceId}/botRelay/${RELAY_DOC_ID}`
+      );
+    }
+    throw new Error(`Cloud Relay create failed (HTTP ${res.status}).`);
+  }
+  return true;
+}
+
+async function restCommitRelayPatch(
+  workspaceId: string,
+  patchFields: Record<string, unknown>
+): Promise<boolean> {
+  const token = await getActiveIdToken();
+  const docName = getRelayDocResourceName(workspaceId);
+  const fieldPaths = Object.keys(patchFields);
+  const res = await fetch(getFirestoreRestCommitUrl(), {
+    method: 'POST',
+    cache: 'no-store',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      writes: [
+        {
+          currentDocument: { exists: true },
+          update: {
+            name: docName,
+            fields: buildRestFields(patchFields),
+          },
+          updateMask: { fieldPaths },
+          updateTransforms: [
+            { fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' },
+          ],
+        },
+      ],
+    }),
+  });
+  if (res.status === 404 || res.status === 400) {
+    const text = await res.text().catch(() => '');
+    const lower = text.toLowerCase();
+    if (lower.includes('no entity to update') || lower.includes('not_found') || lower.includes('failed_precondition')) {
+      return false;
+    }
+    throw new Error(text || `Relay update failed (HTTP ${res.status}).`);
+  }
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    const lower = text.toLowerCase();
+    if (res.status === 429 || lower.includes('resource_exhausted') || lower.includes('quota')) {
+      await pauseCloudWritesOnQuotaAsync();
+      throw new Error('Cloud daily write quota pause active hai.');
+    }
+    if (res.status === 403 || lower.includes('permission')) {
+      handleFirestoreError(
+        new Error(text || `HTTP ${res.status}`),
+        OperationType.UPDATE,
+        `workspaces/${workspaceId}/botRelay/${RELAY_DOC_ID}`
+      );
+    }
+    throw new Error(`Cloud Relay update failed (HTTP ${res.status}).`);
+  }
+  return true;
+}
+
+// ---------- Public Relay API ----------
+
 export function subscribeToBotRemoteRelay(
   workspaceId: string,
   onState: (state: WorkspaceBotRelayState | null) => void,
@@ -230,6 +427,10 @@ export function subscribeToBotRemoteRelay(
       if (isQuotaExceededFirestoreError(err)) {
         void pauseCloudWritesOnQuotaAsync();
       }
+      if (isFirestoreInternalAssertionError(err)) {
+        // SDK watch stream hit internal assertion; REST fallback handles live updates cleanly
+        return;
+      }
       const msg = err instanceof Error ? err.message : String(err);
       if (msg.toLowerCase().includes('permission')) {
         try {
@@ -248,24 +449,7 @@ export async function fetchBotRemoteRelayOnce(
   workspaceId: string
 ): Promise<WorkspaceBotRelayState | null> {
   if (!workspaceId) return null;
-  const path = `workspaces/${workspaceId}/botRelay/${RELAY_DOC_ID}`;
-  const ref = doc(db, 'workspaces', workspaceId, 'botRelay', RELAY_DOC_ID);
-  try {
-    await resumeFirestoreNetwork(true);
-    const snap = await withFirestoreRetry(() => getDocFromServer(ref), 2, true);
-    if (!snap.exists()) return null;
-    return parseRelayDoc(workspaceId, snap.data() as Record<string, unknown>);
-  } catch (err) {
-    if (isQuotaExceededFirestoreError(err)) {
-      await pauseCloudWritesOnQuotaAsync();
-      return null;
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.toLowerCase().includes('permission')) {
-      handleFirestoreError(err, OperationType.GET, path);
-    }
-    throw err;
-  }
+  return restGetRelayDoc(workspaceId);
 }
 
 export async function sendRemoteBotCommand(params: {
@@ -283,79 +467,96 @@ export async function sendRemoteBotCommand(params: {
   if (isCloudWritePaused()) {
     throw new Error('Cloud daily write quota pause active hai.');
   }
-  await resumeFirestoreNetwork(true);
-  const path = `workspaces/${workspaceId}/botRelay/${RELAY_DOC_ID}`;
-  const ref = doc(db, 'workspaces', workspaceId, 'botRelay', RELAY_DOC_ID);
   const nowMs = Date.now();
   const cmdId = clampStr(`cmd_${nowMs}_${Math.random().toString(36).slice(2, 6)}`, 64);
 
-  return withFirestoreRetry(async () => {
-    try {
-      let existingSnap = currentRelay;
-      if (!existingSnap) {
-        const docSnap = await getDocFromServer(ref);
-        existingSnap = docSnap.exists()
-          ? parseRelayDoc(workspaceId, docSnap.data() as Record<string, unknown>)
-          : null;
-      }
+  let existingSnap = currentRelay;
+  if (!existingSnap) {
+    existingSnap = await restGetRelayDoc(workspaceId);
+  }
 
-      if (!existingSnap) {
-        const nextSeq = 1;
-        const base = buildEmptyRelayState(workspaceId, uid);
-        await setDoc(ref, {
-          relayId: 'vl01n',
-          workspaceId: clampStr(workspaceId, 128),
-          commandSeq: nextSeq,
-          commandId: cmdId,
-          commandAction: clampAction(action),
-          commandArg: clampStr(arg, 80),
-          commandByUid: clampStr(uid, 128),
-          commandByName: clampStr(userName || 'Mobile', 80),
-          commandAtMs: clampInt(nowMs, 0, 9_999_999_999_999),
-          ackCommandSeq: base.ackCommandSeq,
-          ackNote: '',
-          pcDeviceLabel: base.pcDeviceLabel,
-          pcOnlineAtMs: base.pcOnlineAtMs,
-          sapTabOpen: base.sapTabOpen,
-          botRunning: base.botRunning,
-          botPhase: base.botPhase,
-          vehicleNo: base.vehicleNo,
-          demandId: base.demandId,
-          salesOrder: base.salesOrder,
-          partyName: base.partyName,
-          orderProgress: base.orderProgress,
-          truckProgress: base.truckProgress,
-          obdCount: base.obdCount,
-          lastObdNo: base.lastObdNo,
-          tallySummary: base.tallySummary,
-          statusMsg: base.statusMsg,
-          updatedBy: clampStr(uid, 128),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        return nextSeq;
-      }
+  if (!existingSnap) {
+    const nextSeq = 1;
+    const base = buildEmptyRelayState(workspaceId, uid);
+    const created = await restCommitRelayCreate(workspaceId, {
+      relayId: 'vl01n',
+      workspaceId: clampStr(workspaceId, 128),
+      commandSeq: nextSeq,
+      commandId: cmdId,
+      commandAction: clampAction(action),
+      commandArg: clampStr(arg, 80),
+      commandByUid: clampStr(uid, 128),
+      commandByName: clampStr(userName || 'Mobile', 80),
+      commandAtMs: clampInt(nowMs, 0, 9_999_999_999_999),
+      ackCommandSeq: base.ackCommandSeq,
+      ackNote: '',
+      pcDeviceLabel: base.pcDeviceLabel,
+      pcOnlineAtMs: base.pcOnlineAtMs,
+      sapTabOpen: base.sapTabOpen,
+      botRunning: base.botRunning,
+      botPhase: base.botPhase,
+      vehicleNo: base.vehicleNo,
+      demandId: base.demandId,
+      salesOrder: base.salesOrder,
+      partyName: base.partyName,
+      orderProgress: base.orderProgress,
+      truckProgress: base.truckProgress,
+      obdCount: base.obdCount,
+      lastObdNo: base.lastObdNo,
+      tallySummary: base.tallySummary,
+      statusMsg: base.statusMsg,
+      updatedBy: clampStr(uid, 128),
+    });
+    if (created) return nextSeq;
+    // Raced with another create — re-read latest seq and patch cleanly
+    existingSnap = await restGetRelayDoc(workspaceId);
+  }
 
-      const nextSeq = clampInt(existingSnap.commandSeq + 1, 1, 10_000_000);
-      await updateDoc(ref, {
-        commandSeq: nextSeq,
-        commandId: cmdId,
-        commandAction: clampAction(action),
-        commandArg: clampStr(arg, 80),
-        commandByUid: clampStr(uid, 128),
-        commandByName: clampStr(userName || 'Mobile', 80),
-        commandAtMs: clampInt(nowMs, 0, 9_999_999_999_999),
-        updatedBy: clampStr(uid, 128),
-        updatedAt: serverTimestamp(),
-      });
-      return nextSeq;
-    } catch (err) {
-      if (isQuotaExceededFirestoreError(err)) {
-        await pauseCloudWritesOnQuotaAsync();
-      }
-      handleFirestoreError(err, OperationType.WRITE, path);
-    }
+  const nextSeq = clampInt((existingSnap?.commandSeq || 0) + 1, 1, 10_000_000);
+  const patched = await restCommitRelayPatch(workspaceId, {
+    commandSeq: nextSeq,
+    commandId: cmdId,
+    commandAction: clampAction(action),
+    commandArg: clampStr(arg, 80),
+    commandByUid: clampStr(uid, 128),
+    commandByName: clampStr(userName || 'Mobile', 80),
+    commandAtMs: clampInt(nowMs, 0, 9_999_999_999_999),
+    updatedBy: clampStr(uid, 128),
   });
+  if (!patched) {
+    // Document was deleted between read and patch; recreate cleanly
+    const base = buildEmptyRelayState(workspaceId, uid);
+    await restCommitRelayCreate(workspaceId, {
+      relayId: 'vl01n',
+      workspaceId: clampStr(workspaceId, 128),
+      commandSeq: nextSeq,
+      commandId: cmdId,
+      commandAction: clampAction(action),
+      commandArg: clampStr(arg, 80),
+      commandByUid: clampStr(uid, 128),
+      commandByName: clampStr(userName || 'Mobile', 80),
+      commandAtMs: clampInt(nowMs, 0, 9_999_999_999_999),
+      ackCommandSeq: base.ackCommandSeq,
+      ackNote: '',
+      pcDeviceLabel: base.pcDeviceLabel,
+      pcOnlineAtMs: base.pcOnlineAtMs,
+      sapTabOpen: base.sapTabOpen,
+      botRunning: base.botRunning,
+      botPhase: base.botPhase,
+      vehicleNo: base.vehicleNo,
+      demandId: base.demandId,
+      salesOrder: base.salesOrder,
+      partyName: base.partyName,
+      orderProgress: base.orderProgress,
+      truckProgress: base.truckProgress,
+      obdCount: base.obdCount,
+      lastObdNo: base.lastObdNo,
+      tallySummary: base.tallySummary,
+      statusMsg: base.statusMsg,
+      updatedBy: clampStr(uid, 128),
+    });
+  }
+  return nextSeq;
 }
 
 export function formatVl01nStatusForRelay(st: Vl01nBotLiveStatus | null): {
@@ -431,8 +632,6 @@ export async function publishPcBotRelayStatus(params: {
   const { workspaceId, uid, vl01nStatus, currentRelay, ackCommandSeq, ackNote } = params;
   if (!workspaceId || !uid || isCloudWritePaused()) return;
 
-  const path = `workspaces/${workspaceId}/botRelay/${RELAY_DOC_ID}`;
-  const ref = doc(db, 'workspaces', workspaceId, 'botRelay', RELAY_DOC_ID);
   const nowMs = Date.now();
   const formatted = formatVl01nStatusForRelay(vl01nStatus);
   const pcLabel = detectLocalPcDeviceLabel();
@@ -440,15 +639,12 @@ export async function publishPcBotRelayStatus(params: {
   try {
     let existingSnap = currentRelay;
     if (!existingSnap) {
-      const docSnap = await getDocFromServer(ref);
-      existingSnap = docSnap.exists()
-        ? parseRelayDoc(workspaceId, docSnap.data() as Record<string, unknown>)
-        : null;
+      existingSnap = await restGetRelayDoc(workspaceId);
     }
 
     if (!existingSnap) {
       const base = buildEmptyRelayState(workspaceId, uid);
-      await setDoc(ref, {
+      const created = await restCommitRelayCreate(workspaceId, {
         relayId: 'vl01n',
         workspaceId: clampStr(workspaceId, 128),
         commandSeq: base.commandSeq,
@@ -464,10 +660,9 @@ export async function publishPcBotRelayStatus(params: {
         pcOnlineAtMs: clampInt(nowMs, 0, 9_999_999_999_999),
         ...formatted,
         updatedBy: clampStr(uid, 128),
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
       });
-      return;
+      if (created) return;
+      existingSnap = await restGetRelayDoc(workspaceId);
     }
 
     const patch: Record<string, unknown> = {
@@ -475,23 +670,17 @@ export async function publishPcBotRelayStatus(params: {
       pcOnlineAtMs: clampInt(nowMs, 0, 9_999_999_999_999),
       ...formatted,
       updatedBy: clampStr(uid, 128),
-      updatedAt: serverTimestamp(),
     };
-    if (typeof ackCommandSeq === 'number' && ackCommandSeq >= existingSnap.ackCommandSeq) {
+    if (typeof ackCommandSeq === 'number' && ackCommandSeq >= (existingSnap?.ackCommandSeq || 0)) {
       patch.ackCommandSeq = clampInt(ackCommandSeq, 0, 10_000_000);
       if (ackNote !== undefined) {
         patch.ackNote = clampStr(ackNote, 160);
       }
     }
-    await updateDoc(ref, patch);
+    await restCommitRelayPatch(workspaceId, patch);
   } catch (err) {
     if (isQuotaExceededFirestoreError(err)) {
       await pauseCloudWritesOnQuotaAsync();
-      return;
-    }
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.toLowerCase().includes('permission')) {
-      handleFirestoreError(err, OperationType.WRITE, path);
     }
   }
 }

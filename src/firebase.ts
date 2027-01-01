@@ -57,26 +57,16 @@ function clearLegacyFirestoreIndexedDb(): void {
 
 clearLegacyFirestoreIndexedDb();
 
-function isAndroidApkWebView(): boolean {
-  if (typeof window === 'undefined') return false;
-  if ((window as unknown as { GaadiAndroidBridge?: unknown }).GaadiAndroidBridge) return true;
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
-  return /Android/i.test(ua) && window.location.hostname === 'localhost';
-}
-
 function createResilientFirestore() {
   if (typeof window === 'undefined') {
     return getFirestore(app, firebaseConfig.firestoreDatabaseId);
   }
-  const useForceLongPolling = isAndroidApkWebView();
   try {
     return initializeFirestore(
       app,
       {
         localCache: memoryLocalCache(),
-        ...(useForceLongPolling
-          ? { experimentalForceLongPolling: true }
-          : { experimentalAutoDetectLongPolling: true }),
+        experimentalAutoDetectLongPolling: true,
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -100,12 +90,18 @@ export function hasActiveFirestoreQuotaPause(): boolean {
 
 export const db = createResilientFirestore();
 
+let firestoreNetworkPaused = false;
+
 export async function haltFirestoreWriteBackoff(): Promise<void> {
+  if (firestoreNetworkPaused) return;
+  firestoreNetworkPaused = true;
   await disableNetwork(db).catch(() => {});
 }
 
 export async function resumeFirestoreNetwork(force = false): Promise<void> {
+  if (!firestoreNetworkPaused) return;
   if (!force && hasActiveFirestoreQuotaPause()) return;
+  firestoreNetworkPaused = false;
   await enableNetwork(db).catch(() => {});
 }
 export const auth = getAuth(app);
@@ -195,6 +191,15 @@ export function isTransientOfflineFirestoreError(error: unknown): boolean {
   );
 }
 
+export function isFirestoreInternalAssertionError(error: unknown): boolean {
+  const msg = (error instanceof Error ? error.message : String(error || '')).toLowerCase();
+  return (
+    msg.includes('internal assertion failed') ||
+    msg.includes('unexpected state (id: b815)') ||
+    msg.includes('unexpected state (id: ca9)')
+  );
+}
+
 export async function withFirestoreRetry<T>(
   fn: () => Promise<T>,
   maxRetries = 2,
@@ -209,6 +214,9 @@ export async function withFirestoreRetry<T>(
       return await fn();
     } catch (err) {
       lastError = err;
+      if (isFirestoreInternalAssertionError(err)) {
+        throw err;
+      }
       if (isQuotaExceededFirestoreError(err)) {
         throw err;
       }
@@ -219,7 +227,7 @@ export async function withFirestoreRetry<T>(
         throw err;
       }
       if (attempt < maxRetries) {
-        await enableNetwork(db).catch(() => {});
+        await resumeFirestoreNetwork(true);
         await new Promise((resolve) => setTimeout(resolve, 1100 * (attempt + 1)));
       }
     }
