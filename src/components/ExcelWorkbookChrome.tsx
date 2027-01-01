@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  ArrowLeft,
   BarChart3,
   BookOpen,
+  Bot,
   Calculator,
   CheckCircle2,
   ChevronDown,
@@ -252,6 +254,11 @@ interface ExcelTopRibbonProps {
   customResizedColCount?: number;
   defaultBoxMaxHeightPx?: number;
   onChangeDefaultBoxMaxHeightPx?: (px: number) => void;
+  canGoBack?: boolean;
+  onGoBack?: () => void;
+  onOpenRemoteBot?: () => void;
+  remoteBotRunning?: boolean;
+  remotePcOnline?: boolean;
 }
 
 const RIBBON_TABS: Array<{ id: ExcelRibbonTabId; label: string }> = [
@@ -360,6 +367,11 @@ export const ExcelTopRibbon: React.FC<ExcelTopRibbonProps> = ({
   customResizedColCount = 0,
   defaultBoxMaxHeightPx = 0,
   onChangeDefaultBoxMaxHeightPx,
+  canGoBack = false,
+  onGoBack,
+  onOpenRemoteBot,
+  remoteBotRunning = false,
+  remotePcOnline = false,
 }) => {
   const formulaDisplay = focusedCell.value
     ? `${focusedCell.label ? `[${focusedCell.label}] ` : ''}${focusedCell.value}`
@@ -413,6 +425,17 @@ export const ExcelTopRibbon: React.FC<ExcelTopRibbonProps> = ({
       {/* Row 1: Classic Excel Forest Green Title Bar + Quick Access Toolbar */}
       <div className="bg-[#217346] text-white px-2.5 lg:px-3.5 py-1 flex flex-wrap items-center justify-between gap-2 min-h-[36px]">
         <div className="flex items-center gap-1.5 min-w-0">
+          {canGoBack && onGoBack && (
+            <button
+              type="button"
+              onClick={onGoBack}
+              title="Wapas pichhli screen par jayein"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-[2px] bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back</span>
+            </button>
+          )}
           <div className="inline-flex items-center gap-1.5 pr-2 border-r border-white/25 shrink-0">
             <FileSpreadsheet className="w-4 h-4 text-white shrink-0" />
             <span className="font-bold text-xs tracking-tight whitespace-nowrap">
@@ -522,6 +545,24 @@ export const ExcelTopRibbon: React.FC<ExcelTopRibbonProps> = ({
               </span>
             )}
           </button>
+
+          {onOpenRemoteBot && (
+            <button
+              type="button"
+              onClick={onOpenRemoteBot}
+              title="Phone ↔ PC Remote SAP Bot Control"
+              className={`inline-flex items-center gap-1 px-2 py-1 rounded-[2px] font-bold text-[11.5px] whitespace-nowrap transition-colors ${
+                remoteBotRunning
+                  ? 'bg-emerald-500 text-white hover:bg-emerald-400'
+                  : remotePcOnline
+                  ? 'bg-emerald-100 text-emerald-950 hover:bg-white'
+                  : 'bg-indigo-600 text-white hover:bg-indigo-500'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span>Bot</span>
+            </button>
+          )}
 
           {onSwitchToSapMode && (
             <button
@@ -858,6 +899,15 @@ export const ExcelTopRibbon: React.FC<ExcelTopRibbonProps> = ({
 
           {ribbonTab === 'sap' && (
             <>
+              {onOpenRemoteBot && (
+                <RibbonBtn
+                  onClick={onOpenRemoteBot}
+                  icon={Bot}
+                  label="Remote SAP Bot"
+                  tone={remoteBotRunning || remotePcOnline ? 'green' : 'purple'}
+                  active={remoteBotRunning}
+                />
+              )}
               <RibbonBtn onClick={onOpenMultiSapDrop} icon={Layers} label="Multi-Drop SAP" tone="blue" />
               <RibbonBtn onClick={() => onSelectTab('vl06o_reco')} icon={FileSpreadsheet} label="VL06O Reco Tab" active={activeTab === 'vl06o_reco'} tone="green" />
               {lastSapRecoSnapshot && (

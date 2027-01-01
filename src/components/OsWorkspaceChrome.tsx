@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   AppWindow,
   Archive,
+  ArrowLeft,
   BarChart3,
   Battery,
   BatteryCharging,
@@ -10,6 +11,7 @@ import {
   Bell,
   BellOff,
   BookOpen,
+  Bot,
   Calculator,
   CheckCircle2,
   ChevronDown,
@@ -460,6 +462,11 @@ export interface OsTopMenuBarProps {
   shiftNotesCount?: number;
   onOpenShiftNotes?: () => void;
   onCopyShiftBrief?: () => void;
+  canGoBack?: boolean;
+  onGoBack?: () => void;
+  onOpenRemoteBot?: () => void;
+  remoteBotRunning?: boolean;
+  remotePcOnline?: boolean;
 }
 
 type OsMenuKey = 'file' | 'dispatch' | 'tools' | 'view';
@@ -572,6 +579,11 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
   shiftNotesCount = 0,
   onOpenShiftNotes,
   onCopyShiftBrief,
+  canGoBack = false,
+  onGoBack,
+  onOpenRemoteBot,
+  remoteBotRunning = false,
+  remotePcOnline = false,
 }) => {
   const [openMenu, setOpenMenu] = useState<OsMenuKey | null>(null);
   const [controlCenterOpen, setControlCenterOpen] = useState(false);
@@ -698,6 +710,21 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
             {isColorOs ? 'ColorOS' : isWindowsOs ? 'Win 11' : appBrandTitle}
           </span>
         </button>
+
+        {canGoBack && onGoBack && (
+          <button
+            type="button"
+            onClick={onGoBack}
+            title="Wapas pichhli screen par jayein"
+            aria-label="Go Back"
+            className={`inline-flex items-center gap-0.5 px-1.5 sm:px-2 py-1 ${
+              isColorOs ? 'rounded-full' : 'rounded'
+            } text-[11px] font-bold whitespace-nowrap shrink-0 transition-colors ${menuHover}`}
+          >
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
+            <span className="hidden xs:inline sm:inline">Back</span>
+          </button>
+        )}
 
         {isAppleOs && (
           <span className="hidden xl:inline font-medium truncate max-w-[130px] px-1 opacity-70">
@@ -1061,6 +1088,22 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
                   </button>
                 ))}
               </div>
+              {onOpenRemoteBot && (
+                <button
+                  type="button"
+                  onClick={() => runMenuAction(onOpenRemoteBot)}
+                  className={`w-full px-3 py-1.5 flex items-center justify-between gap-2 font-bold ${
+                    remoteBotRunning ? 'text-emerald-600' : 'text-indigo-500'
+                  } ${itemHoverClass}`}
+                >
+                  <span className="flex items-center gap-2">
+                    <Bot className="w-3.5 h-3.5" /> Remote SAP Bot (Phone ↔ PC)
+                  </span>
+                  <span className="font-mono-num text-[10px] opacity-80">
+                    {remoteBotRunning ? 'RUN' : remotePcOnline ? 'PC ON' : 'OPEN'}
+                  </span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => runMenuAction(onOpenDailyAudit)}
@@ -1499,6 +1542,33 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
           <Plus className="w-3 h-3" />
           <span className="hidden xl:inline">Quick</span>
         </button>
+
+        {onOpenRemoteBot && (
+          <button
+            type="button"
+            onClick={onOpenRemoteBot}
+            title="Phone ↔ PC Remote SAP Bot Control"
+            className={`relative inline-flex items-center gap-1 px-2 py-0.5 ${
+              isColorOs
+                ? 'rounded-full'
+                : isAppleOs
+                ? 'rounded-md'
+                : 'rounded-[4px]'
+            } ${
+              remoteBotRunning
+                ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
+                : remotePcOnline
+                ? 'bg-emerald-500/90 hover:bg-emerald-600 text-white'
+                : 'bg-indigo-600 hover:bg-indigo-500 text-white'
+            } text-[11px] font-bold whitespace-nowrap transition-colors shadow-xs`}
+          >
+            <Bot className="w-3.5 h-3.5 shrink-0" />
+            <span>Bot</span>
+            {remoteBotRunning && (
+              <span className="w-1.5 h-1.5 rounded-full bg-white animate-ping" />
+            )}
+          </button>
+        )}
 
         {!isWindowsOs && (
           <button
@@ -2490,6 +2560,8 @@ export const OsTopMenuBar: React.FC<OsTopMenuBarProps> = ({
           onOpenThemeModal={onOpenThemeModal}
           onOpenOsSettings={onOpenOsSettings}
           onOpenPowerMenu={onOpenPowerMenu}
+          onOpenRemoteBot={onOpenRemoteBot}
+          remoteBotRunning={remoteBotRunning}
           onSwitchToSapMode={onSwitchToSapMode}
           onSwitchToExcelMode={onSwitchToExcelMode}
           onExitOsMode={onExitOsMode}
@@ -2523,6 +2595,8 @@ interface OsStartLauncherProps {
   onOpenThemeModal: () => void;
   onOpenOsSettings: () => void;
   onOpenPowerMenu: () => void;
+  onOpenRemoteBot?: () => void;
+  remoteBotRunning?: boolean;
   onSwitchToSapMode: () => void;
   onSwitchToExcelMode: () => void;
   onExitOsMode: () => void;
@@ -2552,6 +2626,8 @@ const OsStartLauncher: React.FC<OsStartLauncherProps> = ({
   onOpenThemeModal,
   onOpenOsSettings,
   onOpenPowerMenu,
+  onOpenRemoteBot,
+  remoteBotRunning = false,
   onSwitchToSapMode,
   onSwitchToExcelMode,
   onExitOsMode,
@@ -2802,6 +2878,9 @@ const OsStartLauncher: React.FC<OsStartLauncherProps> = ({
           </div>
           <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[11px]">
             {[
+              ...(onOpenRemoteBot
+                ? [{ label: remoteBotRunning ? 'Bot Running' : 'Remote Bot', icon: Bot, run: onOpenRemoteBot }]
+                : []),
               { label: 'Quick Popup', icon: Layers, run: onOpenQuickPopup },
               { label: 'Import Excel', icon: Upload, run: onImportPending },
               { label: 'Multi-Drop', icon: Package, run: onOpenMultiSapDrop },
@@ -2965,6 +3044,11 @@ export interface OsDesktopCanvasFrameProps {
   shiftNotesCount?: number;
   onCopyShiftBrief?: () => void;
   onOpenOsSettings?: () => void;
+  canGoBack?: boolean;
+  onGoBack?: () => void;
+  onOpenRemoteBot?: () => void;
+  remoteBotRunning?: boolean;
+  remotePcOnline?: boolean;
   companionPendingRows?: Array<{
     id: string;
     partyName: string;
@@ -3037,6 +3121,11 @@ export const OsDesktopCanvasFrame: React.FC<OsDesktopCanvasFrameProps> = ({
   shiftNotesCount = 0,
   onCopyShiftBrief,
   onOpenOsSettings,
+  canGoBack = false,
+  onGoBack,
+  onOpenRemoteBot,
+  remoteBotRunning = false,
+  remotePcOnline = false,
   companionPendingRows = [],
   children,
 }) => {
@@ -3093,6 +3182,17 @@ export const OsDesktopCanvasFrame: React.FC<OsDesktopCanvasFrameProps> = ({
 
   if (desktopMinimized && isColorOs) {
     const mobileApps = [
+      ...(onOpenRemoteBot
+        ? [
+            {
+              label: 'Remote Bot',
+              color: remoteBotRunning ? '#059669' : '#4f46e5',
+              badge: remoteBotRunning ? 'ON' : remotePcOnline ? 'PC' : '',
+              icon: Bot,
+              run: onOpenRemoteBot,
+            },
+          ]
+        : []),
       {
         label: 'Quick Input',
         color: '#ef5a42',
@@ -3156,6 +3256,9 @@ export const OsDesktopCanvasFrame: React.FC<OsDesktopCanvasFrameProps> = ({
 
     const sheetFolderApps = navItems.slice(0, 8);
     const opsFolderApps = [
+      ...(onOpenRemoteBot
+        ? [{ label: 'Remote Bot', color: '#4f46e5', icon: Bot, run: onOpenRemoteBot }]
+        : []),
       { label: 'Daily Audit', color: '#10b981', icon: ShieldCheck, run: onOpenDailyAudit },
       { label: 'VL01N Queue', color: '#0ea5e9', icon: Zap, run: onQuickSendAndCopyQueue },
       { label: 'Gate QR', color: '#6366f1', icon: QrCode, run: onOpenQrScanner },
@@ -4055,6 +4158,44 @@ export const OsDesktopCanvasFrame: React.FC<OsDesktopCanvasFrameProps> = ({
               : 'bg-[#121620]/95 border-slate-800 text-slate-100'
           }`}
         >
+          {canGoBack && onGoBack && (
+            <button
+              type="button"
+              onClick={onGoBack}
+              title="Wapas pichhli screen par jayein"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 ${
+                isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+              } text-[11px] font-bold border whitespace-nowrap shrink-0 transition-colors ${
+                isLightShell
+                  ? 'bg-slate-100 border-slate-300 text-slate-800 hover:bg-slate-200'
+                  : 'bg-slate-800 border-slate-600 text-white hover:bg-slate-700'
+              }`}
+            >
+              <ArrowLeft className="w-3 h-3" />
+              <span>Back</span>
+            </button>
+          )}
+
+          {onOpenRemoteBot && (
+            <button
+              type="button"
+              onClick={onOpenRemoteBot}
+              title="Phone ↔ PC Remote SAP Bot Control"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 ${
+                isColorOs ? 'rounded-full' : isWindowsOs ? 'rounded-[4px]' : 'rounded-md'
+              } text-[11px] font-bold border whitespace-nowrap shrink-0 transition-colors ${
+                remoteBotRunning
+                  ? 'bg-emerald-600 hover:bg-emerald-700 text-white border-emerald-700'
+                  : remotePcOnline
+                  ? 'bg-emerald-50 hover:bg-emerald-100 text-emerald-950 border-emerald-400'
+                  : 'bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-700'
+              }`}
+            >
+              <Bot className="w-3 h-3" />
+              <span>{remoteBotRunning ? 'Bot Running' : 'Remote Bot'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onToggleFlexToolbar}
@@ -4659,6 +4800,9 @@ export const OsDesktopCanvasFrame: React.FC<OsDesktopCanvasFrameProps> = ({
             >
               {[
                 { label: 'Quick', icon: Plus, color: '#00a884', run: onOpenQuickPopup },
+                ...(onOpenRemoteBot
+                  ? [{ label: 'Bot', icon: Bot, color: remoteBotRunning ? '#059669' : '#4f46e5', run: onOpenRemoteBot }]
+                  : []),
                 { label: 'Queue', icon: Zap, color: '#0ea5e9', run: onQuickSendAndCopyQueue },
                 { label: 'QR', icon: QrCode, color: '#6366f1', run: onOpenQrScanner },
                 { label: 'Audit', icon: ShieldCheck, color: '#10b981', run: onOpenDailyAudit },
@@ -4747,6 +4891,11 @@ export interface OsBottomDockProps {
   onSwitchToSapMode: () => void;
   onSwitchToExcelMode: () => void;
   onExitOsMode: () => void;
+  canGoBack?: boolean;
+  onGoBack?: () => void;
+  onOpenRemoteBot?: () => void;
+  remoteBotRunning?: boolean;
+  remotePcOnline?: boolean;
 }
 
 export const OsBottomDock: React.FC<OsBottomDockProps> = ({
@@ -4772,6 +4921,11 @@ export const OsBottomDock: React.FC<OsBottomDockProps> = ({
   onSwitchToSapMode,
   onSwitchToExcelMode,
   onExitOsMode,
+  canGoBack = false,
+  onGoBack,
+  onOpenRemoteBot,
+  remoteBotRunning = false,
+  remotePcOnline = false,
 }) => {
   const nowClock = useOsSystemClock(true);
   const battery = useOsSystemBattery(true);
@@ -4918,6 +5072,37 @@ export const OsBottomDock: React.FC<OsBottomDockProps> = ({
               })}
 
               <div className="w-px h-6 bg-current/15 mx-1 shrink-0" />
+
+              {canGoBack && onGoBack && (
+                <button
+                  type="button"
+                  onClick={onGoBack}
+                  title="Wapas pichhli screen par jayein"
+                  className="gd-os-dock-item w-9 h-9 rounded-[4px] flex items-center justify-center hover:bg-current/10 shrink-0"
+                >
+                  <ArrowLeft className="w-4 h-4" />
+                </button>
+              )}
+
+              {onOpenRemoteBot && (
+                <button
+                  type="button"
+                  onClick={onOpenRemoteBot}
+                  title="Remote SAP Bot (Phone ↔ PC)"
+                  className="gd-os-dock-item relative w-9 h-9 rounded-[4px] flex items-center justify-center hover:bg-current/10 shrink-0"
+                >
+                  <OsNativeAppIcon
+                    edition="windows_os"
+                    color={remoteBotRunning ? '#059669' : '#4f46e5'}
+                    sizeClass="w-6 h-6"
+                  >
+                    <Bot className="w-3.5 h-3.5" />
+                  </OsNativeAppIcon>
+                  {remoteBotRunning && (
+                    <span className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -5127,6 +5312,48 @@ export const OsBottomDock: React.FC<OsBottomDockProps> = ({
         <div className="w-px h-7 bg-current/18 mx-0.5 shrink-0" />
 
         {/* Utility Dock Shortcuts */}
+        {canGoBack && onGoBack && (
+          <button
+            type="button"
+            onClick={onGoBack}
+            title="Wapas pichhli screen par jayein"
+            className="gd-os-dock-item flex items-center justify-center shrink-0"
+          >
+            <OsNativeAppIcon edition={osEdition} color="#334155" sizeClass={isAppleOs ? 'w-9 h-9' : 'w-8 h-8'}>
+              <ArrowLeft className="w-4 h-4" />
+            </OsNativeAppIcon>
+          </button>
+        )}
+
+        {onOpenRemoteBot && (
+          <button
+            type="button"
+            onClick={onOpenRemoteBot}
+            title="Phone ↔ PC Remote SAP Bot Control"
+            className={`gd-os-dock-item relative flex items-center justify-center shrink-0 ${
+              isColorOs
+                ? 'px-2 py-0.5 rounded-full gap-1 bg-indigo-600/90 text-white shadow-sm'
+                : ''
+            }`}
+          >
+            <OsNativeAppIcon
+              edition={osEdition}
+              color={remoteBotRunning ? '#059669' : '#4f46e5'}
+              sizeClass={isAppleOs ? 'w-9 h-9' : 'w-7 h-7'}
+            >
+              <Bot className="w-4 h-4" />
+            </OsNativeAppIcon>
+            {isColorOs && <span className="text-[11px] font-bold pr-1">Bot</span>}
+            {(remoteBotRunning || remotePcOnline) && (
+              <span
+                className={`absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border border-white ${
+                  remoteBotRunning ? 'bg-emerald-400 animate-ping' : 'bg-emerald-400'
+                }`}
+              />
+            )}
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onOpenQuickPopup}

@@ -1,6 +1,6 @@
 import {
   doc,
-  getDoc,
+  getDocFromServer,
   onSnapshot,
   serverTimestamp,
   setDoc,
@@ -13,6 +13,7 @@ import {
   handleFirestoreError,
   isQuotaExceededFirestoreError,
   OperationType,
+  resumeFirestoreNetwork,
   withFirestoreRetry,
 } from '../firebase';
 import { isCloudWritePaused, pauseCloudWritesOnQuotaAsync } from './cloudSync';
@@ -243,6 +244,30 @@ export function subscribeToBotRemoteRelay(
   );
 }
 
+export async function fetchBotRemoteRelayOnce(
+  workspaceId: string
+): Promise<WorkspaceBotRelayState | null> {
+  if (!workspaceId) return null;
+  const path = `workspaces/${workspaceId}/botRelay/${RELAY_DOC_ID}`;
+  const ref = doc(db, 'workspaces', workspaceId, 'botRelay', RELAY_DOC_ID);
+  try {
+    await resumeFirestoreNetwork(true);
+    const snap = await withFirestoreRetry(() => getDocFromServer(ref), 2, true);
+    if (!snap.exists()) return null;
+    return parseRelayDoc(workspaceId, snap.data() as Record<string, unknown>);
+  } catch (err) {
+    if (isQuotaExceededFirestoreError(err)) {
+      await pauseCloudWritesOnQuotaAsync();
+      return null;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('permission')) {
+      handleFirestoreError(err, OperationType.GET, path);
+    }
+    throw err;
+  }
+}
+
 export async function sendRemoteBotCommand(params: {
   workspaceId: string;
   uid: string;
@@ -258,6 +283,7 @@ export async function sendRemoteBotCommand(params: {
   if (isCloudWritePaused()) {
     throw new Error('Cloud daily write quota pause active hai.');
   }
+  await resumeFirestoreNetwork(true);
   const path = `workspaces/${workspaceId}/botRelay/${RELAY_DOC_ID}`;
   const ref = doc(db, 'workspaces', workspaceId, 'botRelay', RELAY_DOC_ID);
   const nowMs = Date.now();
@@ -267,7 +293,7 @@ export async function sendRemoteBotCommand(params: {
     try {
       let existingSnap = currentRelay;
       if (!existingSnap) {
-        const docSnap = await getDoc(ref);
+        const docSnap = await getDocFromServer(ref);
         existingSnap = docSnap.exists()
           ? parseRelayDoc(workspaceId, docSnap.data() as Record<string, unknown>)
           : null;
@@ -414,7 +440,7 @@ export async function publishPcBotRelayStatus(params: {
   try {
     let existingSnap = currentRelay;
     if (!existingSnap) {
-      const docSnap = await getDoc(ref);
+      const docSnap = await getDocFromServer(ref);
       existingSnap = docSnap.exists()
         ? parseRelayDoc(workspaceId, docSnap.data() as Record<string, unknown>)
         : null;

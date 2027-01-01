@@ -32,6 +32,10 @@ interface RemoteBotControlModalProps {
   cloudWorkspace: CloudWorkspaceInfo | null;
   onOpenCloudSetup: () => void;
   relayState: WorkspaceBotRelayState | null;
+  relayError?: string | null;
+  authEmail?: string | null;
+  authEmailVerified?: boolean;
+  onRefreshRelay?: () => Promise<void>;
   pcReceiverEnabled: boolean;
   onTogglePcReceiver: (next: boolean) => void;
   localVl01nStatus: Vl01nBotLiveStatus | null;
@@ -63,6 +67,10 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
   cloudWorkspace,
   onOpenCloudSetup,
   relayState,
+  relayError,
+  authEmail,
+  authEmailVerified,
+  onRefreshRelay,
   pcReceiverEnabled,
   onTogglePcReceiver,
   localVl01nStatus,
@@ -77,13 +85,17 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
 }) => {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [showGuide, setShowGuide] = useState<boolean>(() => !isCloudConnected);
+  const [refreshingRelay, setRefreshingRelay] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setNowMs(Date.now());
+    if (isCloudConnected && onRefreshRelay) {
+      void onRefreshRelay();
+    }
     const id = window.setInterval(() => setNowMs(Date.now()), 5000);
     return () => window.clearInterval(id);
-  }, [open]);
+  }, [open, isCloudConnected, onRefreshRelay]);
 
   if (!open) return null;
 
@@ -206,34 +218,80 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
                 </div>
               </div>
 
-              {isCloudConnected ? (
-                <button
-                  type="button"
-                  disabled={sendingCmd}
-                  onClick={() => void onSendRemoteCommand('PING_PC')}
-                  className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 shrink-0 disabled:opacity-50"
-                >
-                  {pcOnlineRecent ? (
-                    <Wifi className="w-3.5 h-3.5 text-emerald-600" />
-                  ) : (
-                    <WifiOff className="w-3.5 h-3.5 text-amber-600" />
-                  )}
-                  <span>Ping PC</span>
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenCloudSetup();
-                  }}
-                  className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold shrink-0"
-                >
-                  <Cloud className="w-3.5 h-3.5" />
-                  <span>Connect Cloud</span>
-                </button>
-              )}
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isCloudConnected && onRefreshRelay && (
+                  <button
+                    type="button"
+                    disabled={refreshingRelay || sendingCmd}
+                    onClick={() => {
+                      setRefreshingRelay(true);
+                      void onRefreshRelay().finally(() => setRefreshingRelay(false));
+                    }}
+                    title="Server se latest PC status refresh karein"
+                    aria-label="Refresh PC status"
+                    className="min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 disabled:opacity-50"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${refreshingRelay ? 'animate-spin' : ''}`} />
+                  </button>
+                )}
+                {isCloudConnected ? (
+                  <button
+                    type="button"
+                    disabled={sendingCmd}
+                    onClick={() => void onSendRemoteCommand('PING_PC')}
+                    className="min-h-[36px] inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-semibold text-slate-800 shrink-0 disabled:opacity-50"
+                  >
+                    {pcOnlineRecent ? (
+                      <Wifi className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <WifiOff className="w-3.5 h-3.5 text-amber-600" />
+                    )}
+                    <span>{sendingCmd ? 'Pinging...' : 'Ping PC'}</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenCloudSetup();
+                    }}
+                    className="min-h-[38px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white text-xs font-bold shrink-0"
+                  >
+                    <Cloud className="w-3.5 h-3.5" />
+                    <span>Connect Cloud</span>
+                  </button>
+                )}
+              </div>
             </div>
+
+            {(relayError || (!isCloudConnected && authEmail) || (isCloudConnected && !pcOnlineRecent)) && (
+              <div
+                className={`rounded-lg px-2.5 py-1.5 text-[11px] border ${
+                  relayError
+                    ? 'bg-rose-50 border-rose-200 text-rose-800'
+                    : 'bg-amber-50 border-amber-200 text-amber-950'
+                }`}
+              >
+                {relayError ? (
+                  <span>
+                    <strong>Cloud Relay Notice:</strong> {relayError}
+                  </span>
+                ) : !isCloudConnected && authEmail ? (
+                  <span>
+                    Signed in as <strong>{authEmail}</strong>
+                    {authEmailVerified === false
+                      ? ' — Email verification pending hai! Inbox me verification link click karein.'
+                      : ' — Workspace connect/join karne ke liye upar Connect Cloud dabayein.'}
+                  </span>
+                ) : (
+                  <span>
+                    <strong>Check:</strong> Office PC par <strong>{authEmail || 'same account'}</strong> aur Join Code{' '}
+                    <strong>{cloudWorkspace?.joinCode || '-'}</strong> ke saath GaadiDispatch open ho aur{' '}
+                    <strong>PC Receiver ON</strong> ho, phir <strong>Ping PC</strong> dabayein.
+                  </span>
+                )}
+              </div>
+            )}
 
             {!isMobileRuntime && isCloudConnected && (
               <div className="pt-2 border-t border-slate-100 flex items-center justify-between gap-2">

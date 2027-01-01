@@ -57,16 +57,26 @@ function clearLegacyFirestoreIndexedDb(): void {
 
 clearLegacyFirestoreIndexedDb();
 
+function isAndroidApkWebView(): boolean {
+  if (typeof window === 'undefined') return false;
+  if ((window as unknown as { GaadiAndroidBridge?: unknown }).GaadiAndroidBridge) return true;
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent || '' : '';
+  return /Android/i.test(ua) && window.location.hostname === 'localhost';
+}
+
 function createResilientFirestore() {
   if (typeof window === 'undefined') {
     return getFirestore(app, firebaseConfig.firestoreDatabaseId);
   }
+  const useForceLongPolling = isAndroidApkWebView();
   try {
     return initializeFirestore(
       app,
       {
         localCache: memoryLocalCache(),
-        experimentalAutoDetectLongPolling: true,
+        ...(useForceLongPolling
+          ? { experimentalForceLongPolling: true }
+          : { experimentalAutoDetectLongPolling: true }),
       },
       firebaseConfig.firestoreDatabaseId
     );
@@ -89,10 +99,6 @@ export function hasActiveFirestoreQuotaPause(): boolean {
 }
 
 export const db = createResilientFirestore();
-
-if (typeof window !== 'undefined' && hasActiveFirestoreQuotaPause()) {
-  void disableNetwork(db).catch(() => {});
-}
 
 export async function haltFirestoreWriteBackoff(): Promise<void> {
   await disableNetwork(db).catch(() => {});
@@ -191,11 +197,12 @@ export function isTransientOfflineFirestoreError(error: unknown): boolean {
 
 export async function withFirestoreRetry<T>(
   fn: () => Promise<T>,
-  maxRetries = 2
+  maxRetries = 2,
+  allowDuringQuotaPause = false
 ): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    if (hasActiveFirestoreQuotaPause()) {
+    if (!allowDuringQuotaPause && hasActiveFirestoreQuotaPause()) {
       throw new CloudQuotaExceededError();
     }
     try {
@@ -212,9 +219,7 @@ export async function withFirestoreRetry<T>(
         throw err;
       }
       if (attempt < maxRetries) {
-        if (!hasActiveFirestoreQuotaPause()) {
-          await enableNetwork(db).catch(() => {});
-        }
+        await enableNetwork(db).catch(() => {});
         await new Promise((resolve) => setTimeout(resolve, 1100 * (attempt + 1)));
       }
     }

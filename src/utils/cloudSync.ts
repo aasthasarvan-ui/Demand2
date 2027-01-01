@@ -879,7 +879,7 @@ export async function bootstrapUserWorkspace(
         updatedAtIso:
           profileChanged ? new Date().toISOString() : mapped.updatedAtIso,
       };
-    });
+    }, 2, true);
     activeWorkspaceId = existingProfile?.activeWorkspaceId || '';
   } catch (err) {
     if (err instanceof Error && err.message.includes('disabled by Admin')) {
@@ -1610,7 +1610,9 @@ export async function pullWorkspaceStateFromCloud(
   workspaceId: string
 ): Promise<PullWorkspaceResult> {
   const wsSnap = await withFirestoreRetry(() =>
-    getDocFromServer(doc(db, 'workspaces', workspaceId))
+    getDocFromServer(doc(db, 'workspaces', workspaceId)),
+    2,
+    true
   );
   if (!wsSnap.exists()) {
     throw new Error('Cloud workspace not found or access removed.');
@@ -1630,7 +1632,9 @@ export async function pullWorkspaceStateFromCloud(
   const fetchShardJson = async (shardId: string): Promise<string | null> => {
     try {
       const snap = await withFirestoreRetry(() =>
-        getDocFromServer(doc(db, 'workspaces', workspaceId, 'shards', shardId))
+        getDocFromServer(doc(db, 'workspaces', workspaceId, 'shards', shardId)),
+        2,
+        true
       );
       const cacheKey = `${workspaceId}:${shardId}`;
       if (!snap.exists()) {
@@ -1816,7 +1820,8 @@ export async function fetchGlobalAuthPolicy(): Promise<boolean | null> {
   try {
     const snap = await withFirestoreRetry(
       () => getDoc(doc(db, 'appSettings', 'authPolicy')),
-      1
+      1,
+      true
     );
     if (!snap.exists()) return null;
     const data = snap.data();

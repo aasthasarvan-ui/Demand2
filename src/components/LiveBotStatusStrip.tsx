@@ -380,12 +380,12 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
                   ? 'bg-emerald-700 text-white border-emerald-700'
                   : remotePcOnline
                   ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
-                  : 'bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100'
+                  : 'bg-indigo-600 text-white border-indigo-700 hover:bg-indigo-700'
               }`}
               title="Phone ↔ PC Remote SAP Bot Control"
             >
-              <Radio className="w-2.5 h-2.5" />
-              Remote
+              <Bot className="w-3 h-3" />
+              <span>{isAndroidRuntime ? 'Bot Remote' : 'Remote Bot'}</span>
             </button>
           )}
           {onToggleInAppHud && (
@@ -689,12 +689,12 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
                     ? 'bg-emerald-700 text-white border-emerald-700'
                     : remotePcOnline
                     ? 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100'
-                    : 'bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100'
+                    : 'bg-indigo-600 text-white border-indigo-700 hover:bg-indigo-700'
                 }`}
                 title="Phone se PC SAP Bot chalane ya PC Remote Receiver status dekhne ke liye kholein"
               >
-                <Radio className="w-3 h-3" />
-                <span>{isAndroidRuntime ? 'PC Remote' : 'Phone Remote'}</span>
+                <Bot className="w-3 h-3" />
+                <span>{isAndroidRuntime ? 'Bot Remote' : 'Remote Bot'}</span>
               </button>
             )}
             <button

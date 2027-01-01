@@ -2,8 +2,10 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Archive,
+  ArrowLeft,
   BarChart3,
   BookOpen,
+  Bot,
   Calculator,
   CheckCircle2,
   ChevronDown,
@@ -271,6 +273,11 @@ export interface SapTopShellBarProps {
   defaultBoxMaxHeightPx?: number;
   onChangeDefaultBoxMaxHeightPx?: (px: number) => void;
   onNotifyInvalidTCode?: (code: string) => void;
+  canGoBack?: boolean;
+  onGoBack?: () => void;
+  onOpenRemoteBot?: () => void;
+  remoteBotRunning?: boolean;
+  remotePcOnline?: boolean;
 }
 
 const SAP_FLOORPLAN_TABS: Array<{ id: SapFloorplanTabId; label: string }> = [
@@ -378,6 +385,11 @@ export const SapTopShellBar: React.FC<SapTopShellBarProps> = ({
   defaultBoxMaxHeightPx = 0,
   onChangeDefaultBoxMaxHeightPx,
   onNotifyInvalidTCode,
+  canGoBack = false,
+  onGoBack,
+  onOpenRemoteBot,
+  remoteBotRunning = false,
+  remotePcOnline = false,
 }) => {
   const [tcodeQuery, setTcodeQuery] = useState('');
   const [tcodeOpen, setTcodeOpen] = useState(false);
@@ -521,6 +533,17 @@ export const SapTopShellBar: React.FC<SapTopShellBarProps> = ({
       {/* Row 1: SAP S/4HANA Fiori Morning Horizon Shell Bar */}
       <div className="bg-[#1d2d3e] text-white px-2.5 lg:px-4 py-1.5 flex flex-wrap items-center justify-between gap-2 min-h-[42px]">
         <div className="flex items-center gap-2 min-w-0">
+          {canGoBack && onGoBack && (
+            <button
+              type="button"
+              onClick={onGoBack}
+              title="Wapas pichhli screen par jayein"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-white/15 hover:bg-white/25 text-white text-[11px] font-bold whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back</span>
+            </button>
+          )}
           <div className="inline-flex items-center gap-2 pr-2.5 border-r border-white/20 shrink-0">
             <span className="px-1.5 py-0.5 bg-[#0070f2] text-white font-bold text-[10.5px] tracking-wide rounded">
               SAP
@@ -725,6 +748,24 @@ export const SapTopShellBar: React.FC<SapTopShellBarProps> = ({
             )}
           </button>
 
+          {onOpenRemoteBot && (
+            <button
+              type="button"
+              onClick={onOpenRemoteBot}
+              title="Phone ↔ PC Remote SAP Bot Control"
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-bold text-[11.5px] whitespace-nowrap transition-colors ${
+                remoteBotRunning
+                  ? 'bg-emerald-600 text-white hover:bg-emerald-500'
+                  : remotePcOnline
+                  ? 'bg-emerald-100 text-emerald-950 hover:bg-white'
+                  : 'bg-indigo-600 text-white hover:bg-indigo-500'
+              }`}
+            >
+              <Bot className="w-3.5 h-3.5" />
+              <span>Bot</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onSwitchToExcelMode}
@@ -917,6 +958,15 @@ export const SapTopShellBar: React.FC<SapTopShellBarProps> = ({
 
           {floorplanTab === 'billing' && (
             <>
+              {onOpenRemoteBot && (
+                <FioriBtn
+                  onClick={onOpenRemoteBot}
+                  icon={Bot}
+                  label="Remote SAP Bot"
+                  tone={remoteBotRunning || remotePcOnline ? 'success' : 'primary'}
+                  active={remoteBotRunning}
+                />
+              )}
               <FioriBtn onClick={() => onSelectTab('sap_punch')} icon={ClipboardList} label="VL10B · OBD Worklist" active={activeTab === 'sap_punch'} tone="primary" />
               <FioriBtn onClick={() => onSelectTab('vl06o_reco')} icon={FileSpreadsheet} label="VL06O · Billing Reco" active={activeTab === 'vl06o_reco'} tone="success" />
               <FioriBtn onClick={onOpenBulkObd} icon={CheckCircle2} label="Bulk OBD Mark [Alt+⇧+B]" tone="primary" />

@@ -411,6 +411,7 @@ import { InAppBotHudWidget, InAppHudTab } from './components/InAppBotHudWidget';
 import { RemoteBotControlModal } from './components/RemoteBotControlModal';
 import {
   BotRemoteAction,
+  fetchBotRemoteRelayOnce,
   formatVl01nStatusForRelay,
   loadPcRemoteReceiverEnabled,
   publishPcBotRelayStatus,
@@ -2788,6 +2789,7 @@ export function App() {
   );
   const [showRemoteBotModal, setShowRemoteBotModal] = useState(false);
   const [remoteRelayState, setRemoteRelayState] = useState<WorkspaceBotRelayState | null>(null);
+  const [remoteRelayError, setRemoteRelayError] = useState<string | null>(null);
   const [remoteCmdSending, setRemoteCmdSending] = useState(false);
   const [pcReceiverEnabled, setPcReceiverEnabled] = useState<boolean>(() =>
     !isPhoneClient && loadPcRemoteReceiverEnabled()
@@ -4697,6 +4699,28 @@ export function App() {
     return finalPayload.trucks.length;
   }, []);
 
+  const pushFreshQueueRef = useRef(pushFreshQueueToVl01nExtension);
+  pushFreshQueueRef.current = pushFreshQueueToVl01nExtension;
+  const handleRunVl01nBotRef = useRef(handleRunVl01nBot);
+  handleRunVl01nBotRef.current = handleRunVl01nBot;
+  const handleStopVl01nBotRef = useRef(handleStopVl01nBot);
+  handleStopVl01nBotRef.current = handleStopVl01nBot;
+  const relayPushToastRef = useRef(pushToast);
+  relayPushToastRef.current = pushToast;
+
+  const handleRefreshRelay = useCallback(async () => {
+    const wsId = cloudWorkspace?.workspaceId;
+    if (!firebaseUser || !wsId) return;
+    try {
+      const latest = await fetchBotRemoteRelayOnce(wsId);
+      setRemoteRelayState(latest);
+      setRemoteRelayError(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unable to reach Cloud Relay.';
+      setRemoteRelayError(msg);
+    }
+  }, [firebaseUser, cloudWorkspace?.workspaceId]);
+
   const handleTogglePcReceiver = useCallback(
     (next: boolean) => {
       if (isPhoneClient) return;
@@ -4722,36 +4746,123 @@ export function App() {
         pushToast('warning', 'Cloud Connect Karein', 'Remote control ke liye Cloud Workspace link karein.');
         return;
       }
+      const wsId = cloudWorkspace.workspaceId;
+      const pingStartMs = Date.now();
       setRemoteCmdSending(true);
       try {
-        await sendRemoteBotCommand({
-          workspaceId: cloudWorkspace.workspaceId,
+        await resumeFirestoreNetwork(true);
+
+        // Flush unpushed phone changes before telling PC to sync/run VL01N
+        if (
+          (action === 'SYNC_QUEUE' || action === 'RUN_AUTO') &&
+          cloudReadyRef.current &&
+          !isCloudWritePaused()
+        ) {
+          const digest = computeSyncDigest(
+            cleanedRef.current,
+            archiveRef.current,
+            colorCounterRef.current,
+            bagWeightRef.current,
+            demandMetaRef.current,
+            fgStockRef.current,
+            opsConfigRef.current
+          );
+          if (digest !== lastCloudDigestRef.current) {
+            try {
+              const counts = await pushWorkspaceStateToCloud(
+                firebaseUser,
+                wsId,
+                {
+                  cleanedData: cleanedRef.current,
+                  archive: archiveRef.current,
+                  demandMeta: demandMetaRef.current,
+                  fgStock: fgStockRef.current,
+                  opsConfig: opsConfigRef.current,
+                  colorCounter: colorCounterRef.current,
+                  defaultBagWeightKg: bagWeightRef.current,
+                },
+                shardCountsRef.current.pending,
+                shardCountsRef.current.archive,
+                { includePendingShards: true, includeActivityLog: false }
+              );
+              shardCountsRef.current = {
+                pending: counts.pendingShardCount,
+                archive: counts.archiveShardCount,
+              };
+              if (!counts.skippedDueToQuota) {
+                lastCloudDigestRef.current = digest;
+                lastPushedPendingDigestRef.current = computePendingOrdersDigest(cleanedRef.current);
+                lastPendingSyncPushAtRef.current = Date.now();
+              }
+            } catch {
+              // Proceed with remote command even if pending flush hits quota/offline
+            }
+          }
+        }
+
+        const sentSeq = await sendRemoteBotCommand({
+          workspaceId: wsId,
           uid: firebaseUser.uid,
           userName: firebaseUser.displayName || firebaseUser.email || 'Mobile',
           action,
           arg,
           currentRelay: remoteRelayStateRef.current,
         });
-        if (action !== 'PING_PC') {
+        setRemoteRelayError(null);
+
+        if (action === 'PING_PC') {
+          let ackedState: WorkspaceBotRelayState | null = null;
+          for (const waitMs of [1200, 1400, 1700]) {
+            await new Promise((r) => window.setTimeout(r, waitMs));
+            try {
+              const fresh = await fetchBotRemoteRelayOnce(wsId);
+              if (fresh) {
+                setRemoteRelayState(fresh);
+                if (
+                  fresh.ackCommandSeq >= sentSeq ||
+                  (fresh.pcOnlineAtMs > 0 && fresh.pcOnlineAtMs >= pingStartMs - 2000)
+                ) {
+                  ackedState = fresh;
+                  break;
+                }
+              }
+            } catch {
+              // Retry on next poll
+            }
+          }
+          if (ackedState) {
+            pushToast(
+              'success',
+              'Office PC Connected!',
+              `${ackedState.pcDeviceLabel || 'Office PC'} active · ${ackedState.ackNote || 'Ready'}`
+            );
+          } else {
+            pushToast(
+              'warning',
+              'PC Response Nahi Aaya',
+              `Check karein Office PC par same Email (${firebaseUser.email || ''}) + Join Code (${cloudWorkspace.joinCode}) open ho aur PC Receiver ON ho.`
+            );
+          }
+        } else {
           pushToast('info', 'Remote Command Sent', `Office PC ko "${action}" bhej diya gaya hai.`);
         }
       } catch (err) {
-        pushToast(
-          'error',
-          'Remote Command Failed',
-          err instanceof Error ? err.message : 'Cloud command bhej nahi paye.'
-        );
+        const msg = err instanceof Error ? err.message : 'Cloud command bhej nahi paye.';
+        setRemoteRelayError(msg);
+        pushToast('error', 'Remote Command Failed', msg);
       } finally {
         setRemoteCmdSending(false);
       }
     },
-    [firebaseUser, cloudWorkspace?.workspaceId, pushToast]
+    [firebaseUser, cloudWorkspace?.workspaceId, cloudWorkspace?.joinCode, computeSyncDigest, pushToast]
   );
 
   useEffect(() => {
     const wsId = cloudWorkspace?.workspaceId;
-    if (!firebaseUser || !wsId) {
+    const uid = firebaseUser?.uid;
+    if (!uid || !wsId) {
       setRemoteRelayState(null);
+      setRemoteRelayError(null);
       initialRelaySeqCapturedRef.current = false;
       lastHandledRemoteSeqRef.current = 0;
       lastPushedRelaySigRef.current = '';
@@ -4760,14 +4871,110 @@ export function App() {
     initialRelaySeqCapturedRef.current = false;
     lastHandledRemoteSeqRef.current = 0;
     lastPushedRelaySigRef.current = '';
+    setRemoteRelayError(null);
+
+    let cancelled = false;
+    void resumeFirestoreNetwork(true).then(() =>
+      fetchBotRemoteRelayOnce(wsId)
+        .then((initialSnap) => {
+          if (!cancelled && initialSnap) {
+            setRemoteRelayState(initialSnap);
+            setRemoteRelayError(null);
+          }
+        })
+        .catch(() => {})
+    );
+
+    const executeIncomingRemoteCommand = (st: WorkspaceBotRelayState) => {
+      const cmdSeq = st.commandSeq;
+      const cmdAction = st.commandAction;
+      const cmdArg = st.commandArg || '';
+      const sender = st.commandByName || 'Remote';
+      let ackNote = `${cmdAction} executed`;
+
+      if (cmdAction === 'PING_PC') {
+        window.postMessage({ source: 'GD_APP_QUEUE', action: 'REQUEST_LIVE_STATUS' }, '*');
+        ackNote = 'PC Online & SAP Extension Ready';
+      } else if (cmdAction === 'SYNC_QUEUE') {
+        const trucks = pushFreshQueueRef.current(true);
+        ackNote = trucks > 0 ? `Queue synced (${trucks} truck)` : 'No pending truck in queue';
+        relayPushToastRef.current('info', `Remote Sync (${sender})`, ackNote);
+      } else if (cmdAction === 'RUN_AUTO') {
+        const trucks = pushFreshQueueRef.current(true);
+        if (trucks > 0) {
+          window.setTimeout(() => {
+            handleRunVl01nBotRef.current(cmdArg !== 'background');
+          }, 220);
+          ackNote = `VL01N Auto-Run started (${trucks} truck)`;
+          relayPushToastRef.current('success', `Phone Triggered Bot (${sender})`, ackNote);
+        } else {
+          handleRunVl01nBotRef.current(cmdArg !== 'background');
+          ackNote = 'Auto-Run signal sent to SAP tab';
+        }
+      } else if (cmdAction === 'STOP_AUTO') {
+        handleStopVl01nBotRef.current();
+        ackNote = 'VL01N Bot Stopped by remote';
+        relayPushToastRef.current('warning', `Remote Stop (${sender})`, ackNote);
+      } else if (cmdAction === 'STEP_PREV') {
+        window.postMessage({ source: 'GD_APP_QUEUE', action: 'REMOTE_STEP_ORDER', delta: -1 }, '*');
+        ackNote = 'Stepped to previous order';
+      } else if (cmdAction === 'STEP_NEXT') {
+        window.postMessage({ source: 'GD_APP_QUEUE', action: 'REMOTE_STEP_ORDER', delta: 1 }, '*');
+        ackNote = 'Stepped to next order';
+      } else if (cmdAction === 'STEP_ACTION') {
+        window.postMessage(
+          { source: 'GD_APP_QUEUE', action: 'REMOTE_STEP_ACTION', stepAction: cmdArg || 'go' },
+          '*'
+        );
+        ackNote = `SAP step: ${cmdArg || 'go'}`;
+      } else if (cmdAction === 'SET_SPEED') {
+        window.postMessage(
+          { source: 'GD_APP_QUEUE', action: 'REMOTE_SET_SPEED', profile: cmdArg || 'normal' },
+          '*'
+        );
+        ackNote = `Bot speed: ${cmdArg || 'normal'}`;
+      } else if (cmdAction === 'OPEN_SAP_APP') {
+        window.postMessage(
+          { source: 'GD_APP_QUEUE', action: 'REMOTE_OPEN_SAP_APP', target: cmdArg || 'vl01n' },
+          '*'
+        );
+        ackNote = `Opening SAP ${cmdArg || 'vl01n'}`;
+      }
+
+      window.setTimeout(() => {
+        void publishPcBotRelayStatus({
+          workspaceId: wsId,
+          uid,
+          vl01nStatus: vl01nBotStatusRef.current,
+          currentRelay: remoteRelayStateRef.current,
+          ackCommandSeq: cmdSeq,
+          ackNote,
+        });
+      }, 280);
+    };
 
     const unsub = subscribeToBotRemoteRelay(
       wsId,
       (st) => {
         setRemoteRelayState(st);
+        setRemoteRelayError(null);
         if (!initialRelaySeqCapturedRef.current) {
           initialRelaySeqCapturedRef.current = true;
-          lastHandledRemoteSeqRef.current = st ? st.commandSeq : 0;
+          if (!st) {
+            lastHandledRemoteSeqRef.current = 0;
+            return;
+          }
+          const isUnackedFreshCommand =
+            pcReceiverEnabled &&
+            !isPhoneClient &&
+            st.commandAction &&
+            st.commandSeq > st.ackCommandSeq &&
+            st.commandAtMs > 0 &&
+            Date.now() - st.commandAtMs <= 90_000;
+          lastHandledRemoteSeqRef.current = st.commandSeq;
+          if (isUnackedFreshCommand) {
+            executeIncomingRemoteCommand(st);
+          }
           return;
         }
         if (!st || !pcReceiverEnabled || isPhoneClient) return;
@@ -4776,104 +4983,77 @@ export function App() {
         if (st.commandAtMs > 0 && Date.now() - st.commandAtMs > 180_000) {
           return;
         }
-
-        const cmdSeq = st.commandSeq;
-        const cmdAction = st.commandAction;
-        const cmdArg = st.commandArg || '';
-        const sender = st.commandByName || 'Remote';
-        let ackNote = `${cmdAction} executed`;
-
-        if (cmdAction === 'PING_PC') {
-          window.postMessage({ source: 'GD_APP_QUEUE', action: 'REQUEST_LIVE_STATUS' }, '*');
-          ackNote = 'PC Online & SAP Extension Ready';
-        } else if (cmdAction === 'SYNC_QUEUE') {
-          const trucks = pushFreshQueueToVl01nExtension(true);
-          ackNote = trucks > 0 ? `Queue synced (${trucks} truck)` : 'No pending truck in queue';
-          pushToast('info', `Remote Sync (${sender})`, ackNote);
-        } else if (cmdAction === 'RUN_AUTO') {
-          const trucks = pushFreshQueueToVl01nExtension(true);
-          if (trucks > 0) {
-            window.setTimeout(() => {
-              handleRunVl01nBot(cmdArg !== 'background');
-            }, 220);
-            ackNote = `VL01N Auto-Run started (${trucks} truck)`;
-            pushToast('success', `Phone Triggered Bot (${sender})`, ackNote);
-          } else {
-            handleRunVl01nBot(cmdArg !== 'background');
-            ackNote = 'Auto-Run signal sent to SAP tab';
-          }
-        } else if (cmdAction === 'STOP_AUTO') {
-          handleStopVl01nBot();
-          ackNote = 'VL01N Bot Stopped by remote';
-          pushToast('warning', `Remote Stop (${sender})`, ackNote);
-        } else if (cmdAction === 'STEP_PREV') {
-          window.postMessage({ source: 'GD_APP_QUEUE', action: 'REMOTE_STEP_ORDER', delta: -1 }, '*');
-          ackNote = 'Stepped to previous order';
-        } else if (cmdAction === 'STEP_NEXT') {
-          window.postMessage({ source: 'GD_APP_QUEUE', action: 'REMOTE_STEP_ORDER', delta: 1 }, '*');
-          ackNote = 'Stepped to next order';
-        } else if (cmdAction === 'STEP_ACTION') {
-          window.postMessage(
-            { source: 'GD_APP_QUEUE', action: 'REMOTE_STEP_ACTION', stepAction: cmdArg || 'go' },
-            '*'
-          );
-          ackNote = `SAP step: ${cmdArg || 'go'}`;
-        } else if (cmdAction === 'SET_SPEED') {
-          window.postMessage(
-            { source: 'GD_APP_QUEUE', action: 'REMOTE_SET_SPEED', profile: cmdArg || 'normal' },
-            '*'
-          );
-          ackNote = `Bot speed: ${cmdArg || 'normal'}`;
-        } else if (cmdAction === 'OPEN_SAP_APP') {
-          window.postMessage(
-            { source: 'GD_APP_QUEUE', action: 'REMOTE_OPEN_SAP_APP', target: cmdArg || 'vl01n' },
-            '*'
-          );
-          ackNote = `Opening SAP ${cmdArg || 'vl01n'}`;
-        }
-
-        window.setTimeout(() => {
-          void publishPcBotRelayStatus({
-            workspaceId: wsId,
-            uid: firebaseUser.uid,
-            vl01nStatus: vl01nBotStatusRef.current,
-            currentRelay: remoteRelayStateRef.current,
-            ackCommandSeq: cmdSeq,
-            ackNote,
-          });
-        }, 350);
+        executeIncomingRemoteCommand(st);
       },
-      () => {
-        // silent listener tolerance for transient offline
+      (err) => {
+        const msg = err instanceof Error ? err.message : 'Cloud Relay listener offline';
+        setRemoteRelayError(msg);
       }
     );
+
+    let heartbeatId: number | null = null;
+    const onPcVisibility = () => {
+      if (
+        document.visibilityState === 'visible' &&
+        pcReceiverEnabled &&
+        !isPhoneClient &&
+        !isCloudWritePaused()
+      ) {
+        const lastOnline = remoteRelayStateRef.current?.pcOnlineAtMs || 0;
+        if (Date.now() - lastOnline > 90_000) {
+          window.postMessage({ source: 'GD_APP_QUEUE', action: 'REQUEST_LIVE_STATUS' }, '*');
+          void publishPcBotRelayStatus({
+            workspaceId: wsId,
+            uid,
+            vl01nStatus: vl01nBotStatusRef.current,
+            currentRelay: remoteRelayStateRef.current,
+            ackNote: 'PC Connected & Ready',
+          });
+        }
+      }
+    };
 
     if (pcReceiverEnabled && !isPhoneClient) {
       window.postMessage({ source: 'GD_APP_QUEUE', action: 'REQUEST_LIVE_STATUS' }, '*');
       window.setTimeout(() => {
+        if (cancelled) return;
         if (!remoteRelayStateRef.current || Date.now() - (remoteRelayStateRef.current.pcOnlineAtMs || 0) > 60_000) {
           void publishPcBotRelayStatus({
             workspaceId: wsId,
-            uid: firebaseUser.uid,
+            uid,
             vl01nStatus: vl01nBotStatusRef.current,
             currentRelay: remoteRelayStateRef.current,
             ackNote: 'PC Connected & Ready',
           });
         }
       }, 900);
+
+      heartbeatId = window.setInterval(() => {
+        if (
+          document.visibilityState === 'visible' &&
+          !isCloudWritePaused()
+        ) {
+          const lastOnline = remoteRelayStateRef.current?.pcOnlineAtMs || 0;
+          if (Date.now() - lastOnline >= 170_000) {
+            void publishPcBotRelayStatus({
+              workspaceId: wsId,
+              uid,
+              vl01nStatus: vl01nBotStatusRef.current,
+              currentRelay: remoteRelayStateRef.current,
+            });
+          }
+        }
+      }, 180_000);
+      document.addEventListener('visibilitychange', onPcVisibility);
     }
 
-    return () => unsub();
-  }, [
-    firebaseUser,
-    cloudWorkspace?.workspaceId,
-    pcReceiverEnabled,
-    isPhoneClient,
-    pushFreshQueueToVl01nExtension,
-    handleRunVl01nBot,
-    handleStopVl01nBot,
-    pushToast,
-  ]);
+    return () => {
+      cancelled = true;
+      unsub();
+      if (heartbeatId !== null) window.clearInterval(heartbeatId);
+      document.removeEventListener('visibilitychange', onPcVisibility);
+    };
+  }, [firebaseUser?.uid, cloudWorkspace?.workspaceId, pcReceiverEnabled, isPhoneClient]);
 
   useEffect(() => {
     const wsId = cloudWorkspace?.workspaceId;
@@ -5371,6 +5551,7 @@ export function App() {
     if (!firebaseUser) return;
     setSyncBusy(true);
     try {
+      await resumeFirestoreNetwork(true);
       const joined = await joinWorkspaceByCode(firebaseUser, code);
       cloudReadyRef.current = false;
       lastCloudDigestRef.current = '';
@@ -5379,10 +5560,25 @@ export function App() {
         prev ? { ...prev, activeWorkspaceId: joined.workspaceId } : prev
       );
       setCloudWorkspace(joined);
+
+      // Immediately pull workspace data & bot relay state so re-joining or switching code on Phone APK hydrates cleanly
+      try {
+        const [pulled, relaySnap] = await Promise.all([
+          pullWorkspaceStateFromCloud(joined.workspaceId),
+          fetchBotRemoteRelayOnce(joined.workspaceId).catch(() => null),
+        ]);
+        applyCloudWorkspaceInfo(pulled.workspace, pulled.meta);
+        applyCloudWorkspaceData(pulled.data);
+        setRemoteRelayState(relaySnap);
+        setRemoteRelayError(null);
+      } catch {
+        // Live subscription will retry hydration in background
+      }
+
       pushToast(
         'success',
         'Joined Team Workspace',
-        `Connected to "${joined.name}" (${joined.joinCode}). Live dispatch data is syncing now.`
+        `Connected to "${joined.name}" (${joined.joinCode}). Live dispatch data is synced now.`
       );
     } catch (err) {
       pushToast(
@@ -18016,6 +18212,15 @@ export function App() {
             onSwitchToColorOsMode={() => activateOsEdition('color_os')}
             onSwitchToWindowsOsMode={() => activateOsEdition('windows_os')}
             onApplyLaptopComfort={handleApplyLaptopComfort}
+            canGoBack={canGoBack}
+            onGoBack={() => {
+              void handleGoBackStep();
+            }}
+            onOpenRemoteBot={() => setShowRemoteBotModal(true)}
+            remoteBotRunning={Boolean(vl01nBotStatus?.running || remoteRelayState?.botRunning)}
+            remotePcOnline={Boolean(
+              remoteRelayState && Date.now() - (remoteRelayState.pcOnlineAtMs || 0) < 300000
+            )}
           />
         ) : sapWorkspaceMode && !focusMode ? (
           <SapTopShellBar
@@ -18166,6 +18371,15 @@ export function App() {
             onNotifyInvalidTCode={(code) =>
               pushToast('info', `SAP T-Code: ${code}`, 'Valid T-Codes: ZQI01, VL01N, VL10B, VL06O, VA05N, MB52, VF04, XD03.')
             }
+            canGoBack={canGoBack}
+            onGoBack={() => {
+              void handleGoBackStep();
+            }}
+            onOpenRemoteBot={() => setShowRemoteBotModal(true)}
+            remoteBotRunning={Boolean(vl01nBotStatus?.running || remoteRelayState?.botRunning)}
+            remotePcOnline={Boolean(
+              remoteRelayState && Date.now() - (remoteRelayState.pcOnlineAtMs || 0) < 300000
+            )}
           />
         ) : osWorkspaceMode && !focusMode ? (
           <OsTopMenuBar
@@ -18319,6 +18533,15 @@ export function App() {
             shiftNotesCount={osShiftNotes.length}
             onOpenShiftNotes={() => setOsShiftNotesOpen(true)}
             onCopyShiftBrief={handleCopyOsShiftBrief}
+            canGoBack={canGoBack}
+            onGoBack={() => {
+              void handleGoBackStep();
+            }}
+            onOpenRemoteBot={() => setShowRemoteBotModal(true)}
+            remoteBotRunning={Boolean(vl01nBotStatus?.running || remoteRelayState?.botRunning)}
+            remotePcOnline={Boolean(
+              remoteRelayState && Date.now() - (remoteRelayState.pcOnlineAtMs || 0) < 300000
+            )}
           />
         ) : (
         /* Top Bar: Clean 2-tier layout prevents breadcrumb / tab overlap & horizontal clipping at all widths */
@@ -18367,10 +18590,11 @@ export function App() {
                     ? 'text-white bg-emerald-700 border-emerald-700 hover:bg-emerald-800'
                     : remoteRelayState && Date.now() - (remoteRelayState.pcOnlineAtMs || 0) < 300000
                     ? 'text-emerald-900 bg-emerald-50 border-emerald-300 hover:bg-emerald-100'
-                    : 'text-indigo-900 bg-indigo-50 border-indigo-300 hover:bg-indigo-100'
+                    : 'text-white bg-indigo-600 border-indigo-700 hover:bg-indigo-700'
                 }`}
               >
-                <Radio className="w-3.5 h-3.5" />
+                <Bot className="w-3.5 h-3.5" />
+                <span className="sm:hidden">Bot</span>
                 <span className="hidden sm:inline">
                   {isPhoneClient ? 'Remote Bot' : 'Phone Remote'}
                 </span>
@@ -21147,6 +21371,15 @@ export function App() {
                 shiftNotesCount={osShiftNotes.length}
                 onCopyShiftBrief={handleCopyOsShiftBrief}
                 onOpenOsSettings={() => setOsSettingsOpen(true)}
+                canGoBack={canGoBack}
+                onGoBack={() => {
+                  void handleGoBackStep();
+                }}
+                onOpenRemoteBot={() => setShowRemoteBotModal(true)}
+                remoteBotRunning={Boolean(vl01nBotStatus?.running || remoteRelayState?.botRunning)}
+                remotePcOnline={Boolean(
+                  remoteRelayState && Date.now() - (remoteRelayState.pcOnlineAtMs || 0) < 300000
+                )}
                 companionPendingRows={cleanedData}
               >
                 {tabBody}
@@ -21280,6 +21513,15 @@ export function App() {
             onSwitchToSapMode={toggleSapWorkspaceMode}
             onSwitchToExcelMode={toggleExcelWorkspaceMode}
             onExitOsMode={toggleOsWorkspaceMode}
+            canGoBack={canGoBack}
+            onGoBack={() => {
+              void handleGoBackStep();
+            }}
+            onOpenRemoteBot={() => setShowRemoteBotModal(true)}
+            remoteBotRunning={Boolean(vl01nBotStatus?.running || remoteRelayState?.botRunning)}
+            remotePcOnline={Boolean(
+              remoteRelayState && Date.now() - (remoteRelayState.pcOnlineAtMs || 0) < 300000
+            )}
           />
         )}
 
@@ -23119,6 +23361,10 @@ export function App() {
             setShowCloudModal(true);
           }}
           relayState={remoteRelayState}
+          relayError={remoteRelayError}
+          authEmail={firebaseUser?.email ?? null}
+          authEmailVerified={Boolean(firebaseUser?.emailVerified)}
+          onRefreshRelay={handleRefreshRelay}
           pcReceiverEnabled={pcReceiverEnabled}
           onTogglePcReceiver={handleTogglePcReceiver}
           localVl01nStatus={vl01nBotStatus}
