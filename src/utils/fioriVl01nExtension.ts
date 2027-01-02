@@ -1,4 +1,4 @@
-import { ArchiveRecord, CleanedOrderRow, DemandMatrixData } from '../types/demand';
+import { ArchiveRecord, CleanedOrderRow, DemandLogisticsMeta, DemandMatrixData } from '../types/demand';
 import {
   buildDemandMatrixFromArchiveIds,
   enrichMatrixOrderMetadata,
@@ -1222,6 +1222,211 @@ export function buildFioriVl01nQueuePayload(params: {
     : applyDc10SplitsToQueuePayload(rawPayload, {}, dc10Patterns);
 }
 
+export type Vl01nQueueScope = 'current' | 'today_and_pending' | 'today' | 'date' | 'pending_all';
+
+export interface SkippedQueueOrderInfo {
+  demandId: string;
+  vehicleNo: string;
+  dateIso: string;
+  salesOrder: string;
+  partyName: string;
+  drCode?: string;
+  totalQty: number;
+  lineCount: number;
+  reason: string;
+}
+
+export interface UnifiedVl01nQueueSummary {
+  truckCount: number;
+  totalOrders: number;
+  totalLines: number;
+  partialOrders: number;
+  unconfirmedDc10: number;
+  totalBags: number;
+}
+
+export interface UnifiedVl01nQueueState {
+  basePayload: FioriVl01nQueuePayload;
+  ledgerFiltered: ReturnType<typeof applySkuLedgerToQueuePayload>;
+  skippedInBase: SkippedQueueOrderInfo[];
+  skipFilteredPayload: FioriVl01nQueuePayload;
+  effectivePayload: FioriVl01nQueuePayload;
+  summary: UnifiedVl01nQueueSummary;
+}
+
+export function buildUnifiedVl01nQueueState(params: {
+  scope: Vl01nQueueScope;
+  targetDateIso?: string;
+  selectedDemandIds?: string[];
+  focusDemandId?: string;
+  onlySalesOrder?: string;
+  ignoreDoneSku?: boolean;
+  currentMatrix: DemandMatrixData | null;
+  archive: ArchiveRecord[];
+  cleanedData: CleanedOrderRow[];
+  materialSlocs: Record<string, string>;
+  demandMeta?: Record<string, DemandLogisticsMeta>;
+  skuLedger?: Record<string, SkuLedgerEntry> | null;
+  extraSkippedOrders?: Array<{ demandId?: string; salesOrder?: string; reason?: string }>;
+  dc10Configs?: Record<string, Dc10SplitConfig>;
+  dc10SeparateSkus?: string[];
+}): UnifiedVl01nQueueState {
+  const ignoreDoneSku = params.ignoreDoneSku !== false;
+  const focusDid =
+    params.focusDemandId ||
+    (params.currentMatrix && !params.currentMatrix.isMultiDemand
+      ? params.currentMatrix.demandId
+      : undefined);
+
+  const basePayload = buildFioriVl01nQueuePayload({
+    scope: params.scope,
+    targetDateIso: params.targetDateIso,
+    selectedDemandIds:
+      Array.isArray(params.selectedDemandIds) && params.selectedDemandIds.length > 0
+        ? params.selectedDemandIds
+        : undefined,
+    focusDemandId: focusDid,
+    currentMatrix: params.currentMatrix,
+    archive: params.archive,
+    cleanedData: params.cleanedData,
+    materialSlocs: params.materialSlocs,
+    demandMeta: params.demandMeta,
+    skipAutoDc10Split: true,
+    dc10SeparateSkus: params.dc10SeparateSkus,
+  });
+
+  const ledgerFiltered = applySkuLedgerToQueuePayload(
+    basePayload,
+    params.skuLedger || {},
+    ignoreDoneSku
+  );
+
+  // Build extra skip lookup from live extension skippedOrders if not yet in demandMeta
+  const extraSkipMap = new Map<string, string>();
+  for (const sk of params.extraSkippedOrders || []) {
+    const did = String(sk?.demandId || '').trim().toUpperCase();
+    const so = String(sk?.salesOrder || '').trim().toUpperCase();
+    if (did && so) {
+      extraSkipMap.set(`${did}::${so}`, String(sk?.reason || 'Skipped by Bot').trim());
+    }
+  }
+
+  const getSkipEntry = (
+    demandId: string,
+    salesOrder: string
+  ): { reason: string } | null => {
+    const didUp = String(demandId || '').trim().toUpperCase();
+    const soUp = String(salesOrder || '').trim().toUpperCase();
+    if (!didUp || !soUp) return null;
+    if (params.demandMeta) {
+      const metaKey = Object.keys(params.demandMeta).find(
+        (k) => k.trim().toUpperCase() === didUp
+      );
+      const skips = metaKey ? params.demandMeta[metaKey]?.botSkippedSos : undefined;
+      if (skips) {
+        const direct = skips[salesOrder] || skips[soUp];
+        if (direct) return { reason: direct.reason || 'Skipped by User' };
+        const matchedSoKey = Object.keys(skips).find(
+          (k) => k.trim().toUpperCase() === soUp
+        );
+        if (matchedSoKey && skips[matchedSoKey]) {
+          return { reason: skips[matchedSoKey].reason || 'Skipped by User' };
+        }
+      }
+    }
+    const extReason = extraSkipMap.get(`${didUp}::${soUp}`);
+    if (extReason !== undefined) {
+      return { reason: extReason || 'Skipped by Bot' };
+    }
+    return null;
+  };
+
+  const skippedInBase: SkippedQueueOrderInfo[] = [];
+  const skippedSeen = new Set<string>();
+  for (const t of ledgerFiltered.payload.trucks) {
+    for (const o of t.orders) {
+      if (o.orderPunched) continue;
+      const skipHit = getSkipEntry(t.demandId, o.salesOrder);
+      if (!skipHit) continue;
+      const uniqKey = `${t.demandId.trim().toUpperCase()}::${o.salesOrder.trim().toUpperCase()}`;
+      if (skippedSeen.has(uniqKey)) continue;
+      skippedSeen.add(uniqKey);
+      skippedInBase.push({
+        demandId: t.demandId,
+        vehicleNo: t.vehicleNo,
+        dateIso: t.dateIso || '',
+        salesOrder: o.salesOrder,
+        partyName: o.partyName,
+        drCode: o.drCode,
+        totalQty: o.totalQty,
+        lineCount: o.lines.length,
+        reason: skipHit.reason,
+      });
+    }
+  }
+
+  const wantSo = String(params.onlySalesOrder || '').trim().toUpperCase();
+  let skipFilteredPayload: FioriVl01nQueuePayload;
+  if (wantSo) {
+    const soTrucks = ledgerFiltered.payload.trucks
+      .map((t) => {
+        const kept = t.orders.filter(
+          (o) => String(o.salesOrder || '').trim().toUpperCase() === wantSo
+        );
+        return kept.length > 0 ? { ...t, orders: kept } : null;
+      })
+      .filter((t): t is NonNullable<typeof t> => Boolean(t));
+    skipFilteredPayload = { ...ledgerFiltered.payload, trucks: soTrucks };
+  } else {
+    const filteredTrucks = ledgerFiltered.payload.trucks
+      .map((t) => {
+        const keptOrders = t.orders.filter(
+          (o) => !getSkipEntry(t.demandId, o.salesOrder)
+        );
+        return keptOrders.length > 0 ? { ...t, orders: keptOrders } : null;
+      })
+      .filter((t): t is NonNullable<typeof t> => Boolean(t));
+    skipFilteredPayload = { ...ledgerFiltered.payload, trucks: filteredTrucks };
+  }
+
+  const effectivePayload = applyDc10SplitsToQueuePayload(
+    skipFilteredPayload,
+    params.dc10Configs || {},
+    params.dc10SeparateSkus
+  );
+
+  let totalOrders = 0;
+  let totalLines = 0;
+  let partialOrders = 0;
+  let unconfirmedDc10 = 0;
+  let totalBags = 0;
+  for (const t of effectivePayload.trucks) {
+    totalOrders += t.orders.length;
+    for (const o of t.orders) {
+      totalLines += o.lines.length;
+      totalBags += o.totalQty;
+      if (o.isPartialOrder) partialOrders += 1;
+      if (o.distChl === '10' && !o.splitConfirmed) unconfirmedDc10 += 1;
+    }
+  }
+
+  return {
+    basePayload,
+    ledgerFiltered,
+    skippedInBase,
+    skipFilteredPayload,
+    effectivePayload,
+    summary: {
+      truckCount: effectivePayload.trucks.length,
+      totalOrders,
+      totalLines,
+      partialOrders,
+      unconfirmedDc10,
+      totalBags: Math.round(totalBags * 100) / 100,
+    },
+  };
+}
+
 export function parseCapturedObdLines(rawText: string): Array<{
   demandId: string;
   salesOrder: string;
@@ -1285,7 +1490,8 @@ export function parseCapturedObdLines(rawText: string): Array<{
 
 export function publishVl01nQueueToExtension(
   payload: FioriVl01nQueuePayload,
-  copyToClipboard = true
+  copyToClipboard = true,
+  opts?: { preserveCursor?: boolean; replaceAll?: boolean }
 ): void {
   if (typeof window === 'undefined' || !payload || !Array.isArray(payload.trucks)) return;
   if (payload.trucks.length === 0) return;
@@ -1304,6 +1510,8 @@ export function publishVl01nQueueToExtension(
         action: 'LOAD_QUEUE',
         queue: payload,
         autoOpenSap: true,
+        preserveCursor: opts?.preserveCursor ?? false,
+        replaceAll: opts?.replaceAll !== false,
       },
       '*'
     );
@@ -1317,6 +1525,45 @@ export function publishVl01nQueueToExtension(
     } catch {
       // ignore clipboard focus errors
     }
+  }
+}
+
+export function syncLiveVl01nQueueToExtension(payload: FioriVl01nQueuePayload): void {
+  if (typeof window === 'undefined' || !payload || !Array.isArray(payload.trucks)) return;
+  const ts = Date.now();
+  if (payload.trucks.length === 0) {
+    clearVl01nQueueInExtension();
+    return;
+  }
+  try {
+    localStorage.setItem(
+      'gd_vl01n_latest_queue',
+      JSON.stringify({ ts, queue: payload })
+    );
+  } catch {
+    // ignore storage errors
+  }
+  try {
+    window.postMessage(
+      {
+        source: 'GD_APP_QUEUE',
+        action: 'LOAD_QUEUE',
+        queue: payload,
+        autoOpenSap: true,
+        preserveCursor: true,
+        replaceAll: true,
+      },
+      '*'
+    );
+  } catch {
+    // ignore postMessage errors
+  }
+  try {
+    window.dispatchEvent(
+      new CustomEvent('gd-vl01n-queue-updated', { detail: { ts, queue: payload } })
+    );
+  } catch {
+    // ignore event errors
   }
 }
 
@@ -16011,7 +16258,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
       const sig = computeQueueSig(detail.queue);
       if (sig === lastAutoPushedSig) return;
       lastAutoPushedSig = sig;
-      send({ type: 'SET_QUEUE', payload: detail.queue, autoOpenSap: true, preserveCursor: true });
+      send({ type: 'SET_QUEUE', payload: detail.queue, autoOpenSap: true, preserveCursor: true, replaceAll: true });
     } catch (e) {}
   });
 
@@ -16025,7 +16272,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
       const sig = computeQueueSig(parsed.queue);
       if (sig !== lastAutoPushedSig) {
         lastAutoPushedSig = sig;
-        send({ type: 'SET_QUEUE', payload: parsed.queue, autoOpenSap: true, preserveCursor: true });
+        send({ type: 'SET_QUEUE', payload: parsed.queue, autoOpenSap: true, preserveCursor: true, replaceAll: true });
       }
     } catch (e) {}
   }
@@ -16181,6 +16428,13 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
   trySyncLocalStorageQueueFromApp();
   syncSkuLedgerMirrorFromExt();
   syncLiveStatusFromExt();
+  if (IS_TOP && IS_SAP_PAGE) {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && !(currentState.autoRun && currentState.autoRun.running)) {
+        void tryAutoPullQueue(false);
+      }
+    });
+  }
 })();
 `;
 

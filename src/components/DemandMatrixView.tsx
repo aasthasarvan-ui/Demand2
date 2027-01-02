@@ -5,6 +5,7 @@ import {
   ArrowRightLeft,
   ArrowUp,
   BookmarkPlus,
+  Bot,
   Check,
   CheckCircle2,
   ClipboardList,
@@ -27,6 +28,7 @@ import {
   PanelTop,
   Palette,
   Pencil,
+  Play,
   Plus,
   Printer,
   QrCode,
@@ -3052,6 +3054,8 @@ interface DemandViewPageProps {
   onAutoLinkManualSos?: () => void;
   onSyncReducedVa05Impacts?: (impacts: Va05DemandImpact[]) => void;
   onOpenPasteVa05?: () => void;
+  onOpenBotQueue?: (demandId?: string) => void;
+  onRunDemandRemainingBot?: (demandId: string) => void;
 }
 
 export const DemandViewPage: React.FC<DemandViewPageProps> = React.memo(({
@@ -3146,6 +3150,8 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = React.memo(({
   onAutoLinkManualSos,
   onSyncReducedVa05Impacts,
   onOpenPasteVa05,
+  onOpenBotQueue,
+  onRunDemandRemainingBot,
 }) => {
   const [holdAssignVehDraft, setHoldAssignVehDraft] = useState('');
   const [postponeReasonDraft, setPostponeReasonDraft] = useState('Truck Pending / Evening Hold');
@@ -4382,6 +4388,28 @@ export const DemandViewPage: React.FC<DemandViewPageProps> = React.memo(({
               >
                 <ClipboardList className="w-3 h-3" />
                 <span>SAP Strip</span>
+              </button>
+            )}
+            {onOpenBotQueue && (
+              <button
+                type="button"
+                onClick={() => onOpenBotQueue(matrix.isMultiDemand ? undefined : matrix.demandId)}
+                title="Open Truck & Party Order Queue (Today + Pending) to Run or Skip individually"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-indigo-900 bg-indigo-50 border border-indigo-300 hover:bg-indigo-100 rounded whitespace-nowrap"
+              >
+                <Bot className="w-3 h-3 text-indigo-700" />
+                <span>Bot Queue</span>
+              </button>
+            )}
+            {!matrix.isMultiDemand && onRunDemandRemainingBot && (
+              <button
+                type="button"
+                onClick={() => onRunDemandRemainingBot(matrix.demandId)}
+                title="Is Demand ki sabhi Pending / Baaki parties par SAP VL01N Bot chalayein (PC ya Phone Remote)"
+                className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold text-white bg-emerald-700 border border-emerald-800 hover:bg-emerald-800 rounded whitespace-nowrap"
+              >
+                <Play className="w-3 h-3 fill-current" />
+                <span>Run Baaki Bot</span>
               </button>
             )}
             {!matrix.isMultiDemand && (

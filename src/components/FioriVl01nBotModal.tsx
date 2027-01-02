@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowRight,
@@ -21,6 +21,7 @@ import {
   RotateCcw,
   Save,
   Send,
+  SkipForward,
   SlidersHorizontal,
   Sparkles,
   Terminal,
@@ -29,7 +30,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { ArchiveRecord, CleanedOrderRow, DemandMatrixData } from '../types/demand';
+import { ArchiveRecord, CleanedOrderRow, DemandLogisticsMeta, DemandMatrixData } from '../types/demand';
 import { copyTextToClipboard } from '../utils/clipboard';
 import {
   applyDc10SplitsToQueuePayload,
@@ -38,6 +39,7 @@ import {
   buildFioriVl01nQueuePayload,
   buildForceObdBalanceGroups,
   buildSeedLedgerFromArchive,
+  buildUnifiedVl01nQueueState,
   clearVl01nDemandMemoryInExtension,
   clearVl01nQueueInExtension,
   Dc10SplitConfig,
@@ -67,6 +69,7 @@ import {
   seedVl01nLedgerInExtension,
   SKU_LEDGER_MIRROR_KEY,
   SkuLedgerEntry,
+  syncLiveVl01nQueueToExtension,
 } from '../utils/fioriVl01nExtension';
 import {
   BILL_PRINT_BOT_VERSIONS,
@@ -114,7 +117,16 @@ interface FioriVl01nBotModalProps {
   archive: ArchiveRecord[];
   cleanedData: CleanedOrderRow[];
   materialSlocs: Record<string, string>;
-  demandMeta?: Record<string, { driverMobile?: string }>;
+  demandMeta?: Record<string, DemandLogisticsMeta>;
+  externalSkuLedger?: Record<string, SkuLedgerEntry>;
+  onSkuLedgerChange?: (ledger: Record<string, SkuLedgerEntry>) => void;
+  externalReObdDemands?: Record<string, DemandBotSignalEntry>;
+  onReObdDemandsChange?: (map: Record<string, DemandBotSignalEntry>) => void;
+  externalNewOrderAlerts?: Record<string, DemandBotSignalEntry>;
+  externalDc10SeparateSkus?: string[];
+  onDc10SeparateSkusChange?: (patterns: string[]) => void;
+  onSetOrderSkip?: (demandId: string, salesOrder: string, skip: boolean, reason?: string) => void;
+  onRunTargetedOrder?: (demandId: string, salesOrder?: string) => void;
   cloudConnected?: boolean;
   syncBusy?: boolean;
   onPullCloudNow?: () => void;
@@ -139,6 +151,15 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
   cleanedData,
   materialSlocs,
   demandMeta,
+  externalSkuLedger,
+  onSkuLedgerChange,
+  externalReObdDemands,
+  onReObdDemandsChange,
+  externalNewOrderAlerts,
+  externalDc10SeparateSkus,
+  onDc10SeparateSkusChange,
+  onSetOrderSkip,
+  onRunTargetedOrder,
   cloudConnected = false,
   syncBusy = false,
   onPullCloudNow,
@@ -320,6 +341,31 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (externalSkuLedger && Object.keys(externalSkuLedger).length > 0) {
+      setSkuLedger(externalSkuLedger);
+    }
+  }, [externalSkuLedger]);
+
+  useEffect(() => {
+    if (externalReObdDemands && Object.keys(externalReObdDemands).length > 0) {
+      setReObdDemands(externalReObdDemands);
+    }
+  }, [externalReObdDemands]);
+
+  useEffect(() => {
+    if (externalNewOrderAlerts && Object.keys(externalNewOrderAlerts).length > 0) {
+      setNewOrderAlerts(externalNewOrderAlerts);
+    }
+  }, [externalNewOrderAlerts]);
+
+  useEffect(() => {
+    if (Array.isArray(externalDc10SeparateSkus) && externalDc10SeparateSkus.length > 0) {
+      const joined = externalDc10SeparateSkus.join(', ');
+      setDc10SeparateInput((prev) => (prev.trim() === joined.trim() ? prev : joined));
+    }
+  }, [externalDc10SeparateSkus]);
+
   const demandSummaries = useMemo(
     () => getTodayDemandSummaries(archive, currentMatrix),
     [archive, currentMatrix]
@@ -331,9 +377,9 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
     );
   };
 
-  const basePayload = useMemo(
+  const unifiedQueue = useMemo(
     () =>
-      buildFioriVl01nQueuePayload({
+      buildUnifiedVl01nQueueState({
         scope,
         targetDateIso: selectedDateIso,
         selectedDemandIds:
@@ -342,26 +388,58 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
             : undefined,
         focusDemandId:
           currentMatrix && !currentMatrix.isMultiDemand ? currentMatrix.demandId : undefined,
+        ignoreDoneSku,
         currentMatrix,
         archive,
         cleanedData,
         materialSlocs,
         demandMeta,
-        skipAutoDc10Split: true,
+        skuLedger,
+        dc10Configs,
         dc10SeparateSkus,
       }),
-    [scope, selectedDateIso, selectedDemandIds, currentMatrix, archive, cleanedData, materialSlocs, demandMeta, dc10SeparateSkus]
+    [
+      scope,
+      selectedDateIso,
+      selectedDemandIds,
+      ignoreDoneSku,
+      currentMatrix,
+      archive,
+      cleanedData,
+      materialSlocs,
+      demandMeta,
+      skuLedger,
+      dc10Configs,
+      dc10SeparateSkus,
+    ]
   );
 
-  const ledgerFiltered = useMemo(
-    () => applySkuLedgerToQueuePayload(basePayload, skuLedger, ignoreDoneSku),
-    [basePayload, skuLedger, ignoreDoneSku]
-  );
+  const {
+    basePayload,
+    ledgerFiltered,
+    skippedInBase,
+    skipFilteredPayload,
+    effectivePayload,
+    summary,
+  } = unifiedQueue;
 
-  const effectivePayload = useMemo(
-    () => applyDc10SplitsToQueuePayload(ledgerFiltered.payload, dc10Configs, dc10SeparateSkus),
-    [ledgerFiltered.payload, dc10Configs, dc10SeparateSkus]
-  );
+  const lastModalAutoSyncedSigRef = useRef<string>('');
+  useEffect(() => {
+    if (!open || activeBotTab !== 'vl01n' || isAndroidRuntime) return;
+    const sig = effectivePayload.trucks
+      .map((t) =>
+        `${t.demandId}:${t.orders
+          .map(
+            (o) =>
+              `${o.jobId}=${o.lines.map((l) => `${l.materialNorm}:${l.qty}`).join(',')}`
+          )
+          .join(';')}`
+      )
+      .join('|');
+    if (sig === lastModalAutoSyncedSigRef.current) return;
+    lastModalAutoSyncedSigRef.current = sig;
+    syncLiveVl01nQueueToExtension(effectivePayload);
+  }, [open, activeBotTab, isAndroidRuntime, effectivePayload]);
 
   const ledgerEntryCount = useMemo(() => Object.keys(skuLedger).length, [skuLedger]);
 
@@ -486,6 +564,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
       activeReObdIds
     );
     setSkuLedger(mergedLedger);
+    onSkuLedgerChange?.(mergedLedger);
     setIgnoreDoneSku(true);
 
     // 3. Build strictly un-punched Fresh Pending queue for selected Date (or active scope)
@@ -601,15 +680,19 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
     clearVl01nDemandMemoryInExtension(demandId);
     const dUp = String(demandId || '').trim().toUpperCase();
     if (dUp) {
-      setReObdDemands((prev) => ({
-        ...prev,
-        [dUp]: {
-          demandId,
-          type: 'REOBD_ACTIVE',
-          reason: 'Manual Re-OBD Reset',
-          ts: Date.now(),
-        },
-      }));
+      setReObdDemands((prev) => {
+        const next = {
+          ...prev,
+          [dUp]: {
+            demandId,
+            type: 'REOBD_ACTIVE' as const,
+            reason: 'Manual Re-OBD Reset',
+            ts: Date.now(),
+          },
+        };
+        onReObdDemandsChange?.(next);
+        return next;
+      });
     }
     setApplyFeedback(
       `Demand ${demandId} ka OBD memory reset ho gaya! Ab Re-OBD Ready hai.`
@@ -654,6 +737,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
       // ignore
     }
     setSkuLedger({});
+    onSkuLedgerChange?.({});
     window.dispatchEvent(new CustomEvent('gd-vl01n-sku-ledger-clear'));
     setApplyFeedback('SKU OBD balance memory reset signal bhej diya gaya (sabhi SKU fresh load honge).');
   };
@@ -760,31 +844,6 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
       };
     });
   };
-
-  const summary = useMemo(() => {
-    let totalOrders = 0;
-    let totalLines = 0;
-    let partialOrders = 0;
-    let unconfirmedDc10 = 0;
-    let totalBags = 0;
-    for (const t of effectivePayload.trucks) {
-      totalOrders += t.orders.length;
-      for (const o of t.orders) {
-        totalLines += o.lines.length;
-        totalBags += o.totalQty;
-        if (o.isPartialOrder) partialOrders += 1;
-        if (o.distChl === '10' && !o.splitConfirmed) unconfirmedDc10 += 1;
-      }
-    }
-    return {
-      truckCount: effectivePayload.trucks.length,
-      totalOrders,
-      totalLines,
-      partialOrders,
-      unconfirmedDc10,
-      totalBags: Math.round(totalBags * 100) / 100,
-    };
-  }, [effectivePayload]);
 
   const parsedCaptured = useMemo(
     () => parseCapturedObdLines(capturedRaw),
@@ -3266,6 +3325,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                 onClick={() => {
                   const reset = saveDc10SeparateSkuPatterns(DEFAULT_DC10_SEPARATE_OBD_SKUS);
                   setDc10SeparateInput(reset.join(', '));
+                  onDc10SeparateSkusChange?.(reset);
                 }}
                 className="text-[10px] font-semibold text-indigo-800 hover:underline"
               >
@@ -3279,7 +3339,8 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                 onChange={(e) => {
                   const val = e.target.value;
                   setDc10SeparateInput(val);
-                  saveDc10SeparateSkuPatterns(val);
+                  const saved = saveDc10SeparateSkuPatterns(val);
+                  onDc10SeparateSkusChange?.(saved);
                 }}
                 placeholder="FG500012, FG500001, FG500023, FG500039, FG500014N*"
                 className="flex-1 min-w-[240px] px-2.5 py-1 text-[11px] font-mono-num bg-white border border-indigo-300 rounded focus:outline-none focus:ring-2 focus:ring-indigo-600"
@@ -3344,9 +3405,9 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                       </button>
                     </div>
                     <div className="grid grid-cols-1 gap-1 pl-4">
-                      {g.orders.map((ord) => (
+                      {g.orders.map((ord, ordIdx) => (
                         <div
-                          key={`${g.demandId}_${ord.salesOrder}`}
+                          key={`${g.demandId}_${ord.salesOrder}_${ordIdx}`}
                           className="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded bg-amber-50/70 border border-amber-200 text-[10.5px]"
                         >
                           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -3396,14 +3457,16 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
               )}
             </div>
             <div className="max-h-72 overflow-y-auto divide-y divide-slate-200">
-              {ledgerFiltered.payload.trucks.length === 0 ? (
+              {skipFilteredPayload.trucks.length === 0 ? (
                 <div className="p-6 text-center text-slate-500">
                   {basePayload.trucks.length > 0 && ignoreDoneSku
-                    ? 'Is selection ke sabhi SKU ka OBD complete ho chuka hai (Ignore Done ON hai). Agar koi OBD cancel/change kiya hai to upar Demand chip par Re-OBD dabayein.'
+                    ? skippedInBase.length > 0
+                      ? 'Is queue ke remaining orders abhi Skipped marked hain — neeche se Unskip ya Retry SO kar sakte hain.'
+                      : 'Is selection ke sabhi SKU ka OBD complete ho chuka hai (Ignore Done ON hai). Agar koi OBD cancel/change kiya hai to upar Demand chip par Re-OBD dabayein.'
                     : 'Is scope me koi un-punched pending truck demand nahi hai.'}
                 </div>
               ) : (
-                ledgerFiltered.payload.trucks.map((t) => {
+                skipFilteredPayload.trucks.map((t) => {
                   const effTruck = effectivePayload.trucks.find((x) => x.demandId === t.demandId);
                   const tLedCount = getDemandLedgerCount(t.demandId);
                   const tUp = t.demandId.trim().toUpperCase();
@@ -3445,6 +3508,17 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                           >
                             Load in Bot
                           </button>
+                          {onRunTargetedOrder && (
+                            <button
+                              type="button"
+                              onClick={() => onRunTargetedOrder(t.demandId)}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-700 text-white hover:bg-emerald-800"
+                              title="Sirf is Gaadi ke non-skipped Pending orders SAP par chalayein"
+                            >
+                              <Play className="w-2.5 h-2.5 fill-current" />
+                              Run Gaadi
+                            </button>
+                          )}
                           {(tLedCount > 0 || reSig) && (
                             <button
                               type="button"
@@ -3513,6 +3587,35 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                                   <span className="text-slate-600">{o.partyName}</span>
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
+                                  {onSetOrderSkip && (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        onSetOrderSkip(
+                                          t.demandId,
+                                          o.salesOrder,
+                                          true,
+                                          'Skipped by User'
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-50 text-rose-800 border border-rose-300 hover:bg-rose-100"
+                                      title="Is order ko Skip karein (Run All me nahi chalega)"
+                                    >
+                                      <SkipForward className="w-2.5 h-2.5" />
+                                      Skip
+                                    </button>
+                                  )}
+                                  {onRunTargetedOrder && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onRunTargetedOrder(t.demandId, o.salesOrder)}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-700 text-white hover:bg-indigo-800"
+                                      title="Sirf ye ek Sales Order SAP Bot me run karein"
+                                    >
+                                      <Play className="w-2.5 h-2.5 fill-current" />
+                                      Run SO
+                                    </button>
+                                  )}
                                   {isDc10 && isConfirmed && splitPreview.length > 1 && (
                                     <span className="px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-blue-700 text-white">
                                       {splitPreview.length} OBDs Planned
@@ -3718,6 +3821,48 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
               )}
             </div>
           </div>
+
+          {skippedInBase.length > 0 && (
+            <div className="p-3 rounded-lg border border-rose-200 bg-rose-50/60 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-rose-900">
+                <span>Skipped Sales Orders ({skippedInBase.length}) — Run All me excluded</span>
+              </div>
+              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                {skippedInBase.map((sk, idx) => (
+                  <div
+                    key={`${sk.demandId}_${sk.salesOrder}_${idx}`}
+                    className="inline-flex items-center gap-1.5 px-2 py-1 rounded bg-white border border-rose-200 text-[10.5px]"
+                  >
+                    <span className="font-mono-num font-bold text-slate-900">
+                      {sk.vehicleNo || sk.demandId} · SO {sk.salesOrder}
+                    </span>
+                    <span className="text-slate-600 truncate max-w-[140px]">{sk.partyName}</span>
+                    {onSetOrderSkip && (
+                      <button
+                        type="button"
+                        onClick={() => onSetOrderSkip(sk.demandId, sk.salesOrder, false)}
+                        className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 font-semibold text-[10px]"
+                      >
+                        Unskip
+                      </button>
+                    )}
+                    {onRunTargetedOrder && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSetOrderSkip?.(sk.demandId, sk.salesOrder, false);
+                          onRunTargetedOrder(sk.demandId, sk.salesOrder);
+                        }}
+                        className="px-1.5 py-0.5 rounded bg-indigo-700 hover:bg-indigo-800 text-white font-bold text-[10px]"
+                      >
+                        Retry SO
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Step C: Paste Back Captured OBDs */}
           <div className="p-3.5 rounded-lg border border-emerald-200 bg-emerald-50/50 space-y-2">

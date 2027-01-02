@@ -294,6 +294,8 @@ export interface DemandLogisticsMeta {
   paymentDateIso?: string;
   // Permanent identity of variants that were SHORT (minus) when this demand was created
   createdShortVariants?: CreatedShortVariantSnapshot[];
+  // Sales orders skipped by VL01N SAP bot on Office PC (synced across PC & Phone)
+  botSkippedSos?: Record<string, { reason?: string; at?: string }>;
 }
 
 export interface CreatedShortVariantSnapshot {

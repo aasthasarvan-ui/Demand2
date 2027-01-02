@@ -210,12 +210,22 @@ export interface AppUserProfile {
   updatedAtIso: string;
 }
 
+export interface BotCloudSyncState {
+  skuLedger?: Record<string, Record<string, unknown>>;
+  dc10SeparateSkus?: string[];
+  reObdDemands?: Record<string, Record<string, unknown>>;
+  newOrderAlerts?: Record<string, Record<string, unknown>>;
+  ignoreDoneSku?: boolean;
+  updatedAtMs?: number;
+}
+
 export interface SyncedWorkspacePayload {
   cleanedData: CleanedOrderRow[];
   archive: ArchiveRecord[];
   demandMeta: Record<string, DemandLogisticsMeta>;
   fgStock: FgStockItem[];
   opsConfig?: WorkspaceOpsConfig;
+  botSyncState?: BotCloudSyncState;
   colorCounter: number;
   defaultBagWeightKg: number;
 }
@@ -272,6 +282,29 @@ function serializeActivityLogSafely(cfg: WorkspaceOpsConfig, maxChars = 60_000):
   let json = JSON.stringify(compact);
   if (json.length <= maxChars) return json;
   return JSON.stringify(compact.slice(0, 15));
+}
+
+function serializeBotSyncStateSafely(state: BotCloudSyncState, maxChars = 180_000): string {
+  const rawLedger = state.skuLedger && typeof state.skuLedger === 'object' ? state.skuLedger : {};
+  const entries = Object.entries(rawLedger).sort(
+    (a, b) => Number(b[1]?.updatedAt || 0) - Number(a[1]?.updatedAt || 0)
+  );
+  let trimmedLedger = Object.fromEntries(entries.slice(0, 400));
+  const buildCandidate = (ledgerObj: Record<string, unknown>) =>
+    JSON.stringify({
+      skuLedger: ledgerObj,
+      dc10SeparateSkus: Array.isArray(state.dc10SeparateSkus) ? state.dc10SeparateSkus.slice(0, 40) : undefined,
+      reObdDemands: state.reObdDemands || undefined,
+      newOrderAlerts: state.newOrderAlerts || undefined,
+      ignoreDoneSku: typeof state.ignoreDoneSku === 'boolean' ? state.ignoreDoneSku : undefined,
+      updatedAtMs: state.updatedAtMs || Date.now(),
+    });
+  let json = buildCandidate(trimmedLedger);
+  if (json.length <= maxChars) return json;
+  trimmedLedger = Object.fromEntries(entries.slice(0, 180));
+  json = buildCandidate(trimmedLedger);
+  if (json.length <= maxChars) return json;
+  return buildCandidate(Object.fromEntries(entries.slice(0, 60)));
 }
 
 function serializeBoundedJson(json: string, maxChars = 440_000): string {
@@ -611,6 +644,30 @@ export async function pushWorkspaceStateToCloud(
     }
   }
 
+  if (payload.botSyncState) {
+    const botJson = serializeBotSyncStateSafely(payload.botSyncState, 180_000);
+    const botCount = Math.min(
+      1000,
+      Object.keys(payload.botSyncState.skuLedger || {}).length +
+        Object.keys(payload.botSyncState.reObdDemands || {}).length +
+        Object.keys(payload.botSyncState.newOrderAlerts || {}).length
+    );
+    if (
+      await upsertShard(
+        workspaceId,
+        'meta_5',
+        'meta',
+        5,
+        botCount,
+        botJson,
+        user.uid,
+        forceWrite
+      )
+    ) {
+      writtenShards++;
+    }
+  }
+
   const clampedColor = Math.max(0, Math.min(10000000, Math.floor(payload.colorCounter)));
   const clampedBagWeight = Math.max(0.1, Math.min(5000, Number(payload.defaultBagWeightKg) || 50));
   const headerCacheVal = `${clampedColor}:${clampedBagWeight}:${effectivePendingCount}:${archiveShards.length}`;
@@ -656,7 +713,7 @@ export async function hardResetCloudWorkspace(
   if (isCloudWritePaused()) {
     throw new CloudQuotaExceededError();
   }
-  const shardIdsToDelete: string[] = ['meta_0', 'meta_1', 'meta_2', 'meta_3', 'meta_4'];
+  const shardIdsToDelete: string[] = ['meta_0', 'meta_1', 'meta_2', 'meta_3', 'meta_4', 'meta_5'];
   for (let i = 0; i < prevPendingShardCount; i++) shardIdsToDelete.push(`pending_${i}`);
   for (let i = 0; i < prevArchiveShardCount; i++) shardIdsToDelete.push(`archive_${i}`);
 
@@ -1178,6 +1235,7 @@ export function subscribeToCloudWorkspace(
       demandMeta?: Record<string, DemandLogisticsMeta>;
       fgStock?: FgStockItem[];
       opsConfig?: WorkspaceOpsConfig;
+      botSyncState?: BotCloudSyncState;
       initialHydrationComplete?: boolean;
     }) => void;
     onError: (err: unknown) => void;
@@ -1278,7 +1336,7 @@ export function subscribeToCloudWorkspace(
 
   const ensureShardSub = (
     shardId: string,
-    type: 'pending' | 'archive' | 'meta' | 'fg_stock' | 'ops_config' | 'branding' | 'activity',
+    type: 'pending' | 'archive' | 'meta' | 'fg_stock' | 'ops_config' | 'branding' | 'activity' | 'bot_sync',
     idx: number
   ) => {
     if (shardUnsubs.has(shardId)) return;
@@ -1313,6 +1371,8 @@ export function subscribeToCloudWorkspace(
             checkSignalHydration();
           } else if (type === 'activity') {
             activityLoaded = true;
+            checkSignalHydration();
+          } else if (type === 'bot_sync') {
             checkSignalHydration();
           }
           return;
@@ -1437,6 +1497,14 @@ export function subscribeToCloudWorkspace(
               latestActivity = parsed;
             }
             emitCombinedOpsConfig();
+          } else if (type === 'bot_sync') {
+            const parsed = rawJson ? (JSON.parse(rawJson) as BotCloudSyncState) : undefined;
+            if (parsed && typeof parsed === 'object') {
+              callbacks.onDataLoaded({
+                botSyncState: parsed,
+                initialHydrationComplete: hydrationSignaled,
+              });
+            }
           }
         } catch {
           if (type === 'pending') loadedPendingIdx.add(idx);
@@ -1468,12 +1536,13 @@ export function subscribeToCloudWorkspace(
     shardUnsubs.set(shardId, unsub);
   };
 
-  // Always subscribe to meta_0..meta_4 (demandMeta, fgStock, opsConfig, branding, activityLog)
+  // Always subscribe to meta_0..meta_5 (demandMeta, fgStock, opsConfig, branding, activityLog, botSyncState)
   ensureShardSub('meta_0', 'meta', 0);
   ensureShardSub('meta_1', 'fg_stock', 1);
   ensureShardSub('meta_2', 'ops_config', 2);
   ensureShardSub('meta_3', 'branding', 3);
   ensureShardSub('meta_4', 'activity', 4);
+  ensureShardSub('meta_5', 'bot_sync', 5);
 
   const wsUnsub = onSnapshot(
     doc(db, 'workspaces', workspaceId),
@@ -1602,6 +1671,7 @@ export interface PullWorkspaceResult {
     demandMeta: Record<string, DemandLogisticsMeta>;
     fgStock: FgStockItem[];
     opsConfig?: WorkspaceOpsConfig;
+    botSyncState?: BotCloudSyncState;
     initialHydrationComplete: boolean;
   };
 }
@@ -1658,12 +1728,13 @@ export async function pullWorkspaceStateFromCloud(
   const pendingIds = Array.from({ length: pendingCount }, (_, i) => `pending_${i}`);
   const archiveIds = Array.from({ length: archiveCount }, (_, i) => `archive_${i}`);
 
-  const [meta0, meta1, meta2, meta3, meta4, pendingRawList, archiveRawList] = await Promise.all([
+  const [meta0, meta1, meta2, meta3, meta4, meta5, pendingRawList, archiveRawList] = await Promise.all([
     fetchShardJson('meta_0'),
     fetchShardJson('meta_1'),
     fetchShardJson('meta_2'),
     fetchShardJson('meta_3'),
     fetchShardJson('meta_4'),
+    fetchShardJson('meta_5'),
     Promise.all(pendingIds.map((id) => fetchShardJson(id))),
     Promise.all(archiveIds.map((id) => fetchShardJson(id))),
   ]);
@@ -1784,6 +1855,18 @@ export async function pullWorkspaceStateFromCloud(
     }
   }
 
+  let botSyncState: BotCloudSyncState | undefined = undefined;
+  if (meta5) {
+    try {
+      const parsed = JSON.parse(meta5) as BotCloudSyncState;
+      if (parsed && typeof parsed === 'object') {
+        botSyncState = parsed;
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   return {
     workspace: {
       workspaceId,
@@ -1806,6 +1889,7 @@ export async function pullWorkspaceStateFromCloud(
       demandMeta,
       fgStock,
       ...(opsConfig ? { opsConfig } : {}),
+      ...(botSyncState ? { botSyncState } : {}),
       initialHydrationComplete: true,
     },
   };
