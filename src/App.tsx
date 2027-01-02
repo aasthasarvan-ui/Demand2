@@ -454,6 +454,7 @@ import {
   DEFAULT_DC10_SEPARATE_OBD_SKUS,
   DemandBotSignalEntry,
   loadDc10SeparateSkuPatterns,
+  mergeSkuLedgerByUpdatedAt,
   NEW_ORDER_ALERTS_MIRROR_KEY,
   publishVl01nDemandSignal,
   publishVl01nQueueToExtension,
@@ -462,6 +463,7 @@ import {
   SKU_LEDGER_MIRROR_KEY,
   SkuLedgerEntry,
   syncLiveVl01nQueueToExtension,
+  syncSkuLedgerToExtension,
   Vl01nQueueScope,
 } from './utils/fioriVl01nExtension';
 import { ThermalTicketModal } from './components/ThermalTicketModal';
@@ -2261,6 +2263,7 @@ export function App() {
   const cloudReadyRef = useRef(false);
   const lastCloudDigestRef = useRef('');
   const lastPushedCoreDigestRef = useRef('');
+  const lastPushedBotDigestRef = useRef('');
   const lastPushedPendingDigestRef = useRef('');
   const lastPendingSyncPushAtRef = useRef(0);
   const lastWorkspaceServerUpdatedMsRef = useRef(0);
@@ -3140,7 +3143,12 @@ export function App() {
         return;
       }
       if (ev.data.source === 'GD_BOT_SKU_LEDGER' && ev.data.ledger && typeof ev.data.ledger === 'object') {
-        const nextLedger = ev.data.ledger as Record<string, SkuLedgerEntry>;
+        const incomingLedger = ev.data.ledger as Record<string, SkuLedgerEntry>;
+        const isExplicitReplace = Boolean(ev.data.replace);
+        const nextLedger = isExplicitReplace
+          ? incomingLedger
+          : mergeSkuLedgerByUpdatedAt(liveBotSkuLedgerRef.current, incomingLedger).merged;
+        liveBotSkuLedgerRef.current = nextLedger;
         setLiveBotSkuLedger(nextLedger);
         try {
           localStorage.setItem(SKU_LEDGER_MIRROR_KEY, JSON.stringify(nextLedger));
@@ -3177,6 +3185,8 @@ export function App() {
         const fresh = buildLatestQueue();
         if (fresh.trucks.length > 0) {
           cacheVl01nQueueForPull(fresh);
+        } else {
+          clearVl01nQueueInExtension();
         }
         return;
       }
@@ -4710,15 +4720,28 @@ export function App() {
       let nextReObd = liveBotReObdDemandsRef.current;
       let nextAlerts = liveBotNewOrderAlertsRef.current;
       let nextDc10Skus = liveDc10SeparateSkusRef.current;
+      let localHasNewerBotLedger = false;
       if (incomingBot !== undefined) {
         if (incomingBot.skuLedger && typeof incomingBot.skuLedger === 'object') {
-          nextSkuLedger = incomingBot.skuLedger as unknown as Record<string, SkuLedgerEntry>;
+          const cloudLedger = incomingBot.skuLedger as unknown as Record<string, SkuLedgerEntry>;
+          const { merged: mergedLedger, changed: cloudAddedNewer } = mergeSkuLedgerByUpdatedAt(
+            liveBotSkuLedgerRef.current,
+            cloudLedger
+          );
+          localHasNewerBotLedger = mergeSkuLedgerByUpdatedAt(
+            cloudLedger,
+            liveBotSkuLedgerRef.current
+          ).changed;
+          nextSkuLedger = mergedLedger;
           liveBotSkuLedgerRef.current = nextSkuLedger;
           setLiveBotSkuLedger(nextSkuLedger);
           try {
             localStorage.setItem(SKU_LEDGER_MIRROR_KEY, JSON.stringify(nextSkuLedger));
           } catch {
             // ignore
+          }
+          if (cloudAddedNewer && !isPhoneClient) {
+            syncSkuLedgerToExtension(nextSkuLedger);
           }
         }
         if (incomingBot.reObdDemands && typeof incomingBot.reObdDemands === 'object') {
@@ -4751,21 +4774,33 @@ export function App() {
       const wasHydrated = cloudReadyRef.current;
       if (data.initialHydrationComplete) {
         cloudReadyRef.current = true;
-        lastCloudDigestRef.current = computeSyncDigest(
-          nextCleaned,
-          nextArchive,
-          colorCounterRef.current,
-          bagWeightRef.current,
-          nextMeta,
-          nextFg,
-          nextOps,
-          {
-            skuLedger: nextSkuLedger,
-            reObdDemands: nextReObd,
-            newOrderAlerts: nextAlerts,
-            dc10SeparateSkus: nextDc10Skus,
-          }
-        );
+        const botOnlyDigest = JSON.stringify({
+          l: Object.keys(nextSkuLedger).length,
+          t: Object.values(nextSkuLedger).reduce((mx, e) => Math.max(mx, Number(e?.updatedAt || 0)), 0),
+          r: Object.keys(nextReObd).sort(),
+          a: Object.keys(nextAlerts).sort(),
+          d: nextDc10Skus,
+        });
+        if (!localHasNewerBotLedger) {
+          lastCloudDigestRef.current = computeSyncDigest(
+            nextCleaned,
+            nextArchive,
+            colorCounterRef.current,
+            bagWeightRef.current,
+            nextMeta,
+            nextFg,
+            nextOps,
+            {
+              skuLedger: nextSkuLedger,
+              reObdDemands: nextReObd,
+              newOrderAlerts: nextAlerts,
+              dc10SeparateSkus: nextDc10Skus,
+            }
+          );
+          lastPushedBotDigestRef.current = botOnlyDigest;
+        } else {
+          lastPushedBotDigestRef.current = '';
+        }
         lastPushedPendingDigestRef.current = computePendingOrdersDigest(nextCleaned);
       }
 
@@ -4781,7 +4816,7 @@ export function App() {
         playSoundFx('cloud_sync');
       }
     },
-    [computeSyncDigest, markApplyingRemote, persistFgBaselineAt]
+    [computeSyncDigest, isPhoneClient, markApplyingRemote, persistFgBaselineAt]
   );
 
   const handlePullCloudNow = useCallback(
@@ -5687,16 +5722,27 @@ export function App() {
         dc10SeparateSkus: liveDc10SeparateSkus,
       }
     );
+    const botDigest = JSON.stringify({
+      l: Object.keys(liveBotSkuLedger).length,
+      t: Object.values(liveBotSkuLedger).reduce((mx, e) => Math.max(mx, Number(e?.updatedAt || 0)), 0),
+      r: Object.keys(liveBotReObdDemands).sort(),
+      a: Object.keys(liveBotNewOrderAlerts).sort(),
+      d: liveDc10SeparateSkus,
+    });
+    const botChanged = botDigest !== lastPushedBotDigestRef.current;
     const coreChanged = coreDigest !== lastPushedCoreDigestRef.current;
     const pendingChanged = pendingDigest !== lastPushedPendingDigestRef.current;
     const pendingInCooldown =
       !isFullLiveMode &&
       !coreChanged &&
+      !botChanged &&
       pendingChanged &&
       cleanedData.length > 0 &&
       lastPendingSyncPushAtRef.current > 0 &&
       Date.now() - lastPendingSyncPushAtRef.current < 90_000;
-    const debounceMs = isFullLiveMode
+    const debounceMs = botChanged
+      ? 2_500
+      : isFullLiveMode
       ? 6_000
       : pendingInCooldown
       ? Math.max(25_000, 90_000 - (Date.now() - lastPendingSyncPushAtRef.current))
@@ -5747,6 +5793,7 @@ export function App() {
           if (!counts.skippedDueToQuota) {
             lastCloudDigestRef.current = digest;
             lastPushedCoreDigestRef.current = coreDigest;
+            lastPushedBotDigestRef.current = botDigest;
             if (includePendingShards) {
               lastPushedPendingDigestRef.current = pendingDigest;
               lastPendingSyncPushAtRef.current = Date.now();
@@ -24048,7 +24095,7 @@ export function App() {
           authEmail={firebaseUser?.email ?? null}
           authEmailVerified={Boolean(firebaseUser?.emailVerified)}
           onRefreshRelay={handleRefreshRelay}
-          onPullCloudNow={() => handlePullCloudNow({ silent: false })}
+          onPullCloudNow={(opts) => handlePullCloudNow({ silent: Boolean(opts?.silent) })}
           syncBusy={syncBusy}
           pcReceiverEnabled={pcReceiverEnabled}
           onTogglePcReceiver={handleTogglePcReceiver}

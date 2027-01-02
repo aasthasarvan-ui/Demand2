@@ -850,7 +850,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
     [capturedRaw]
   );
 
-  const handleDownloadExtension = async (version: Vl01nBotVersionId = '8.16') => {
+  const handleDownloadExtension = async (version: Vl01nBotVersionId = '8.17') => {
     setDownloading(true);
     setDownloadMsg('');
     try {
@@ -1618,7 +1618,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                   ? 'Edge & Chrome SAP Fiori VL02N Bulk Edit & Vehicle Swap Bot v1.0'
                   : activeBotTab === 'cheatsheet'
                   ? 'VL01N Bot Operational Cheat Sheet & Daily Rule Book'
-                  : 'Edge & Chrome SAP Fiori VL01N Auto-Punch Bot v8.16'}
+                  : 'Edge & Chrome SAP Fiori VL01N Auto-Punch Bot v8.17'}
               </h2>
               <p className="text-[11px] text-slate-300 truncate">
                 {activeBotTab === 'billing'
@@ -1657,7 +1657,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
             }`}
           >
             <Bot className="w-3.5 h-3.5" />
-            1. VL01N Auto-Punch (v8.16)
+            1. VL01N Auto-Punch (v8.17)
           </button>
           <button
             type="button"
@@ -2872,7 +2872,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                   className="flex-1 min-w-[200px] inline-flex items-center justify-center gap-1.5 px-3 py-2 text-xs font-bold text-white bg-indigo-700 hover:bg-indigo-800 disabled:opacity-60 rounded-md transition-colors"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  {downloading ? 'Preparing Extension ZIP...' : 'Download Fiori VL01N Bot v8.16 (.zip)'}
+                  {downloading ? 'Preparing Extension ZIP...' : 'Download Fiori VL01N Bot v8.17 (.zip)'}
                 </button>
                 {onOpenDemo && (
                   <button
@@ -2886,7 +2886,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                 )}
               </div>
               <div className="text-[10.5px] text-slate-900 bg-white border border-slate-300 rounded px-2.5 py-1.5">
-                <strong>New v8.16 Update:</strong> <strong>True 8+ Line (9, 10, 12, 20+ SKU) Parity</strong> — Virtual-backfill delete detection (row-sig + deleted keys se 5.5s hang &amp; double Shift+F2 fix), bidirectional PageDown/PageUp + native SAP scrollbar button fallback (15 hops), 20 delete passes, Picking tab page-button fallback &amp; short last-page Final Check! · Baaki v8.15–v8.9 features &amp; <strong>Alt+S</strong> Sync 100% preserved!
+                <strong>New v8.17 Update:</strong> <strong>True 2-Way Sync (App ↔ Cloud ↔ Mobile APK ↔ VL01N Bot)</strong> — Bot-Done &amp; OBD completion ab turant sabhi devices par sync hota hai, har 10s idle auto-pull se baar-baar &quot;Sync App&quot; dabane ki zaroorat khatam, aur stale clipboard hijack fix! · Baaki v8.16–v8.9 8+ line features &amp; <strong>Alt+S</strong> Sync 100% preserved!
               </div>
               {/* In-App Rollback / Previous Versions Archive */}
               <div className="rounded border border-slate-300 bg-white/90 px-2.5 py-2 space-y-1.5">
@@ -2895,7 +2895,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                   <span className="text-[9.5px] font-semibold text-slate-500">1-click ZIP</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-1.5">
-                  {VL01N_BOT_VERSIONS.filter((v) => v.id !== '8.16').map((v) => (
+                  {VL01N_BOT_VERSIONS.filter((v) => v.id !== '8.17').map((v) => (
                     <button
                       key={v.id}
                       type="button"

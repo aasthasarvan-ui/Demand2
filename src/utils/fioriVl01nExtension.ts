@@ -355,7 +355,12 @@ export function applySkuLedgerToQueuePayload(
           : null;
         const punched = entry ? Math.max(0, Number(entry.punchedQty) || 0) : 0;
         const rem = Math.round((origDemand - punched) * 1000) / 1000;
-        if (punched > 0 && rem <= 0.001) {
+        const isMarkedDone = Boolean(
+          entry &&
+            (entry.lastStatus === 'DONE' || (entry as SkuLedgerEntry & { manualBotDone?: boolean }).manualBotDone) &&
+            Number(entry.remainingQty || 0) <= 0.001
+        );
+        if ((punched > 0 && rem <= 0.001) || isMarkedDone) {
           doneLines += 1;
           continue;
         }
@@ -1602,6 +1607,63 @@ export function clearVl01nQueueInExtension(): void {
   }
 }
 
+export function mergeSkuLedgerByUpdatedAt(
+  base: Record<string, SkuLedgerEntry> | null | undefined,
+  incoming: Record<string, SkuLedgerEntry> | null | undefined
+): { merged: Record<string, SkuLedgerEntry>; changed: boolean } {
+  const safeBase = base && typeof base === 'object' ? base : {};
+  const safeInc = incoming && typeof incoming === 'object' ? incoming : {};
+  const merged: Record<string, SkuLedgerEntry> = { ...safeBase };
+  let changed = false;
+
+  for (const [k, incEntry] of Object.entries(safeInc)) {
+    if (!incEntry || typeof incEntry !== 'object') continue;
+    const prevEntry = merged[k];
+    if (!prevEntry) {
+      merged[k] = incEntry;
+      changed = true;
+      continue;
+    }
+    const prevTs = Number(prevEntry.updatedAt || 0);
+    const incTs = Number(incEntry.updatedAt || 0);
+    const prevAny = prevEntry as SkuLedgerEntry & { manualBotDone?: boolean };
+    const incAny = incEntry as SkuLedgerEntry & { manualBotDone?: boolean };
+    const prevDone = prevEntry.lastStatus === 'DONE' || Boolean(prevAny.manualBotDone);
+    const incDone = incEntry.lastStatus === 'DONE' || Boolean(incAny.manualBotDone);
+    if (
+      incTs > prevTs ||
+      (incTs === prevTs && incDone && !prevDone) ||
+      (incTs === prevTs && (Number(incEntry.punchedQty || 0) > Number(prevEntry.punchedQty || 0)))
+    ) {
+      merged[k] = {
+        ...prevEntry,
+        ...incEntry,
+        obds: Array.from(
+          new Set([
+            ...(Array.isArray(prevEntry.obds) ? prevEntry.obds : []),
+            ...(Array.isArray(incEntry.obds) ? incEntry.obds : []),
+          ].filter(Boolean))
+        ),
+      };
+      changed = true;
+    }
+  }
+  return { merged, changed };
+}
+
+export function syncSkuLedgerToExtension(ledger: Record<string, SkuLedgerEntry>): void {
+  if (typeof window === 'undefined' || !ledger || typeof ledger !== 'object') return;
+  try {
+    window.dispatchEvent(
+      new CustomEvent('gd-vl01n-sku-ledger-sync', {
+        detail: { ledger, ts: Date.now() },
+      })
+    );
+  } catch {
+    // ignore
+  }
+}
+
 export function clearVl01nDemandMemoryInExtension(
   demandId: string,
   salesOrder?: string,
@@ -1957,9 +2019,9 @@ const EXT_MANIFEST_JSON = JSON.stringify(
   {
     manifest_version: 3,
     name: 'GaadiDispatch SAP Fiori VL01N Bot',
-    version: '8.16.0',
+    version: '8.17.0',
     description:
-      'Edge & Chrome SAP S/4HANA Cloud VL01N Workstation v8.16: True 8+ line (9-40+ SKU) parity — virtual-backfill delete detection (row-sig + deleted keys), bidirectional PageDown/PageUp + scrollbar button fallback, 20 delete passes, 15 hops, Picking tab button fallback & short last-page final gate (all v8.15-v8.9 features preserved).',
+      'Edge & Chrome SAP S/4HANA Cloud VL01N Workstation v8.17: True 2-way App/Mobile/Bot sync (Bot-Done & ledger sync across devices, live auto-pull without clipboard hijack) + all v8.16-v8.9 8+ line features.',
     icons: {
       '32': 'icon.png',
       '48': 'icon.png',
@@ -2003,7 +2065,7 @@ const EXT_MANIFEST_JSON = JSON.stringify(
   2
 );
 
-const EXT_BACKGROUND_JS = `// GaadiDispatch SAP Fiori VL01N Bot v8.16 — Edge & Chrome Pro Auto-Sync Service Worker
+const EXT_BACKGROUND_JS = `// GaadiDispatch SAP Fiori VL01N Bot v8.17 — Edge & Chrome Pro Auto-Sync Service Worker
 const KEY_QUEUE = 'gd_vl01n_queue';
 const KEY_CURSOR = 'gd_vl01n_cursor';
 const KEY_LOG = 'gd_vl01n_obd_log';
@@ -2307,7 +2369,7 @@ function buildLiveStatusBg(res) {
   const tally = computeTruckTallyBg(truck, ledger);
   return {
     app: 'VL01N',
-    version: '8.16.0',
+    version: '8.17.0',
     running: Boolean(ar.running),
     phase: String(ar.phase || 'IDLE'),
     pauseBeforePgi: Boolean(res[KEY_PAUSE_BEFORE_PGI]),
@@ -2858,9 +2920,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
   if (msg.type === 'PULL_QUEUE_FROM_APP') {
     const force = Boolean(msg.force);
-    chrome.storage.local.get([KEY_CLEARED_TS, KEY_QUEUE, KEY_CURSOR], (st) => {
+    chrome.storage.local.get([KEY_CLEARED_TS, KEY_QUEUE, KEY_CURSOR, KEY_AUTORUN], (st) => {
       const clearedTs = Number(st[KEY_CLEARED_TS] || 0);
+      const isAutoRunningNow = Boolean(st[KEY_AUTORUN] && st[KEY_AUTORUN].running);
+      if (isAutoRunningNow && !force) {
+        sendResponse({ ok: false, busy: true });
+        return;
+      }
       const existingQueue = st[KEY_QUEUE] && Array.isArray(st[KEY_QUEUE].trucks) && st[KEY_QUEUE].trucks.length > 0 ? st[KEY_QUEUE] : null;
+      const makeQueueSigBg = (q) => {
+        if (!q || !Array.isArray(q.trucks)) return '';
+        return q.trucks.map((t) =>
+          (t.demandId || '') + '@' + (t.vehicleNo || '') + ':' + (t.reObdActive ? 'R' : '') + (t.hasNewOrders ? 'N' : '') + ':' +
+          (t.orders || []).map((o) =>
+            (o.jobId || o.salesOrder || '') + '=' + (o.lines || []).map((l) => (l.materialNorm || l.materialCode || '') + ':' + Number(l.origDemandQty ?? l.qty ?? 0)).join(',')
+          ).join(';')
+        ).join('|');
+      };
       chrome.tabs.query({}, (tabs) => {
         if (!Array.isArray(tabs) || tabs.length === 0) {
           sendResponse({ ok: false });
@@ -2873,10 +2949,34 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (settled) return;
           settled = true;
           if (best && best.queue && Array.isArray(best.queue.trucks) && best.queue.trucks.length > 0 && (force || Number(best.ts || 0) > clearedTs)) {
-            const mergedQueue = mergeQueueTrucksBg(existingQueue, best.queue, false);
+            const mergedQueue = mergeQueueTrucksBg(existingQueue, best.queue, true);
+            const oldSig = makeQueueSigBg(existingQueue);
+            const newSig = makeQueueSigBg(mergedQueue);
+            const changed = force || oldSig !== newSig;
+            if (!changed) {
+              sendResponse({ ok: true, changed: false, queue: existingQueue, ts: best.ts });
+              return;
+            }
             const focusDid = mergedQueue && mergedQueue.focusDemandId ? String(mergedQueue.focusDemandId).trim().toUpperCase() : '';
             let nextCursor = { truckIdx: 0, orderIdx: 0 };
-            if (focusDid && mergedQueue && Array.isArray(mergedQueue.trucks)) {
+            if (!force && existingQueue && st[KEY_CURSOR]) {
+              const prevCursor = st[KEY_CURSOR];
+              const pt = existingQueue.trucks[prevCursor.truckIdx] || null;
+              const po = pt && Array.isArray(pt.orders) ? pt.orders[prevCursor.orderIdx] : null;
+              if (pt && po) {
+                const wantDid = String(pt.demandId || '');
+                const wantJobId = String(po.jobId || '');
+                for (let ti = 0; ti < mergedQueue.trucks.length; ti++) {
+                  const nt = mergedQueue.trucks[ti];
+                  if (!nt || String(nt.demandId || '') !== wantDid) continue;
+                  const oi = (nt.orders || []).findIndex((o) => String((o && o.jobId) || '') === wantJobId);
+                  if (oi >= 0) {
+                    nextCursor = { truckIdx: ti, orderIdx: oi };
+                    break;
+                  }
+                }
+              }
+            } else if (focusDid && mergedQueue && Array.isArray(mergedQueue.trucks)) {
               for (let ti = 0; ti < mergedQueue.trucks.length; ti++) {
                 if (String((mergedQueue.trucks[ti] && mergedQueue.trucks[ti].demandId) || '').trim().toUpperCase() === focusDid) {
                   nextCursor = { truckIdx: ti, orderIdx: 0 };
@@ -2884,18 +2984,21 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
                 }
               }
             }
+            const updates = {
+              [KEY_QUEUE]: mergedQueue,
+              [KEY_CURSOR]: nextCursor,
+              [KEY_HUD_FORCE]: false,
+              [KEY_CLEARED_TS]: 0,
+            };
+            if (force) {
+              updates[KEY_AUTORUN] = { running: false, phase: 'IDLE', ts: Date.now() };
+            }
             chrome.storage.local.set(
-              {
-                [KEY_QUEUE]: mergedQueue,
-                [KEY_CURSOR]: nextCursor,
-                [KEY_HUD_FORCE]: false,
-                [KEY_AUTORUN]: { running: false, phase: 'IDLE', ts: Date.now() },
-                [KEY_CLEARED_TS]: 0,
-              },
+              updates,
               () => {
-                broadcastToAllTabs({ type: 'STATE_UPDATED', reason: 'queue' });
+                broadcastToAllTabs({ type: 'STATE_UPDATED', reason: force ? 'queue' : 'queue_live' });
                 broadcastLiveStatusBg();
-                sendResponse({ ok: true, queue: mergedQueue, ts: best.ts });
+                sendResponse({ ok: true, changed: true, queue: mergedQueue, ts: best.ts });
               }
             );
           } else {
@@ -3268,7 +3371,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg.type === 'CLEAR_SKU_LEDGER') {
     chrome.storage.local.set({ [KEY_SKU_LEDGER]: {} }, () => {
       broadcastToAllTabs({ type: 'STATE_UPDATED', reason: 'sku_ledger' });
-      broadcastToAllTabs({ type: 'PUSH_SKU_LEDGER_TO_APP', ledger: {} });
+      broadcastToAllTabs({ type: 'PUSH_SKU_LEDGER_TO_APP', ledger: {}, replace: true });
       broadcastLiveStatusBg();
       sendResponse({ ok: true, ledger: {} });
     });
@@ -3351,7 +3454,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (wantD && activateReObd) updates[KEY_REOBD_DEMANDS] = reObdMap;
       chrome.storage.local.set(updates, () => {
         broadcastToAllTabs({ type: 'STATE_UPDATED', reason: 'sku_ledger' });
-        broadcastToAllTabs({ type: 'PUSH_SKU_LEDGER_TO_APP', ledger });
+        broadcastToAllTabs({ type: 'PUSH_SKU_LEDGER_TO_APP', ledger, replace: true });
         if (wantD && activateReObd) broadcastToAllTabs({ type: 'PUSH_REOBD_DEMANDS_TO_APP', map: reObdMap });
         broadcastLiveStatusBg();
         sendResponse({ ok: true, removed, ledger, reObdDemands: reObdMap });
@@ -3360,8 +3463,50 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  // Strictly Bot-Only: Mark all orders/lines (and existing ledger entries) of a demand complete inside bot storage ONLY.
-  // Never broadcasts PUSH_SKU_LEDGER_TO_APP so GaadiDispatch app / Firestore records remain untouched!
+  // Merge newer SKU ledger entries pushed from GaadiDispatch App / Cloud (2-way Mobile <-> Desktop <-> Bot sync)
+  if (msg.type === 'MERGE_SKU_LEDGER_FROM_APP') {
+    const incoming = (msg.ledger && typeof msg.ledger === 'object') ? msg.ledger : {};
+    chrome.storage.local.get([KEY_SKU_LEDGER], (res) => {
+      const ledger = (res[KEY_SKU_LEDGER] && typeof res[KEY_SKU_LEDGER] === 'object') ? Object.assign({}, res[KEY_SKU_LEDGER]) : {};
+      let changed = false;
+      const keys = Object.keys(incoming);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const inc = incoming[k];
+        if (!inc || typeof inc !== 'object') continue;
+        const prev = ledger[k];
+        if (!prev) {
+          ledger[k] = inc;
+          changed = true;
+          continue;
+        }
+        const prevTs = Number(prev.updatedAt || 0);
+        const incTs = Number(inc.updatedAt || 0);
+        const prevDone = prev.lastStatus === 'DONE' || Boolean(prev.manualBotDone);
+        const incDone = inc.lastStatus === 'DONE' || Boolean(inc.manualBotDone);
+        if (incTs > prevTs || (incTs === prevTs && incDone && !prevDone)) {
+          const prevObds = Array.isArray(prev.obds) ? prev.obds : [];
+          const incObds = Array.isArray(inc.obds) ? inc.obds : [];
+          ledger[k] = Object.assign({}, prev, inc, {
+            obds: Array.from(new Set(prevObds.concat(incObds).filter(Boolean))),
+          });
+          changed = true;
+        }
+      }
+      if (!changed) {
+        sendResponse({ ok: true, changed: false });
+        return;
+      }
+      chrome.storage.local.set({ [KEY_SKU_LEDGER]: ledger }, () => {
+        broadcastToAllTabs({ type: 'STATE_UPDATED', reason: 'sku_ledger' });
+        broadcastLiveStatusBg();
+        sendResponse({ ok: true, changed: true });
+      });
+    });
+    return true;
+  }
+
+  // Mark all orders/lines (and existing ledger entries) of a demand complete AND sync 2-way to App / Cloud / Mobile!
   if (msg.type === 'MARK_DEMAND_DONE_BOT_ONLY') {
     const wantD = String(msg.demandId || '').trim().toUpperCase();
     if (!wantD) { sendResponse({ ok: false, error: 'Missing demandId' }); return false; }
@@ -3450,8 +3595,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         delete newOrdMap[wantD];
         updates[KEY_NEW_ORDER_ALERTS] = newOrdMap;
       }
+      const hadReObd = Boolean(updates[KEY_REOBD_DEMANDS]);
+      const hadNewOrd = Boolean(updates[KEY_NEW_ORDER_ALERTS]);
       chrome.storage.local.set(updates, () => {
         broadcastToAllTabs({ type: 'STATE_UPDATED', reason: 'sku_ledger' });
+        broadcastToAllTabs({ type: 'PUSH_SKU_LEDGER_TO_APP', ledger });
+        if (hadReObd) broadcastToAllTabs({ type: 'PUSH_REOBD_DEMANDS_TO_APP', map: reObdMap });
+        if (hadNewOrd) broadcastToAllTabs({ type: 'PUSH_NEW_ORDER_ALERTS_TO_APP', map: newOrdMap });
         broadcastLiveStatusBg();
         sendResponse({ ok: true, markedCount, ledger, reObdDemands: reObdMap, newOrderAlerts: newOrdMap });
       });
@@ -3459,7 +3609,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  // Strictly Bot-Only: Mark selected pending SO(s) / slice(s) complete inside bot storage ONLY (App data untouched!)
+  // Mark selected pending SO(s) / slice(s) complete AND sync 2-way to App / Cloud / Mobile!
   if (msg.type === 'MARK_ORDERS_DONE_BOT_ONLY') {
     const items = Array.isArray(msg.items) ? msg.items : [];
     if (items.length === 0) { sendResponse({ ok: false, error: 'No items' }); return false; }
@@ -3542,6 +3692,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
       chrome.storage.local.set({ [KEY_SKU_LEDGER]: ledger, [KEY_SKIPPED_LOG]: skippedList }, () => {
         broadcastToAllTabs({ type: 'STATE_UPDATED', reason: 'sku_ledger' });
+        broadcastToAllTabs({ type: 'PUSH_SKU_LEDGER_TO_APP', ledger });
         broadcastLiveStatusBg();
         sendResponse({ ok: true, markedCount, ledger, skippedLog: skippedList });
       });
@@ -4145,7 +4296,7 @@ const EXT_POPUP_HTML = `<!doctype html>
   <div class="shell">
     <header class="hdr">
       <div class="hdr-left">
-        <div class="title">GD · VL01N <span class="ver">v8.16</span></div>
+        <div class="title">GD · VL01N <span class="ver">v8.17</span></div>
         <div class="sub">SAP S/4HANA Delivery Workstation · Alt+Shift+B</div>
       </div>
       <span id="statusBadge" class="badge">IDLE</span>
@@ -4484,7 +4635,7 @@ render().then(() => {
 });
 `;
 
-const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
+const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.17
 // Workstation HUD · Scope-Locked Auto Engine · Verified ATP Picking · Session-Safe Ledger
 (function () {
   if (window.__GD_VL01N_BOT_V8_1__) return;
@@ -13165,7 +13316,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
     hudEl.setAttribute('data-gd-vl01n-hud', '1');
 
     const hdr = el('div', 'background:#0f172a;color:#f8fafc;padding:6px 8px;display:flex;align-items:center;justify-content:space-between;gap:4px;cursor:move;user-select:none;flex-shrink:0;border-bottom:1px solid #1e293b;');
-    hdr.appendChild(el('span', 'font-weight:700;font-size:11px;letter-spacing:0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:Consolas,Segoe UI,monospace;', 'GD · VL01N v8.16'));
+    hdr.appendChild(el('span', 'font-weight:700;font-size:11px;letter-spacing:0.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-family:Consolas,Segoe UI,monospace;', 'GD · VL01N v8.17'));
     const hdrRight = el('div', 'display:flex;align-items:center;gap:3px;flex-shrink:0;');
     const hdrStopBtn = el('button', 'background:#dc2626;color:#fff;border:1px solid #ef4444;border-radius:3px;padding:2px 6px;cursor:pointer;font-size:9.5px;font-weight:800;line-height:1.15;white-space:nowrap;', '■ STOP');
     hdrStopBtn.type = 'button';
@@ -14257,7 +14408,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
     calBar.appendChild(makeBtn('Export Pick', '#f1f5f9', '#0f172a', () => {
       const payload = {
         app: 'GD-VL01N-BOT',
-        version: '8.16.0',
+        version: '8.17.0',
         exportedAt: new Date().toISOString(),
         calibration: currentState.calibration || {},
         stockPolicy: currentState.stockPolicy || 'take_atp',
@@ -14838,7 +14989,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
       demandId: wantD,
       truck: qTruck || null,
     });
-    setStatus('✓ Bot-Only Done: ' + (vehicleNoArg || wantD) + ' pending hata diya (App data safe/untouched).');
+    setStatus('✓ Done: ' + (vehicleNoArg || wantD) + ' complete mark (App & Mobile me sync ho raha hai).');
     syncHud();
   }
 
@@ -14900,7 +15051,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
     ui.lastPendingUiSig = pSig;
     while (ui.pendingTableList.firstChild) ui.pendingTableList.removeChild(ui.pendingTableList.firstChild);
     if (visRows.length === 0) {
-      ui.pendingTableList.appendChild(el('div', 'padding:12px 6px;text-align:center;color:#64748b;font-size:10px;font-weight:700;', allRows.length === 0 ? 'Sabhi orders COMPLETE hain! Naya demand ke liye "↻ Sync App" dabayein.' : 'Is filter me koi order nahi hai.'));
+      ui.pendingTableList.appendChild(el('div', 'padding:12px 6px;text-align:center;color:#64748b;font-size:10px;font-weight:700;', allRows.length === 0 ? 'Sabhi orders COMPLETE hain! Naya demand auto-sync ho raha hai.' : 'Is filter me koi order nahi hai.'));
       return;
     }
     visRows.forEach((r) => {
@@ -15907,30 +16058,38 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
     try {
       const res = await send({ type: 'PULL_QUEUE_FROM_APP', force: Boolean(force) });
       if (res && res.ok && res.queue) {
-        currentState.queue = res.queue;
-        const focusDid = res.queue.focusDemandId ? String(res.queue.focusDemandId).trim().toUpperCase() : '';
-        let fTi = 0;
-        if (focusDid && Array.isArray(res.queue.trucks)) {
-          const idx = res.queue.trucks.findIndex((tr) => String((tr && tr.demandId) || '').trim().toUpperCase() === focusDid);
-          if (idx >= 0) fTi = idx;
+        if (res.changed === false && !force) {
+          return false;
         }
-        currentState.cursor = { truckIdx: fTi, orderIdx: 0 };
-        setStatus('Synced ' + (res.queue.trucks ? res.queue.trucks.length : 0) + ' demand(s) from GaadiDispatch!');
+        currentState.queue = res.queue;
+        if (force) {
+          const focusDid = res.queue.focusDemandId ? String(res.queue.focusDemandId).trim().toUpperCase() : '';
+          let fTi = 0;
+          if (focusDid && Array.isArray(res.queue.trucks)) {
+            const idx = res.queue.trucks.findIndex((tr) => String((tr && tr.demandId) || '').trim().toUpperCase() === focusDid);
+            if (idx >= 0) fTi = idx;
+          }
+          currentState.cursor = { truckIdx: fTi, orderIdx: 0 };
+        }
+        setStatus('Live Synced: ' + (res.queue.trucks ? res.queue.trucks.length : 0) + ' demand(s) from GaadiDispatch.');
         syncHud();
         return true;
       }
       if (force) {
-        try {
-          const raw = await navigator.clipboard.readText();
-          const data = JSON.parse(raw);
-          if (data && Array.isArray(data.trucks) && data.trucks.length > 0) {
-            await send({ type: 'SET_QUEUE', payload: data, autoOpenSap: false });
-            setStatus('Queue auto-copied from clipboard!');
-            await refreshState();
-            return true;
-          }
-        } catch (e) {}
-        setStatus('No queue found in GaadiDispatch tab or clipboard.');
+        const hasLiveQueue = Boolean(currentState.queue && Array.isArray(currentState.queue.trucks) && currentState.queue.trucks.length > 0);
+        if (!hasLiveQueue) {
+          try {
+            const raw = await navigator.clipboard.readText();
+            const data = JSON.parse(raw);
+            if (data && data.app === 'GaadiDispatch-Fiori-VL01N' && Array.isArray(data.trucks) && data.trucks.length > 0) {
+              await send({ type: 'SET_QUEUE', payload: data, autoOpenSap: false, replaceAll: true });
+              setStatus('Clipboard se backup queue load hui (' + data.trucks.length + ' demand).');
+              await refreshState();
+              return true;
+            }
+          } catch (e) {}
+        }
+        setStatus(hasLiveQueue ? 'App tab open nahi mila — current queue safe hai.' : 'GaadiDispatch App tab open karein (auto-sync active).');
       }
       return false;
     } finally {
@@ -16096,12 +16255,12 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
         sendResponse(immediate);
         return false;
       }
-      // Ask GaadiDispatch React app to refresh live queue when cache is empty or user explicitly clicked Auto-Copy
+      // Ask GaadiDispatch React app to refresh live queue when cache is empty or user explicitly clicked Sync
       try { window.postMessage({ source: 'GD_BOT_REQUEST_QUEUE' }, '*'); } catch (e) {}
       setTimeout(() => {
         const fresh = readQueue() || immediate;
         sendResponse(fresh || { ok: false });
-      }, 260);
+      }, 450);
       return true;
     }
     if (msg.type === 'STATE_UPDATED') {
@@ -16188,8 +16347,9 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
     if (msg.type === 'PUSH_SKU_LEDGER_TO_APP' && CAN_BRIDGE_APP) {
       try {
         const ledger = (msg.ledger && typeof msg.ledger === 'object') ? msg.ledger : {};
+        const replace = Boolean(msg.replace);
         localStorage.setItem('gd_vl01n_sku_ledger_mirror', JSON.stringify(ledger));
-        window.postMessage({ source: 'GD_BOT_SKU_LEDGER', ledger }, '*');
+        window.postMessage({ source: 'GD_BOT_SKU_LEDGER', ledger, replace }, '*');
       } catch (e) {}
     }
     if (msg.type === 'PUSH_REOBD_DEMANDS_TO_APP' && CAN_BRIDGE_APP) {
@@ -16393,6 +16553,16 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
     } catch (e) {}
   });
 
+  window.addEventListener('gd-vl01n-sku-ledger-sync', (ev) => {
+    if (!CAN_BRIDGE_APP) return;
+    try {
+      const detail = (ev && ev.detail) || {};
+      if (detail.ledger && typeof detail.ledger === 'object') {
+        send({ type: 'MERGE_SKU_LEDGER_FROM_APP', ledger: detail.ledger });
+      }
+    } catch (e) {}
+  });
+
   function syncSkuLedgerMirrorFromExt() {
     if (!CAN_BRIDGE_APP) return;
     try {
@@ -16400,15 +16570,9 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
         if (chrome.runtime.lastError || !res) return;
         const ledger = (res.skuLedger && typeof res.skuLedger === 'object') ? res.skuLedger : ((res.ledger && typeof res.ledger === 'object') ? res.ledger : null);
         if (!ledger) return;
-        const appLedger = {};
-        Object.keys(ledger).forEach((k) => {
-          const e = ledger[k];
-          if (e && e.manualBotDone) return;
-          appLedger[k] = e;
-        });
         try {
-          localStorage.setItem('gd_vl01n_sku_ledger_mirror', JSON.stringify(appLedger));
-          window.postMessage({ source: 'GD_BOT_SKU_LEDGER', ledger: appLedger }, '*');
+          localStorage.setItem('gd_vl01n_sku_ledger_mirror', JSON.stringify(ledger));
+          window.postMessage({ source: 'GD_BOT_SKU_LEDGER', ledger, replace: false }, '*');
         } catch (e) {}
       });
     } catch (e) {}
@@ -16434,25 +16598,29 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.16
         void tryAutoPullQueue(false);
       }
     });
+    setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      if (!currentState.hudOpen) return;
+      if (currentState.autoRun && currentState.autoRun.running) return;
+      void tryAutoPullQueue(false);
+    }, 10000);
   }
 })();
 `;
 
-const EXT_README_TXT = `GAADIDISPATCH — EDGE & CHROME SAP FIORI VL01N BOT v8.16
+const EXT_README_TXT = `GAADIDISPATCH — EDGE & CHROME SAP FIORI VL01N BOT v8.17
 ======================================================
 
-WHAT'S NEW IN v8.16:
-- TRUE 8+ LINE (9, 10, 12, 20+ SKU) PARITY WITH <=8 LINE ORDERS:
-  1) Virtual-Backfill Delete Detection: SAP 8-row grid me row delete hone par jab row 9+ upar shift hokar row count 8 hi rakhta hai, ab bot row-signature + deleted keys se turant delete confirm karta hai (no 5.5s hang, no false double Shift+F2!).
-  2) Bidirectional Scroll + Native Page Button Fallback: Initial scan, Batch Split, Delete loop aur Final Verification sab PageDown + PageUp dono directions me scan karte hain, aur agar SAP virtual table keyboard key ignore kare to native scrollbar page button dabate hain (max 15 hops).
-  3) 20 Delete Passes + Top-Reset Scroller: 10-20+ line orders par DOM scroller top se reset hota hai aur extra lines saaf delete hoti hain.
-  4) Picking Tab ATP Sync Fallback: Picking tab me bhi native scrollbar page button fallback aur 15 hops.
-  5) Short Last-Page Final Verification: Agar last page par <7 rows dikh rahi hon tab bhi 8+ line / Multi-OBD order poora scan & verify hota hai.
-  6) All v8.15 / v8.14 / v8.13 / v8.12 / v8.11 / v8.10 / v8.9 features 100% preserved.
+WHAT'S NEW IN v8.17:
+- TRUE 2-WAY APP <-> MOBILE <-> BOT SYNC:
+  1) "Bot-Done" & OBD completion ab turant GaadiDispatch Web App, Cloud aur Mobile APK me sync hota hai (completed demand mobile me dubara pending nahi dikhega).
+  2) Background Auto-Pull (har 10s jab HUD idle ho) + replaceAll queue sync -> har baar "Sync App" dabane ki zaroorat khatam.
+  3) Clipboard stale-queue overwrite fix -> purana clipboard queue live queue ko overwrite nahi karega.
+- All v8.16-v8.9 8+ line (9-40+ SKU) features 100% preserved.
 
 INSTALL (EK HI BAAR):
 1. ZIP extract karein -> edge://extensions (ya chrome://extensions).
-2. Developer mode ON -> purana version Remove -> "Load unpacked" -> v8.16 folder select karein.
+2. Developer mode ON -> purana version Remove -> "Load unpacked" -> v8.17 folder select karein.
 
 SHORTCUT KEYS:
   Alt + Shift + B  -> Panel Open / Close (current tab)
@@ -16555,7 +16723,7 @@ SHORTCUT KEYS:
   Alt + Shift + S / Esc -> Auto-Run Immediate Stop
 `;
 
-export type Vl01nBotVersionId = '8.16' | '8.15' | '8.14' | '8.13' | '8.12' | '8.11' | '8.10' | '8.9';
+export type Vl01nBotVersionId = '8.17' | '8.16' | '8.15' | '8.14' | '8.13' | '8.12' | '8.11' | '8.10' | '8.9';
 
 export interface Vl01nBotVersionMeta {
   id: Vl01nBotVersionId;
@@ -16568,10 +16736,18 @@ export interface Vl01nBotVersionMeta {
 
 export const VL01N_BOT_VERSIONS: readonly Vl01nBotVersionMeta[] = [
   {
+    id: '8.17',
+    semver: '8.17.0',
+    label: 'v8.17',
+    tag: 'Latest',
+    note: '2-way Bot-Done/Cloud/Mobile sync, 10s auto-pull, no stale clipboard hijack (+ all v8.16 features)',
+    fileName: 'GaadiDispatch_Fiori_VL01N_Bot_v8_17.zip',
+  },
+  {
     id: '8.16',
     semver: '8.16.0',
     label: 'v8.16',
-    tag: 'Latest',
+    tag: 'Previous',
     note: 'True 8+ line parity: virtual-backfill delete fix, bidirectional + page-btn scroll, 20 passes, 15 hops',
     fileName: 'GaadiDispatch_Fiori_VL01N_Bot_v8_16.zip',
   },
@@ -18004,7 +18180,7 @@ function buildRollbackContentV89(contentV810: string): string {
   return c;
 }
 
-export function buildFioriVl01nExtensionFiles(version: Vl01nBotVersionId = '8.16'): {
+export function buildFioriVl01nExtensionFiles(version: Vl01nBotVersionId = '8.17'): {
   fileName: string;
   files: Array<{ path: string; data: string | Uint8Array }>;
 } {
@@ -18013,7 +18189,26 @@ export function buildFioriVl01nExtensionFiles(version: Vl01nBotVersionId = '8.16
   let popupHtml = EXT_POPUP_HTML;
   let contentJs = EXT_CONTENT_JS;
   let readmeTxt = EXT_README_TXT;
-  let fileName = 'GaadiDispatch_Fiori_VL01N_Bot_v8_16.zip';
+  let fileName = 'GaadiDispatch_Fiori_VL01N_Bot_v8_17.zip';
+
+  if (version !== '8.17') {
+    contentJs = replaceExactOnce(contentJs, 'Auto-Punch Engine v8.17', 'Auto-Punch Engine v8.16', 'v816 header');
+    contentJs = replaceExactOnce(contentJs, "'GD · VL01N v8.17'", "'GD · VL01N v8.16'", 'v816 hud title');
+    contentJs = replaceExactOnce(contentJs, "version: '8.17.0',", "version: '8.16.0',", 'v816 export version');
+    manifestJson = JSON.stringify(
+      {
+        ...JSON.parse(EXT_MANIFEST_JSON),
+        version: '8.16.0',
+        description:
+          'Edge & Chrome SAP S/4HANA Cloud VL01N Workstation v8.16: True 8+ line (9-40+ SKU) parity — virtual-backfill delete detection (row-sig + deleted keys), bidirectional PageDown/PageUp + scrollbar button fallback, 20 delete passes, 15 hops, Picking tab button fallback & short last-page final gate (all v8.15-v8.9 features preserved).',
+      },
+      null,
+      2
+    );
+    backgroundJs = backgroundJs.replace('VL01N Bot v8.17', 'VL01N Bot v8.16').replace("version: '8.17.0',", "version: '8.16.0',");
+    popupHtml = popupHtml.replace('v8.17', 'v8.16');
+    fileName = 'GaadiDispatch_Fiori_VL01N_Bot_v8_16.zip';
+  }
 
   if (version === '8.15' || version === '8.14' || version === '8.13' || version === '8.12' || version === '8.11' || version === '8.10' || version === '8.9') {
     contentJs = replaceExactOnce(contentJs, 'Auto-Punch Engine v8.16', 'Auto-Punch Engine v8.15', 'v815 header');
@@ -18158,7 +18353,7 @@ export function buildFioriVl01nExtensionFiles(version: Vl01nBotVersionId = '8.16
   };
 }
 
-export async function downloadFioriVl01nExtensionZip(version: Vl01nBotVersionId = '8.16'): Promise<string> {
+export async function downloadFioriVl01nExtensionZip(version: Vl01nBotVersionId = '8.17'): Promise<string> {
   const { fileName, files } = buildFioriVl01nExtensionFiles(version);
   const blob = await createZipArchiveBlob(files);
 

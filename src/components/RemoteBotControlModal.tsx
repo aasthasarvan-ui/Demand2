@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
@@ -59,7 +59,7 @@ interface RemoteBotControlModalProps {
   authEmail?: string | null;
   authEmailVerified?: boolean;
   onRefreshRelay?: () => Promise<void>;
-  onPullCloudNow?: () => Promise<void>;
+  onPullCloudNow?: (opts?: { silent?: boolean }) => Promise<void>;
   syncBusy?: boolean;
   pcReceiverEnabled: boolean;
   onTogglePcReceiver: (next: boolean) => void;
@@ -182,15 +182,52 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
     [nowMs]
   );
 
+  const prevRelayProgressRef = useRef<{ obd: string; running: boolean; ack: number } | null>(null);
+  const autoCloudPullTimerRef = useRef<number | null>(null);
+  const onRefreshRelayRef = useRef(onRefreshRelay);
+  const onPullCloudNowRef = useRef(onPullCloudNow);
+  onRefreshRelayRef.current = onRefreshRelay;
+  onPullCloudNowRef.current = onPullCloudNow;
+
   useEffect(() => {
-    if (!open) return;
+    if (!open) {
+      prevRelayProgressRef.current = null;
+      return;
+    }
     setNowMs(Date.now());
-    if (isCloudConnected && onRefreshRelay) {
-      void onRefreshRelay();
+    if (isCloudConnected) {
+      if (onRefreshRelayRef.current) void onRefreshRelayRef.current();
+      if (onPullCloudNowRef.current) void onPullCloudNowRef.current({ silent: true });
     }
     const id = window.setInterval(() => setNowMs(Date.now()), 5000);
     return () => window.clearInterval(id);
-  }, [open, isCloudConnected, onRefreshRelay]);
+  }, [open, isCloudConnected]);
+
+  // Auto-pull updated skuLedger/archive when PC bot finishes a run, saves a new OBD, or acks a command
+  const relayLastObd = String(relayState?.lastObdNo || '').trim().toUpperCase();
+  const relayRunning = Boolean(relayState?.botRunning);
+  const relayAckSeq = Number(relayState?.ackCommandSeq || 0);
+  useEffect(() => {
+    if (!open || !isCloudConnected || !relayState) return;
+    const prev = prevRelayProgressRef.current;
+    prevRelayProgressRef.current = { obd: relayLastObd, running: relayRunning, ack: relayAckSeq };
+    if (!prev) return;
+    const obdChanged = Boolean(relayLastObd && relayLastObd !== prev.obd);
+    const runFinished = prev.running && !relayRunning;
+    const ackAdvanced = relayAckSeq > prev.ack;
+    if (!obdChanged && !runFinished && !ackAdvanced) return;
+    if (autoCloudPullTimerRef.current) window.clearTimeout(autoCloudPullTimerRef.current);
+    autoCloudPullTimerRef.current = window.setTimeout(() => {
+      autoCloudPullTimerRef.current = null;
+      if (onPullCloudNowRef.current) void onPullCloudNowRef.current({ silent: true });
+    }, 3200);
+    return () => {
+      if (autoCloudPullTimerRef.current) {
+        window.clearTimeout(autoCloudPullTimerRef.current);
+        autoCloudPullTimerRef.current = null;
+      }
+    };
+  }, [open, isCloudConnected, relayState, relayLastObd, relayRunning, relayAckSeq]);
 
   // Honor initialFocusDemandId when opened from Demand View
   useEffect(() => {
