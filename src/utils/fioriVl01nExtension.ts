@@ -199,10 +199,60 @@ export function findSkuLedgerEntry(
   return drMatch || legacyBlank;
 }
 
+function getSplitLedgerCoverage(
+  ledger: Record<string, SkuLedgerEntry> | null | undefined,
+  demandId: string,
+  salesOrder: string,
+  matCode: string,
+  itemNo?: string,
+  drCode?: string
+): { punchedQty: number; hasObd: boolean; allDone: boolean; count: number } {
+  if (!ledger || typeof ledger !== 'object') {
+    return { punchedQty: 0, hasObd: false, allDone: false, count: 0 };
+  }
+  const wantD = String(demandId || '').trim().toUpperCase();
+  const wantS = normalizeSalesOrderKey(salesOrder);
+  const wantM = stripSkuVariantSuffix(matCode);
+  const wantItm = parseItemNoNum(itemNo);
+  const wantDr = String(drCode || '').trim().toUpperCase();
+  let punchedQty = 0;
+  let hasObd = false;
+  let allDone = true;
+  let count = 0;
+
+  for (const e of Object.values(ledger)) {
+    if (!e || !e.isSplitSlice) continue;
+    if (String(e.demandId || '').trim().toUpperCase() !== wantD) continue;
+    if (normalizeSalesOrderKey(e.salesOrder) !== wantS) continue;
+    if (stripSkuVariantSuffix(e.materialNorm || e.materialCode) !== wantM) continue;
+    const eItm = parseItemNoNum(e.itemNo);
+    const eDr = String(e.drCode || '').trim().toUpperCase();
+    if (wantItm > 0 && eItm > 0 && eItm !== wantItm) continue;
+    if (wantDr && eDr && eDr !== wantDr) continue;
+    count += 1;
+    punchedQty += Math.max(0, Number(e.punchedQty) || 0);
+    if (Array.isArray(e.obds) && e.obds.length > 0) hasObd = true;
+    const eAny = e as SkuLedgerEntry & { manualBotDone?: boolean };
+    const sliceDone =
+      (e.lastStatus === 'DONE' || Boolean(eAny.manualBotDone)) &&
+      Number(e.remainingQty || 0) <= 0.001;
+    if (!sliceDone) allDone = false;
+  }
+
+  return {
+    punchedQty: Math.round(punchedQty * 1000) / 1000,
+    hasObd,
+    allDone: count > 0 && allDone,
+    count,
+  };
+}
+
 export function getTodayDemandSummaries(
   archive: ArchiveRecord[],
   currentMatrix: DemandMatrixData | null,
-  dateIso?: string
+  dateIso?: string,
+  skuLedger?: Record<string, SkuLedgerEntry> | null,
+  reObdDemands?: Record<string, DemandBotSignalEntry> | null
 ): Array<{
   demandId: string;
   vehicleNo: string;
@@ -214,6 +264,38 @@ export function getTodayDemandSummaries(
   isToday: boolean;
 }> {
   const today = dateIso || getLocalDateIso();
+  const safeLedger = skuLedger && typeof skuLedger === 'object' ? skuLedger : null;
+  const isReObdForced = (did: string) => {
+    if (!reObdDemands || typeof reObdDemands !== 'object') return false;
+    return Boolean(reObdDemands[String(did || '').trim().toUpperCase()]);
+  };
+  const isLineDoneInLedger = (
+    did: string,
+    salesOrder: string,
+    matCode: string,
+    qty: number,
+    itemNo?: string,
+    drCode?: string
+  ): boolean => {
+    if (!safeLedger || isReObdForced(did)) return false;
+    const e = findSkuLedgerEntry(safeLedger, did, salesOrder, matCode, itemNo, drCode);
+    if (e) {
+      const eAny = e as SkuLedgerEntry & { manualBotDone?: boolean };
+      const punched = Math.max(0, Number(e.punchedQty) || 0);
+      const rem = Number(e.remainingQty || 0);
+      const hasObd = Array.isArray(e.obds) && e.obds.length > 0;
+      if ((e.lastStatus === 'DONE' || Boolean(eAny.manualBotDone)) && rem <= 0.001) return true;
+      if (e.lastStatus === 'DONE' && hasObd) return true;
+      if (qty > 0 && punched >= qty - 0.001 && punched > 0) return true;
+      return false;
+    }
+    const splitCov = getSplitLedgerCoverage(safeLedger, did, salesOrder, matCode, itemNo, drCode);
+    if (splitCov.count > 0) {
+      if (splitCov.allDone && qty > 0 && splitCov.punchedQty >= qty - 0.001) return true;
+      if (splitCov.allDone && splitCov.hasObd && splitCov.punchedQty > 0) return true;
+    }
+    return false;
+  };
   const map = new Map<
     string,
     {
@@ -244,9 +326,16 @@ export function getTodayDemandSummaries(
       };
       map.set(did, item);
     }
-    item.totalQty = Math.round((item.totalQty + (Number(rec.qty) || 0)) * 100) / 100;
+    const qty = Number(rec.qty) || 0;
+    item.totalQty = Math.round((item.totalQty + qty) * 100) / 100;
     item.lineCount += 1;
-    if ((rec.sapObdNo || '').trim() || /SAP\s*PUNCHED|BILLED/i.test(rec.status || '')) {
+    const hasArchiveObd =
+      !isReObdForced(did) &&
+      (Boolean((rec.sapObdNo || '').trim()) || /SAP\s*PUNCHED|BILLED/i.test(rec.status || ''));
+    if (
+      hasArchiveObd ||
+      isLineDoneInLedger(did, rec.salesOrder || '', rec.materialCode || '', qty, rec.lineItemNo, rec.drCode)
+    ) {
       item.punchedLines += 1;
     }
   }
@@ -256,12 +345,16 @@ export function getTodayDemandSummaries(
     if (did && !map.has(did)) {
       let totalQty = 0;
       let lineCount = 0;
+      let punchedLines = 0;
       for (const r of currentMatrix.rows) {
         for (const p of currentMatrix.products) {
           const q = Number(r.quantities[p.key]) || 0;
           if (q > 0) {
             totalQty += q;
             lineCount += 1;
+            if (isLineDoneInLedger(did, r.salesOrder || '', p.materialCode || '', q, undefined, r.drCode)) {
+              punchedLines += 1;
+            }
           }
         }
       }
@@ -272,7 +365,7 @@ export function getTodayDemandSummaries(
         dateIso: today,
         totalQty: Math.round(totalQty * 100) / 100,
         lineCount,
-        punchedLines: 0,
+        punchedLines,
       });
     }
   }
@@ -353,12 +446,25 @@ export function applySkuLedgerToQueuePayload(
               job.drCode
             )
           : null;
-        const punched = entry ? Math.max(0, Number(entry.punchedQty) || 0) : 0;
+        const splitCov = !isReObdForced && !entry
+          ? getSplitLedgerCoverage(
+              safeLedger,
+              truck.demandId,
+              job.salesOrder,
+              ln.materialCode,
+              ln.itemNo,
+              job.drCode
+            )
+          : null;
+        const punched = entry
+          ? Math.max(0, Number(entry.punchedQty) || 0)
+          : (splitCov && splitCov.count > 0 ? splitCov.punchedQty : 0);
         const rem = Math.round((origDemand - punched) * 1000) / 1000;
         const isMarkedDone = Boolean(
-          entry &&
-            (entry.lastStatus === 'DONE' || (entry as SkuLedgerEntry & { manualBotDone?: boolean }).manualBotDone) &&
-            Number(entry.remainingQty || 0) <= 0.001
+          (entry &&
+            ((entry.lastStatus === 'DONE' || (entry as SkuLedgerEntry & { manualBotDone?: boolean }).manualBotDone) &&
+              (Number(entry.remainingQty || 0) <= 0.001 || (Array.isArray(entry.obds) && entry.obds.length > 0)))) ||
+          (splitCov && splitCov.count > 0 && splitCov.allDone && splitCov.hasObd && punched > 0)
         );
         if ((punched > 0 && rem <= 0.001) || isMarkedDone) {
           doneLines += 1;

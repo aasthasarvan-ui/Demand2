@@ -367,8 +367,8 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
   }, [externalDc10SeparateSkus]);
 
   const demandSummaries = useMemo(
-    () => getTodayDemandSummaries(archive, currentMatrix),
-    [archive, currentMatrix]
+    () => getTodayDemandSummaries(archive, currentMatrix, undefined, skuLedger, reObdDemands),
+    [archive, currentMatrix, skuLedger, reObdDemands]
   );
 
   const toggleDemandSelection = (demandId: string) => {
@@ -1736,7 +1736,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
               target="_blank"
               rel="noopener noreferrer"
               className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md text-xs font-semibold bg-white border border-slate-300 text-slate-800 hover:bg-slate-50 transition-colors"
-              title="Alag browser tab me khol kar Alt+Shift+B se apni asli v8.16 extension test karein"
+              title="Alag browser tab me khol kar Alt+Shift+B se apni asli v8.17 extension test karein"
             >
               <ExternalLink className="w-3.5 h-3.5 text-indigo-700" />
               New Tab SAP Test
@@ -1752,7 +1752,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
               <div className="p-3.5 rounded-lg border border-emerald-300 bg-emerald-50/70 space-y-2.5">
                 <div className="font-bold text-emerald-950 text-sm flex items-center gap-2">
                   <BookOpen className="w-4 h-4 text-emerald-700" />
-                  <span>VL01N Bot v8.16 Chalane Ka Sahi Tarika (Daily Workflow)</span>
+                  <span>VL01N Bot v8.17 Chalane Ka Sahi Tarika (Daily Workflow)</span>
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
                   <div className="bg-white border border-emerald-200 rounded p-2.5 space-y-1">
@@ -2487,7 +2487,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                     </span>
                   </div>
                   <p className="text-[11px] text-slate-700 leading-relaxed">
-                    Alag standalone bot (VL01N v8.16 bilkul untouched rahega!). Unzip →{' '}
+                    Alag standalone bot (VL01N v8.17 bilkul untouched rahega!). Unzip →{' '}
                     <strong className="font-mono">edge://extensions</strong> /{' '}
                     <strong className="font-mono">chrome://extensions</strong> → <strong>Load unpacked</strong>. SAP VL02N (Change Outbound Delivery) tab me <strong className="font-mono">Alt+Shift+V</strong> dabayein.
                   </p>

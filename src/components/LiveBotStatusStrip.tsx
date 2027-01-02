@@ -154,7 +154,7 @@ export function computeLiveBotTodayStats(
   skuLedger: Record<string, SkuLedgerEntry>
 ): LiveBotTodayArchiveStats {
   const todayIso = getLocalDateIso();
-  const summaries = getTodayDemandSummaries(archive, currentMatrix, todayIso);
+  const summaries = getTodayDemandSummaries(archive, currentMatrix, todayIso, skuLedger);
   let pendingObdTrucks = 0;
   let punchedObdToday = 0;
   for (const s of summaries) {
@@ -702,7 +702,7 @@ export const LiveBotStatusStrip: React.FC<LiveBotStatusStripProps> = ({
               onClick={onOpenVl01nBot}
               className="hidden sm:inline-block px-2 py-0.5 rounded border border-indigo-300 bg-white hover:bg-indigo-50 text-indigo-800 text-[10.5px] font-bold whitespace-nowrap transition-colors"
             >
-              VL01N Bot v8.16
+              VL01N Bot v8.17
             </button>
           </div>
         </div>

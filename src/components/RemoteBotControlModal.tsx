@@ -240,8 +240,8 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
   }, [open, initialFocusDemandId]);
 
   const demandSummaries = useMemo(
-    () => getTodayDemandSummaries(archive, currentMatrix),
-    [archive, currentMatrix]
+    () => getTodayDemandSummaries(archive, currentMatrix, undefined, skuLedger, reObdDemands),
+    [archive, currentMatrix, skuLedger, reObdDemands]
   );
 
   const visibleDemandSummaries = useMemo(() => {
@@ -416,6 +416,9 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
               <div className="font-bold text-sm truncate flex items-center gap-1.5">
                 <Bot className="w-4 h-4 text-emerald-400 shrink-0" />
                 <span>SAP VL01N Bot &amp; Phone Remote</span>
+                <span className="px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-mono-num font-bold shrink-0">
+                  v8.17
+                </span>
               </div>
               <div className="text-[11px] text-slate-300 truncate">
                 VL01N Bot aur Mobile/APK me 100% Same Queue, Filter &amp; Trigger
@@ -430,9 +433,9 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
                   onClose();
                   onOpenFullVl01nModal();
                 }}
-                className="min-h-[36px] px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold text-indigo-200 whitespace-nowrap"
+                className="min-h-[36px] px-2.5 rounded-lg bg-indigo-500/25 hover:bg-indigo-500/40 border border-indigo-400/40 text-[11px] font-bold text-indigo-100 whitespace-nowrap"
               >
-                Full Bot Setup
+                Bot v8.17 Setup
               </button>
             )}
             <button
@@ -815,8 +818,9 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
                                 : 'bg-slate-200 text-slate-700'
                             }`}
                           >
+                            {d.obdState === 'PUNCHED' ? '✓ ' : ''}
                             {d.isToday ? 'TODAY · ' : ''}
-                            {d.obdState}
+                            {d.obdState === 'PUNCHED' ? 'DONE' : d.obdState}
                           </span>
                           <span className="font-mono-num opacity-80">{fmtBags(d.totalQty)}</span>
                         </button>

@@ -229,7 +229,7 @@ export const InAppBotHudWidget: React.FC<InAppBotHudWidgetProps> = ({
   };
 
   const demandSummaries = useMemo(
-    () => getTodayDemandSummaries(archive, currentMatrix, selectedDateIso),
+    () => getTodayDemandSummaries(archive, currentMatrix, selectedDateIso, readLocalLedger()),
     [archive, currentMatrix, selectedDateIso]
   );
 
@@ -668,7 +668,7 @@ export const InAppBotHudWidget: React.FC<InAppBotHudWidgetProps> = ({
               : 'Sync & Delivery HUD'}
           </span>
           <span className="px-1.5 py-0.5 rounded bg-sky-500 text-slate-950 font-mono font-extrabold text-[9.5px] leading-none shrink-0">
-            {activeTab === 'vl01n' ? 'v8.16' : activeTab === 'billing' ? 'v3.4' : 'v1.4'}
+            {activeTab === 'vl01n' ? 'v8.17' : activeTab === 'billing' ? 'v3.4' : 'v1.4'}
           </span>
         </div>
 
