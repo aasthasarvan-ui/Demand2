@@ -1770,6 +1770,93 @@ export function syncSkuLedgerToExtension(ledger: Record<string, SkuLedgerEntry>)
   }
 }
 
+export function requestVl01nSyncFromExtension(): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.dispatchEvent(new CustomEvent('gd-vl01n-pull-obds'));
+  } catch {
+    // ignore
+  }
+}
+
+export function buildManualDoneEntriesForOrder(
+  truck: Pick<FioriVl01nTruckQueue, 'demandId' | 'vehicleNo'>,
+  order: Pick<FioriVl01nSalesOrderJob, 'salesOrder' | 'drCode' | 'partyName' | 'lines' | 'splitIndex' | 'splitTotal'>,
+  existingLedger?: Record<string, SkuLedgerEntry> | null,
+  nowTs: number = Date.now()
+): Record<string, SkuLedgerEntry & { manualBotDone?: boolean }> {
+  const out: Record<string, SkuLedgerEntry & { manualBotDone?: boolean }> = {};
+  const demandId = String(truck.demandId || '').trim();
+  if (!demandId || !Array.isArray(order.lines)) return out;
+  for (const ln of order.lines) {
+    if (!ln) continue;
+    const mat = String(ln.materialCode || ln.materialNorm || '').trim().toUpperCase();
+    if (!mat) continue;
+    const key = makeSkuLedgerKey(demandId, order.salesOrder, mat, ln.itemNo, order.drCode);
+    const prev = existingLedger ? existingLedger[key] : undefined;
+    const dQty = Math.max(
+      prev ? Number(prev.demandQty) || 0 : 0,
+      Math.round((Number(ln.origDemandQty || ln.qty || 0)) * 1000) / 1000
+    );
+    const obds =
+      prev && Array.isArray(prev.obds) && prev.obds.length > 0 ? prev.obds.slice() : ['MANUAL'];
+    out[key] = {
+      key,
+      demandId,
+      vehicleNo: String(truck.vehicleNo || prev?.vehicleNo || '').trim().toUpperCase(),
+      salesOrder: String(order.salesOrder || prev?.salesOrder || '').trim(),
+      drCode: String(order.drCode || prev?.drCode || '').trim(),
+      partyName: String(order.partyName || prev?.partyName || '').trim(),
+      itemNo: String(ln.itemNo || prev?.itemNo || '').trim(),
+      materialCode: mat,
+      materialNorm: stripSkuVariantSuffix(mat),
+      demandQty: dQty,
+      punchedQty: dQty,
+      remainingQty: 0,
+      obds,
+      lastStatus: 'DONE',
+      manualBotDone: true,
+      updatedAt: nowTs,
+    };
+  }
+  return out;
+}
+
+export function buildManualDoneEntriesForTruck(
+  truck: Pick<FioriVl01nTruckQueue, 'demandId' | 'vehicleNo' | 'orders'>,
+  existingLedger?: Record<string, SkuLedgerEntry> | null,
+  nowTs: number = Date.now()
+): Record<string, SkuLedgerEntry & { manualBotDone?: boolean }> {
+  const out: Record<string, SkuLedgerEntry & { manualBotDone?: boolean }> = {};
+  const wantD = String(truck.demandId || '').trim().toUpperCase();
+  if (!wantD) return out;
+  if (existingLedger && typeof existingLedger === 'object') {
+    for (const [k, e] of Object.entries(existingLedger)) {
+      if (!e || String(e.demandId || '').trim().toUpperCase() !== wantD) continue;
+      const dQty = Math.max(
+        Number(e.demandQty) || 0,
+        Number(e.punchedQty) || 0,
+        Number(e.remainingQty) || 0
+      );
+      const obds = Array.isArray(e.obds) && e.obds.length > 0 ? e.obds.slice() : ['MANUAL'];
+      out[k] = {
+        ...e,
+        demandQty: Math.round(dQty * 1000) / 1000,
+        punchedQty: Math.round(dQty * 1000) / 1000,
+        remainingQty: 0,
+        obds,
+        lastStatus: 'DONE',
+        manualBotDone: true,
+        updatedAt: nowTs,
+      };
+    }
+  }
+  for (const ord of truck.orders || []) {
+    Object.assign(out, buildManualDoneEntriesForOrder(truck, ord, existingLedger, nowTs));
+  }
+  return out;
+}
+
 export function clearVl01nDemandMemoryInExtension(
   demandId: string,
   salesOrder?: string,
@@ -3952,9 +4039,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'PUSH_OBDS_NOW') {
-    chrome.storage.local.get([KEY_LOG], (res) => {
+    chrome.storage.local.get([KEY_LOG, KEY_SKU_LEDGER], (res) => {
       const log = Array.isArray(res[KEY_LOG]) ? res[KEY_LOG] : [];
+      const ledger = (res[KEY_SKU_LEDGER] && typeof res[KEY_SKU_LEDGER] === 'object') ? res[KEY_SKU_LEDGER] : {};
       broadcastToAllTabs({ type: 'PUSH_OBDS_TO_APP', entries: log, force: true });
+      broadcastToAllTabs({ type: 'PUSH_SKU_LEDGER_TO_APP', ledger, replace: false });
       sendResponse({ ok: true, count: log.length });
     });
     return true;
@@ -16577,6 +16666,7 @@ const EXT_CONTENT_JS = `// GaadiDispatch SAP Fiori VL01N Auto-Punch Engine v8.17
     if (!CAN_BRIDGE_APP) return;
     try {
       send({ type: 'PUSH_OBDS_NOW' });
+      syncSkuLedgerMirrorFromExt();
     } catch (e) {}
   });
 

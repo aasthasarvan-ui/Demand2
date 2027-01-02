@@ -41,6 +41,8 @@ import {
   DEFAULT_DC10_SEPARATE_OBD_SKUS,
   DemandBotSignalEntry,
   findSkuLedgerEntry,
+  FioriVl01nSalesOrderJob,
+  FioriVl01nTruckQueue,
   getLocalDateIso,
   getTodayDemandSummaries,
   SkuLedgerEntry,
@@ -76,6 +78,9 @@ interface RemoteBotControlModalProps {
   initialFocusDemandId?: string | null;
   onSetOrderSkip?: (demandId: string, salesOrder: string, skip: boolean, reason?: string) => void;
   onResetDemandMemory?: (demandId: string) => void;
+  onMarkTrucksDone?: (trucks: FioriVl01nTruckQueue[]) => void;
+  onMarkOrderDone?: (truck: FioriVl01nTruckQueue, order: FioriVl01nSalesOrderJob) => void;
+  onRequestExtSync?: () => void;
   sendingCmd: boolean;
   onSendRemoteCommand: (action: Exclude<BotRemoteAction, ''>, arg?: string) => Promise<void>;
   onLocalRunVl01n: (arg?: string) => void;
@@ -155,6 +160,9 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
   initialFocusDemandId = null,
   onSetOrderSkip,
   onResetDemandMemory,
+  onMarkTrucksDone,
+  onMarkOrderDone,
+  onRequestExtSync,
   sendingCmd,
   onSendRemoteCommand,
   onLocalRunVl01n,
@@ -166,6 +174,7 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
   const [showGuide, setShowGuide] = useState<boolean>(() => !isCloudConnected);
   const [showManualStepper, setShowManualStepper] = useState<boolean>(false);
   const [refreshingRelay, setRefreshingRelay] = useState(false);
+  const [confirmMarkAllDone, setConfirmMarkAllDone] = useState(false);
 
   // Exact same Queue state controls as FioriVl01nBotModal (VL01N Bot)
   const [scope, setScope] = useState<Vl01nQueueScope>('today_and_pending');
@@ -186,22 +195,28 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
   const autoCloudPullTimerRef = useRef<number | null>(null);
   const onRefreshRelayRef = useRef(onRefreshRelay);
   const onPullCloudNowRef = useRef(onPullCloudNow);
+  const onRequestExtSyncRef = useRef(onRequestExtSync);
   onRefreshRelayRef.current = onRefreshRelay;
   onPullCloudNowRef.current = onPullCloudNow;
+  onRequestExtSyncRef.current = onRequestExtSync;
 
   useEffect(() => {
     if (!open) {
       prevRelayProgressRef.current = null;
+      setConfirmMarkAllDone(false);
       return;
     }
     setNowMs(Date.now());
+    if (!isMobileRuntime && onRequestExtSyncRef.current) {
+      onRequestExtSyncRef.current();
+    }
     if (isCloudConnected) {
       if (onRefreshRelayRef.current) void onRefreshRelayRef.current();
       if (onPullCloudNowRef.current) void onPullCloudNowRef.current({ silent: true });
     }
     const id = window.setInterval(() => setNowMs(Date.now()), 5000);
     return () => window.clearInterval(id);
-  }, [open, isCloudConnected]);
+  }, [open, isCloudConnected, isMobileRuntime]);
 
   // Auto-pull updated skuLedger/archive when PC bot finishes a run, saves a new OBD, or acks a command
   const relayLastObd = String(relayState?.lastObdNo || '').trim().toUpperCase();
@@ -488,6 +503,9 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
                     disabled={refreshingRelay || syncBusy || sendingCmd}
                     onClick={() => {
                       setRefreshingRelay(true);
+                      if (!isMobileRuntime && onRequestExtSyncRef.current) {
+                        onRequestExtSyncRef.current();
+                      }
                       const jobs: Promise<unknown>[] = [];
                       if (onRefreshRelay) jobs.push(onRefreshRelay());
                       if (onPullCloudNow) jobs.push(onPullCloudNow());
@@ -884,12 +902,48 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
                   Queue Preview ({summary.totalLines} SKU lines · {summary.totalOrders} OBD jobs)
                 </span>
               </div>
-              {summary.partialOrders > 0 && (
-                <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded">
-                  <AlertTriangle className="w-3 h-3" />
-                  {summary.partialOrders} Partial / Split
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onMarkTrucksDone && skipFilteredPayload.trucks.length > 0 && (
+                  confirmMarkAllDone ? (
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onMarkTrucksDone(skipFilteredPayload.trucks);
+                          setConfirmMarkAllDone(false);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white"
+                      >
+                        <CheckCircle2 className="w-3 h-3" />
+                        <span>Confirm {skipFilteredPayload.trucks.length} Done</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmMarkAllDone(false)}
+                        className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-white border border-slate-300 text-slate-700 hover:bg-slate-50"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmMarkAllDone(true)}
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300"
+                      title="In sabhi gaadiyon ka OBD agar SAP me ban chuka hai to ek saath DONE mark karein"
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>Mark All Done ({skipFilteredPayload.trucks.length})</span>
+                    </button>
+                  )
+                )}
+                {summary.partialOrders > 0 && (
+                  <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded">
+                    <AlertTriangle className="w-3 h-3" />
+                    {summary.partialOrders} Partial / Split
+                  </span>
+                )}
+              </div>
             </div>
 
             <div className="max-h-[340px] overflow-y-auto divide-y divide-slate-200">
@@ -950,6 +1004,17 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {onMarkTrucksDone && (
+                            <button
+                              type="button"
+                              onClick={() => onMarkTrucksDone([t])}
+                              title="OBD ban chuka hai — is gaadi ko DONE mark karke Cloud/Mobile/Bot me sync karein"
+                              className="min-h-[36px] inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-bold"
+                            >
+                              <CheckCircle2 className="w-3 h-3" />
+                              <span>Done</span>
+                            </button>
+                          )}
                           {onSetOrderSkip && pendingNonSkippedSos.length > 0 && (
                             <button
                               type="button"
@@ -1057,6 +1122,17 @@ export const RemoteBotControlModal: React.FC<RemoteBotControlModalProps> = ({
                                 </div>
 
                                 <div className="flex items-center gap-1.5 shrink-0">
+                                  {!isDoneOrder && onMarkOrderDone && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onMarkOrderDone(t, o)}
+                                      title="Is order ka OBD ban chuka hai — DONE mark karein"
+                                      className="min-h-[34px] inline-flex items-center gap-1 px-2 py-1 rounded-md text-[10.5px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100"
+                                    >
+                                      <CheckCircle2 className="w-3 h-3" />
+                                      <span>Done</span>
+                                    </button>
+                                  )}
                                   {!isDoneOrder && onSetOrderSkip && (
                                     <button
                                       type="button"

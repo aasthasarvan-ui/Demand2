@@ -447,18 +447,23 @@ import { SapVl01nDemoModal } from './components/SapVl01nDemoSandbox';
 import {
   applySkuLedgerToQueuePayload,
   buildFioriVl01nQueuePayload,
+  buildManualDoneEntriesForOrder,
+  buildManualDoneEntriesForTruck,
   buildUnifiedVl01nQueueState,
   cacheVl01nQueueForPull,
   clearVl01nDemandMemoryInExtension,
   clearVl01nQueueInExtension,
   DEFAULT_DC10_SEPARATE_OBD_SKUS,
   DemandBotSignalEntry,
+  FioriVl01nSalesOrderJob,
+  FioriVl01nTruckQueue,
   loadDc10SeparateSkuPatterns,
   mergeSkuLedgerByUpdatedAt,
   NEW_ORDER_ALERTS_MIRROR_KEY,
   publishVl01nDemandSignal,
   publishVl01nQueueToExtension,
   REOBD_DEMANDS_MIRROR_KEY,
+  requestVl01nSyncFromExtension,
   saveDc10SeparateSkuPatterns,
   SKU_LEDGER_MIRROR_KEY,
   SkuLedgerEntry,
@@ -5152,6 +5157,135 @@ export function App() {
       setDemandMeta(nextMeta);
     },
     []
+  );
+
+  const handleMarkBotTrucksDone = useCallback(
+    (trucks: FioriVl01nTruckQueue[]) => {
+      if (!Array.isArray(trucks) || trucks.length === 0) return;
+      const nowTs = Date.now();
+      const added: Record<string, SkuLedgerEntry> = {};
+      const doneDidSet = new Set<string>();
+      for (const tr of trucks) {
+        if (!tr || !tr.demandId) continue;
+        doneDidSet.add(tr.demandId.trim().toUpperCase());
+        Object.assign(
+          added,
+          buildManualDoneEntriesForTruck(tr, liveBotSkuLedgerRef.current, nowTs)
+        );
+      }
+      if (Object.keys(added).length === 0) return;
+      const nextLedger: Record<string, SkuLedgerEntry> = {
+        ...liveBotSkuLedgerRef.current,
+        ...added,
+      };
+      liveBotSkuLedgerRef.current = nextLedger;
+      setLiveBotSkuLedger(nextLedger);
+      try {
+        localStorage.setItem(SKU_LEDGER_MIRROR_KEY, JSON.stringify(nextLedger));
+      } catch {
+        // ignore
+      }
+      // Clear Re-OBD & New Order alerts for demands marked complete
+      setLiveBotReObdDemands((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const dUp of doneDidSet) {
+          if (next[dUp]) {
+            delete next[dUp];
+            changed = true;
+          }
+        }
+        if (changed) {
+          try {
+            localStorage.setItem(REOBD_DEMANDS_MIRROR_KEY, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        }
+        return prev;
+      });
+      setLiveBotNewOrderAlerts((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const dUp of doneDidSet) {
+          if (next[dUp]) {
+            delete next[dUp];
+            changed = true;
+          }
+        }
+        if (changed) {
+          try {
+            localStorage.setItem(NEW_ORDER_ALERTS_MIRROR_KEY, JSON.stringify(next));
+          } catch {
+            // ignore
+          }
+          return next;
+        }
+        return prev;
+      });
+      // Clear skipped SO flags for demands marked complete
+      const curMeta = demandMetaRef.current || {};
+      let metaChanged = false;
+      const nextMeta = { ...curMeta };
+      for (const mk of Object.keys(nextMeta)) {
+        if (!doneDidSet.has(mk.trim().toUpperCase())) continue;
+        if (nextMeta[mk]?.botSkippedSos) {
+          nextMeta[mk] = { ...nextMeta[mk], botSkippedSos: undefined };
+          metaChanged = true;
+        }
+      }
+      if (metaChanged) {
+        demandMetaRef.current = nextMeta;
+        setDemandMeta(nextMeta);
+      }
+      if (!isPhoneClient) {
+        syncSkuLedgerToExtension(nextLedger);
+      }
+      pushToast(
+        'success',
+        trucks.length === 1
+          ? `✓ ${trucks[0].vehicleNo || trucks[0].demandId} Done`
+          : `✓ ${trucks.length} Gaadi Done`,
+        'Bot queue, Cloud aur Mobile me sync ho raha hai (Archive safe).'
+      );
+    },
+    [isPhoneClient, pushToast]
+  );
+
+  const handleMarkBotOrderDone = useCallback(
+    (truck: FioriVl01nTruckQueue, order: FioriVl01nSalesOrderJob) => {
+      if (!truck?.demandId || !order?.salesOrder) return;
+      const nowTs = Date.now();
+      const added = buildManualDoneEntriesForOrder(
+        truck,
+        order,
+        liveBotSkuLedgerRef.current,
+        nowTs
+      );
+      if (Object.keys(added).length === 0) return;
+      const nextLedger: Record<string, SkuLedgerEntry> = {
+        ...liveBotSkuLedgerRef.current,
+        ...added,
+      };
+      liveBotSkuLedgerRef.current = nextLedger;
+      setLiveBotSkuLedger(nextLedger);
+      try {
+        localStorage.setItem(SKU_LEDGER_MIRROR_KEY, JSON.stringify(nextLedger));
+      } catch {
+        // ignore
+      }
+      handleSetBotOrderSkip(truck.demandId, order.salesOrder, false);
+      if (!isPhoneClient) {
+        syncSkuLedgerToExtension(nextLedger);
+      }
+      pushToast(
+        'success',
+        `✓ SO ${order.salesOrder} Done`,
+        `${truck.vehicleNo || truck.demandId} · Cloud & Mobile me sync ho raha hai.`
+      );
+    },
+    [handleSetBotOrderSkip, isPhoneClient, pushToast]
   );
 
   const pushFreshQueueRef = useRef(pushFreshQueueToVl01nExtension);
@@ -23746,6 +23880,8 @@ export function App() {
             setLiveDc10SeparateSkus(cleaned);
           }}
           onSetOrderSkip={handleSetBotOrderSkip}
+          onMarkTrucksDone={handleMarkBotTrucksDone}
+          onMarkOrderDone={handleMarkBotOrderDone}
           onRunTargetedOrder={(did, so) => {
             const arg = buildTargetedBotArg(did, so);
             const target = parseBotTargetArg(arg);
@@ -24112,6 +24248,11 @@ export function App() {
           initialFocusDemandId={remoteBotFocusDemandId}
           onSetOrderSkip={handleSetBotOrderSkip}
           onResetDemandMemory={handleResetBotDemandMemory}
+          onMarkTrucksDone={handleMarkBotTrucksDone}
+          onMarkOrderDone={handleMarkBotOrderDone}
+          onRequestExtSync={() => {
+            if (!isPhoneClient) requestVl01nSyncFromExtension();
+          }}
           sendingCmd={remoteCmdSending}
           onSendRemoteCommand={handleSendRemoteCommand}
           onLocalRunVl01n={(arg) => {

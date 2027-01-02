@@ -50,6 +50,7 @@ import {
   type Vl01nBotVersionId,
   findSkuLedgerEntry,
   FioriVl01nSalesOrderJob,
+  FioriVl01nTruckQueue,
   getTodayDemandSummaries,
   loadBatchSplitModeSetting,
   loadDc10SeparateSkuPatterns,
@@ -126,6 +127,8 @@ interface FioriVl01nBotModalProps {
   externalDc10SeparateSkus?: string[];
   onDc10SeparateSkusChange?: (patterns: string[]) => void;
   onSetOrderSkip?: (demandId: string, salesOrder: string, skip: boolean, reason?: string) => void;
+  onMarkTrucksDone?: (trucks: FioriVl01nTruckQueue[]) => void;
+  onMarkOrderDone?: (truck: FioriVl01nTruckQueue, order: FioriVl01nSalesOrderJob) => void;
   onRunTargetedOrder?: (demandId: string, salesOrder?: string) => void;
   cloudConnected?: boolean;
   syncBusy?: boolean;
@@ -159,6 +162,8 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
   externalDc10SeparateSkus,
   onDc10SeparateSkusChange,
   onSetOrderSkip,
+  onMarkTrucksDone,
+  onMarkOrderDone,
   onRunTargetedOrder,
   cloudConnected = false,
   syncBusy = false,
@@ -187,6 +192,7 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
   const [selectedDateIso, setSelectedDateIso] = useState<string>(getModalLocalDateIso);
   const [selectedDemandIds, setSelectedDemandIds] = useState<string[]>([]);
   const [ignoreDoneSku, setIgnoreDoneSku] = useState(true);
+  const [confirmMarkAllDone, setConfirmMarkAllDone] = useState(false);
   const [pauseBeforePgi, setPauseBeforePgi] = useState<boolean>(() =>
     loadPauseBeforePgiSetting()
   );
@@ -3449,12 +3455,47 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                 <Truck className="w-3.5 h-3.5 text-slate-600" />
                 <span>Queue Preview ({summary.totalLines} SKU lines · {summary.totalOrders} OBD jobs)</span>
               </div>
-              {summary.partialOrders > 0 && (
-                <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded">
-                  <AlertTriangle className="w-3 h-3" />
-                  {summary.partialOrders} Partial / Split (extra lines delete hongi)
-                </span>
-              )}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onMarkTrucksDone && skipFilteredPayload.trucks.length > 0 && (
+                  confirmMarkAllDone ? (
+                    <div className="inline-flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onMarkTrucksDone(skipFilteredPayload.trucks);
+                          setConfirmMarkAllDone(false);
+                        }}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-700 hover:bg-emerald-800 text-white"
+                      >
+                        <CheckCircle2 className="w-3 h-3" />
+                        Confirm {skipFilteredPayload.trucks.length} Done
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmMarkAllDone(false)}
+                        className="px-2 py-0.5 rounded text-[10px] font-bold bg-white border border-slate-300 text-slate-700"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmMarkAllDone(true)}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300"
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      Mark All Done ({skipFilteredPayload.trucks.length})
+                    </button>
+                  )
+                )}
+                {summary.partialOrders > 0 && (
+                  <span className="inline-flex items-center gap-1 text-[10.5px] font-semibold text-amber-800 bg-amber-100 border border-amber-300 px-2 py-0.5 rounded">
+                    <AlertTriangle className="w-3 h-3" />
+                    {summary.partialOrders} Partial / Split (extra lines delete hongi)
+                  </span>
+                )}
+              </div>
             </div>
             <div className="max-h-72 overflow-y-auto divide-y divide-slate-200">
               {skipFilteredPayload.trucks.length === 0 ? (
@@ -3508,6 +3549,17 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                           >
                             Load in Bot
                           </button>
+                          {onMarkTrucksDone && (
+                            <button
+                              type="button"
+                              onClick={() => onMarkTrucksDone([t])}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100"
+                              title="OBD ban chuka hai — DONE mark karke Cloud/Mobile/Bot me sync karein"
+                            >
+                              <CheckCircle2 className="w-2.5 h-2.5" />
+                              Done
+                            </button>
+                          )}
                           {onRunTargetedOrder && (
                             <button
                               type="button"
@@ -3587,6 +3639,17 @@ export const FioriVl01nBotModal: React.FC<FioriVl01nBotModalProps> = ({
                                   <span className="text-slate-600">{o.partyName}</span>
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
+                                  {onMarkOrderDone && (
+                                    <button
+                                      type="button"
+                                      onClick={() => onMarkOrderDone(t, o)}
+                                      className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-300 hover:bg-emerald-100"
+                                      title="Is order ka OBD ban chuka hai — DONE mark karein"
+                                    >
+                                      <CheckCircle2 className="w-2.5 h-2.5" />
+                                      Done
+                                    </button>
+                                  )}
                                   {onSetOrderSkip && (
                                     <button
                                       type="button"
